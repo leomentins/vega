@@ -71,6 +71,38 @@ function aqui(re, s, i) {
   return re.exec(s);
 }
 
+/**
+ * A faixa com uma letra (VEGA-39 T19, defeito (c) do ATRM-60): `D91-D92-D93 (a)` e `D91-D92-…-D105 (a)`
+ * dão a mesma letra a cada item. Dois números ou mais ligados por `-`/`,`, com `…` (ou `...`) entre
+ * dois números valendo o intervalo inteiro, e a letra fechando a linha ou antes de pontuação, como a
+ * letra separada do número (`16 a 23` segue texto: não há hífen entre os números). O intervalo cresce;
+ * ao contrário, ou maior que `MAX_FAIXA` itens, não é faixa.
+ */
+const FAIXA_AQUI =
+  /D?\d{1,4}(?:\s*[-–—,]\s*(?:(?:…|\.\.\.)\s*[-–—,]\s*)?D?\d{1,4})+\s*\(?([a-z])\)?(?=\s*$|\s*[,.;:!/—–])/iuy;
+const MAX_FAIXA = 200;
+
+function faixaAqui(linha, i) {
+  const f = aqui(FAIXA_AQUI, linha, i);
+  if (!f) return null;
+  const letra = f[1].toLowerCase();
+  const corpo = f[0].slice(0, f[0].length - f[0].match(/\s*\(?[a-z]\)?$/i)[0].length);
+  const partes = [...corpo.matchAll(/(…|\.\.\.)|D?(\d{1,4})/gi)];
+  const numeros = [];
+  for (let k = 0; k < partes.length; k++) {
+    if (partes[k][1]) {
+      const de = numeros.at(-1);
+      const ate = Number(partes[k + 1]?.[2]);
+      if (de == null || !Number.isInteger(ate) || ate <= de + 1 || ate - de > MAX_FAIXA) return null;
+      for (let n = de + 1; n < ate; n++) numeros.push(n);
+      continue;
+    }
+    numeros.push(Number(partes[k][2]));
+  }
+  if (numeros.length < 2 || numeros.length > MAX_FAIXA || numeros.some((n, k) => k > 0 && n <= numeros[k - 1])) return null;
+  return { pares: numeros.map((numero) => ({ numero, letra })), tamanho: f[0].length };
+}
+
 /** O token num ponto: `{ numero, letra, tamanho }` ou `null`. */
 function tokenAqui(linha, i) {
   const t = aqui(TOKEN_AQUI, linha, i);
@@ -94,15 +126,22 @@ export function lerTokens(texto) {
   for (const linha of s.split("\n")) {
     let i = aqui(MARCADOR, linha, 0)?.[0].length ?? 0;
     // A abertura só vale na primeira linha com texto, e só se depois dela vem um token.
-    for (let k = 0, j = i; primeiraLinha && k < MAX_ABERTURA && !tokenAqui(linha, i) && !aqui(LIVRE_AQUI, linha, i); k++) {
+    for (let k = 0, j = i; primeiraLinha && k < MAX_ABERTURA && !faixaAqui(linha, i) && !tokenAqui(linha, i) && !aqui(LIVRE_AQUI, linha, i); k++) {
       const w = aqui(ABERTURA, linha, j);
       if (!w) break;
       j += w[0].length;
-      if (tokenAqui(linha, j)) i = j;
+      if (faixaAqui(linha, j) || tokenAqui(linha, j)) i = j;
     }
     if (linha.trim()) primeiraLinha = false;
     for (let primeiro = true; i < linha.length; primeiro = false) {
       if (!primeiro) i += aqui(ENTRE_TOKENS, linha, i)?.[0].length ?? 0;
+      // A faixa antes do token: `D91-D92 (a)` leria `D91-…` como texto livre do item 91.
+      const f = faixaAqui(linha, i);
+      if (f) {
+        for (const { numero, letra } of f.pares) tokens.push({ numero, letra, ini: base + i, fim: base + i + f.tamanho });
+        i += f.tamanho;
+        continue;
+      }
       const t = tokenAqui(linha, i);
       if (t) {
         tokens.push({ numero: t.numero, letra: t.letra, ini: base + i, fim: base + i + t.tamanho });

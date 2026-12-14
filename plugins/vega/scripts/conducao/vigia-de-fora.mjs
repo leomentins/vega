@@ -10,7 +10,9 @@
  *
  * Texto do aviso: molde fixo, só com campos validados — ciclo pelo padrão de id, fase `F\d{1,2}`
  * ou `fechamento`, estado do enum da vigia, minutos inteiros. Nenhum texto livre do log entra, e o
- * envio não lê transcript.
+ * envio não lê transcript. Dois moldes: o da queda (`montarAviso`) e o da pergunta aberta ao
+ * operador (`montarAvisoDePergunta`, hotfix vigia-de-fora-avisa-pergunta) — este sem título nem
+ * texto da pergunta e sem o id da decisão, que é opaco (`d-<hex>`) e não diz nada ao operador.
  *
  * Tópico: lido de arquivo fora do repositório (`--topico <arquivo>`), nunca do git. Arquivo
  * ausente, ilegível ou fora do padrão ⇒ `canal-indisponivel` no log da vigia e o aviso NÃO conta
@@ -28,16 +30,19 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-// O adaptador só serve ao encerramento do ciclo sem ramo: falha de carga dele não derruba a vigia.
+// O adaptador só serve ao encerramento do ciclo (sem ramo, plano arquivado): falha de carga dele não derruba a vigia.
 let modoDoCiclo = null;
+let codigoDoAdaptador = null;
 try {
-  ({ modoDoCiclo } = await import("./adaptador.mjs"));
+  ({ modoDoCiclo, codigoDoAdaptador } = await import("./adaptador.mjs"));
 } catch {
   modoDoCiclo = null;
+  codigoDoAdaptador = null;
 }
 import { fileURLToPath } from "node:url";
 import { BOTOES } from "./botoes.mjs";
 import * as logEventos from "./log-eventos.mjs";
+import { shasAlheios } from "./marcas.mjs";
 import * as vigia from "./vigia.mjs";
 
 export const MODOS = Object.freeze(["seco", "ligado"]);
@@ -46,7 +51,9 @@ export const SERVIDOR_PADRAO = "https://ntfy.sh";
 /** "Ciclo" das linhas da vigia que não são de ciclo nenhum (falha do serviço). */
 export const CICLO_DO_SERVICO = "vigia-de-fora";
 // O slug é opcional (hotfix vega-sem-ramo-principal-preso): projeto consumidor nomeia o ciclo só `ATLAS-3`.
-const PADRAO_CICLO = /^[A-Z][A-Z0-9]*-\d{1,4}(?:-[a-z0-9][a-z0-9-]{0,80})?$/;
+// O id da era antiga é letras e número colados (`L4-exames-…`, `N7-…`), sem o `-<n>`
+// (hotfix vigia-de-fora-avisa-pergunta: o L4 fechado saía como queda porque o id recusava aqui).
+const PADRAO_CICLO = /^(?:[A-Z][A-Z0-9]*-\d{1,4}|[A-Z]{1,8}\d{1,4})(?:-[a-z0-9][a-z0-9-]{0,80})?$/;
 const PADRAO_FASE = /^(F\d{1,2}|fechamento)$/;
 /** Tópico do ntfy: só o alfabeto que o ntfy aceita, sem barra nem espaço. */
 const PADRAO_TOPICO = /^[A-Za-z0-9_-]{1,64}$/;
@@ -104,12 +111,23 @@ export function montarAviso({ ciclo, fase, estado, silencioMin, vezes }) {
   };
 }
 
+/** Aviso de pergunta aberta, no molde fixo: só ciclo, fase e minutos — nunca o texto da pergunta. */
+export function montarAvisoDePergunta({ ciclo, fase, silencioMin, vezes }) {
+  if (typeof ciclo !== "string" || !PADRAO_CICLO.test(ciclo)) throw new Error("aviso recusado: ciclo fora do padrão");
+  if (fase !== null && fase !== undefined && (typeof fase !== "string" || !PADRAO_FASE.test(fase))) throw new Error("aviso recusado: fase fora do padrão");
+  const min = Math.floor(Number(silencioMin));
+  if (!Number.isFinite(min) || min < 0) throw new Error("aviso recusado: minutos ilegíveis");
+  const n = Number.isInteger(vezes) && vezes > 0 ? vezes : 1;
+  const onde = fase ? `${ciclo} ${fase}` : ciclo;
+  return { titulo: `Pergunta aberta: ${onde}`, corpo: `${onde} espera o operador há ${min} min. Aviso ${n}.`, tags: "question" };
+}
+
 /** Envio pelo ntfy (POST no tópico). Devolve `{ ok, motivo }`, nunca lança. */
-export async function enviarNtfy({ servidor = SERVIDOR_PADRAO, topico, titulo, corpo }, { fetch: f = globalThis.fetch } = {}) {
+export async function enviarNtfy({ servidor = SERVIDOR_PADRAO, topico, titulo, corpo, tags = "warning" }, { fetch: f = globalThis.fetch } = {}) {
   try {
     const r = await f(`${servidor.replace(/\/+$/, "")}/${topico}`, {
       method: "POST",
-      headers: { Title: titulo, Tags: "warning" },
+      headers: { Title: titulo, Tags: tags === "question" ? "question" : "warning" },
       body: corpo,
       signal: AbortSignal.timeout(PRAZO_ENVIO_MS),
     });
@@ -136,26 +154,72 @@ export function ciclosDoLog(pastaDoLog) {
  * principal do origin (`origin/HEAD`, senão `origin/main`) traz o squash do ciclo: subject que
  * começa por `<id> ` e corpo com a linha `* Conducao: ciclo sessao encerrada` e a linha
  * `Conducao-Encerrada: ciclo`; ou, no ciclo sem ramo, a marca com o `Conducao-Ciclo-Id` dele no
- * principal (`encerradoSemRamo`). O log não tem estado terminal, e o critério é só este. Sem `repo`,
+ * principal (`encerradoSemRamo`); ou o plano do ciclo arquivado no principal do origin, sem plano
+ * vivo ao lado (`planoArquivadoNoPrincipal`: o ciclo fechado antes da marca existir, ou fechado à
+ * mão). O log não tem estado terminal, e o critério é só este. Sem `repo`,
  * sem ramo nem squash, ou git que não responde ⇒ false: sem critério legível, o ciclo segue checado.
  */
 export function cicloEncerrado(repo, ciclo) {
   if (!repo || !PADRAO_CICLO.test(ciclo ?? "")) return false;
-  const git = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  // `maxBuffer` largo: o `ls-tree` do acervo de ciclos já passa de 0,5 MiB, e o estouro do padrão
+  // (1 MiB) devolveria status não-zero calado — os fechados voltariam a sair como queda.
+  const git = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
   // Os mesmos ramos que a condução aceita (`ehRamoDoCiclo`: `ciclo-<id>` e `ciclo-<id>-<slug>`). Limite
   // declarado: id sem slug (`ATLAS-3`) também casa `ciclo-ATLAS-3-foo`, ramo de um ciclo `ATLAS-3-foo`.
   const padroes = [`refs/heads/ciclo-${ciclo}`, `refs/heads/ciclo-${ciclo}-*`, `refs/remotes/*/ciclo-${ciclo}`, `refs/remotes/*/ciclo-${ciclo}-*`];
   const refs = git(["for-each-ref", "--format=%(refname)", ...padroes]);
   if (refs.status !== 0) return false;
   for (const ref of refs.stdout.split("\n").filter(Boolean)) {
-    const log = git(["log", "-F", "--grep=Conducao-Encerrada: ciclo", "--format=%s%x1f%(trailers:key=Conducao-Encerrada,valueonly)%x1e", ref]);
+    // O que só vem de ponta alheia trazida (D48a do ATRM-61) não encerra este ciclo; a busca que falha
+    // não decide nada: o ref não conta, como o `log` que falha logo abaixo.
+    let alheios;
+    try {
+      alheios = shasAlheios(repo, ref, (args) => {
+        const r = git(args);
+        if (r.status !== 0) throw new Error(`git ${args[0]} saiu ${r.status}`);
+        return r.stdout;
+      });
+    } catch {
+      continue;
+    }
+    const log = git(["log", "-F", "--grep=Conducao-Encerrada: ciclo", "--format=%H%x1f%s%x1f%(trailers:key=Conducao-Encerrada,valueonly)%x1e", ref]);
     if (log.status !== 0) continue;
     for (const reg of log.stdout.split("\x1e")) {
-      const [subject, enc] = reg.trim().split("\x1f");
+      const [sha, subject, enc] = reg.trim().split("\x1f");
+      if (alheios.has(sha)) continue;
       if (subject === "Conducao: ciclo sessao encerrada" && enc?.trim() === "ciclo") return true;
     }
   }
-  return squashEncerradoNoPrincipal(git, ciclo) || encerradoSemRamo(git, repo, ciclo);
+  return squashEncerradoNoPrincipal(git, ciclo) || encerradoSemRamo(git, repo, ciclo) || planoArquivadoNoPrincipal(git, repo, ciclo);
+}
+
+/**
+ * O plano do ciclo está arquivado no principal do origin: sob `plano.raiz` do adaptador há um
+ * caminho que `plano.arquivado` reconhece como o plano arquivado do ciclo, e nenhum que `plano.casa`
+ * reconheça como o vivo (hotfix vigia-de-fora-avisa-pergunta: os ciclos fechados por squash antes do
+ * trailer `Conducao-Encerrada` existir, ou fechados sem a condução, seguiam saindo como queda).
+ * Adaptador sem `plano.arquivado`, ilegível, ou git que não responde ⇒ false. O ramo local não conta:
+ * só o que chegou ao origin encerra.
+ */
+function planoArquivadoNoPrincipal(git, repo, ciclo) {
+  let plano;
+  try {
+    plano = codigoDoAdaptador ? codigoDoAdaptador(repo).plano : null;
+  } catch {
+    return false;
+  }
+  if (!plano?.arquivado) return false;
+  const ref = principalDoOrigin(git);
+  if (!ref) return false;
+  const ls = git(["ls-tree", "-r", "--name-only", ref, "--", plano.raiz]);
+  if (ls.status !== 0) return false;
+  const caminhos = ls.stdout.split("\n").filter(Boolean);
+  try {
+    if (caminhos.some((c) => plano.casa(c, ciclo))) return false;
+    return caminhos.some((c) => plano.arquivado(c, ciclo));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -246,6 +310,7 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
     const d = vigia.decidir({ linhas, agora, todasAsLinhas: todas }, botoes);
     let decisao = d;
     let enviado = false;
+    const ehPergunta = d.situacao === "esperando-operador";
     if (d.avisar && modo !== "ligado") decisao = { ...d, avisar: false, motivo: motivoModo ?? "seco" };
     else if (d.avisar) {
       const { topico, motivo: motivoTopico } = lerTopico(arquivoTopico);
@@ -256,7 +321,9 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
         const vida = vigia.ultimaVida(linhas);
         let aviso;
         try {
-          aviso = montarAviso({ ciclo, fase: faseDaVida(vida), estado: d.estado, silencioMin: d.silencioMin, vezes: d.vezes + 1 });
+          aviso = ehPergunta
+            ? montarAvisoDePergunta({ ciclo, fase: faseDaVida(d.perguntaLinha) ?? faseDaVida(vida), silencioMin: d.silencioMin, vezes: d.vezes + 1 })
+            : montarAviso({ ciclo, fase: faseDaVida(vida), estado: d.estado, silencioMin: d.silencioMin, vezes: d.vezes + 1 });
         } catch (e) {
           linhaDaVigia({ acao: "aviso-recusado", ciclo, motivo: "campo-fora-do-padrao", instante: new Date(agora).toISOString() }, agora, pastaDoLog);
           decisao = { ...d, avisar: false, motivo: "aviso-recusado", erro: e.message };
@@ -271,7 +338,7 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
         }
       }
     }
-    const saidas = vigia.eventosDaQueda(ciclo, decisao, agora);
+    const saidas = vigia.eventosDaDecisao(ciclo, decisao, agora);
     for (const s of saidas) logEventos.registrar(s, { procedencia: "observado", quando: agora, pasta: pastaDoLog });
     if (saidas.length) {
       porCiclo.set(ciclo, logEventos.lerLog(logEventos.arquivoDoLog(ciclo, pastaDoLog)));

@@ -8,6 +8,7 @@
  * gates do projeto em cada commit e push de fixture). Os verbos são chamados
  * como CLI, do jeito que a maestra os chama.
  */
+import { tickerDoCiclo } from "../ticker.mjs";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -277,7 +278,7 @@ test("abrir grava o marcador fora do ramo, a referencia no origin e o espelho lo
   assert.equal(a.noOrigin(a.refTentativa("T1", 1)), s.marcador);
   assert.equal(a.g("rev-parse", `refs/conducao-local/${CICLO}/T1/1`), s.marcador);
   // O título da operária sai do verbo (padrão de nome de sessão de 28/11/2026).
-  assert.equal(s.nome, `${CICLO} · F1 · T1 · t1`);
+  assert.equal(s.nome, `${tickerDoCiclo(CICLO)} · F1 · T1 · t1`);
   // O mesmo abrir repetido (mesmo nonce: saída perdida, sessão que não nasceu) devolve a mesma
   // partida, sem parar e sem mexer no origin (hotfix conducao-corta-paradas-de-regra).
   const repetido = a.abrir("T1");

@@ -28,7 +28,7 @@ import {
   responder,
 } from "../comando.mjs";
 import { tabelaPadrao } from "../destinatarios.mjs";
-import { pecasDuble, registroBancoDuble } from "./dubles.mjs";
+import { COORDENADAS_DE_TESTE, pecasDuble, registroBancoDuble } from "./dubles.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const destinatarios = tabelaPadrao();
@@ -50,9 +50,10 @@ function perguntaDe({ sessao = "zz-test-sessao", numero = 6, assunto = "tela de 
   const item = (i) => ({
     titulo: `decisao ${numero + i}`,
     contexto: "o plano pede tela nova; o app ja tem uma",
-    opcoes: [{ texto: "evoluir a tela existente" }, { texto: "criar a nova e aposentar a velha" }],
+    opcoes: [{ texto: "evoluir a tela existente", pro: "ganho", contra: "custo" }, { texto: "criar a nova e aposentar a velha", pro: "ganho", contra: "custo" }],
     recomendada: "a",
     motivo: "mesmo resultado, sem tela duplicada",
+    coordenadas: COORDENADAS_DE_TESTE,
   });
   return {
     sessao,
@@ -166,7 +167,7 @@ describe("destino banco (dublê) — abrir, responder, dispensar, ler (AC-VEGA19
     assert.equal(b.linhas.length, 1);
     assert.equal(b.linhas[0].evento, "abertura");
     assert.equal(b.linhas[0].pergunta_id, r.pergunta_id);
-    assert.equal(b.linhas[0].versao_esquema, 2);
+    assert.equal(b.linhas[0].versao_esquema, 3);
     assert.equal(b.linhas[0].item, "D6");
     assert.equal(r.sem_registro, false);
     assert.match(r.texto, /\*\*Decisão de engenharia — tela de repasse\*\*/);
@@ -190,7 +191,7 @@ describe("destino banco (dublê) — abrir, responder, dispensar, ler (AC-VEGA19
     assert.equal(resp.escolha, "a");
     assert.equal(resp.recomendada, "a");
     assert.equal(resp.comentario, "ok, mas sem pressa");
-    assert.equal(resp.versao_esquema, 2);
+    assert.equal(resp.versao_esquema, 3);
     assert.equal(resp.perguntado_em, b.linhas[0].carimbo);
     const l = await ler({ pergunta_id }, { registro: b.registro });
     assert.equal(l.perguntas.length, 1);
@@ -249,8 +250,8 @@ describe("destino banco (dublê) — abrir, responder, dispensar, ler (AC-VEGA19
   test("abertura de outra versao do esquema recusa a resposta", async () => {
     const b = banco();
     const { pergunta_id } = await abrir(perguntaDe(), { registro: b.registro, destinatarios });
-    b.linhas[0].versao_esquema = 3;
-    await assert.rejects(responder({ pergunta_id, literal: "a" }, { registro: b.registro }), /esquema 3/);
+    b.linhas[0].versao_esquema = 4;
+    await assert.rejects(responder({ pergunta_id, literal: "a" }, { registro: b.registro }), /esquema 4/);
   });
 
   test("pergunta com paciente: a resposta vai so com as letras, sem comentario", async () => {
@@ -305,7 +306,7 @@ describe("achado e divida pelas peças do projeto (AC-VEGA19-3, AC-VEGA19-4)", (
   const achadoDe = () => {
     const e = perguntaDe();
     e.achado = true;
-    e.pergunta.itens[0].opcoes = [{ texto: "corrigir-agora nesta task" }, { texto: "debito para o proximo ciclo" }];
+    e.pergunta.itens[0].opcoes = [{ texto: "corrigir-agora nesta task", pro: "ganho", contra: "custo" }, { texto: "debito para o proximo ciclo", pro: "ganho", contra: "custo" }];
     return e;
   };
 
@@ -388,7 +389,7 @@ describe("achado e divida pelas peças do projeto (AC-VEGA19-3, AC-VEGA19-4)", (
     // Dois destinos: dois itens, cada letra num destino diferente.
     const b = banco();
     const entrada = achadoDe();
-    entrada.pergunta.itens = [entrada.pergunta.itens[0], { ...entrada.pergunta.itens[0], titulo: "decisao 7", opcoes: [{ texto: "descartar o achado" }, { texto: "debito para o proximo ciclo" }] }];
+    entrada.pergunta.itens = [entrada.pergunta.itens[0], { ...entrada.pergunta.itens[0], titulo: "decisao 7", opcoes: [{ texto: "descartar o achado", pro: "ganho", contra: "custo" }, { texto: "debito para o proximo ciclo", pro: "ganho", contra: "custo" }] }];
     const { pergunta_id } = await abrir(entrada, { registro: b.registro, destinatarios });
     const ab = b.linhas.find((l) => l.evento === "abertura");
     b.linhas.push({ evento: "resposta", pergunta_id, sessao: ab.sessao, ciclo: ab.ciclo, carimbo: "2026-11-17T12:00:00.000Z", item: ab.item, titulo: ab.titulo, resposta_literal: "D6a D7a", origem_resposta: "agente" });

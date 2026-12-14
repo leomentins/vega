@@ -595,3 +595,39 @@ test("archive_session com chave extra recusa pela forma, mesmo sem raiz conhecid
   assert.strictEqual(o.permissionDecision, "deny");
   assert.match(o.permissionDecisionReason, /só com a chave session_id/);
 });
+
+// Hotfix conducao-paradas-evitaveis (LABS-24, D43): a condutora buscou a tentativa do origin por cima
+// de refs/conducao-local/<ciclo>/T22/1 e apagou o marcador. Escrita nessa referência pelo Bash
+// recusa em qualquer sessão; ler passa, e o resto do Bash segue sem decisão.
+test("escrita em refs/conducao-local pelo Bash recusa em qualquer sessão; ler não decide", () => {
+  const local = "refs/conducao-local/LABS-24-porta-e-handoff/T22/1";
+  for (const command of [
+    `git fetch origin +refs/conducao/LABS-24-porta-e-handoff/T22/1:${local}`,
+    `git -C /srv/arvore fetch --no-tags origin 'refs/conducao/LABS-24-porta-e-handoff/T22/1:${local}'`,
+    `git update-ref ${local} HEAD`,
+    `git update-ref -d ${local}`,
+    `git log -1 ${local} && git update-ref ${local} HEAD`,
+    // Contornos que a revisão achou: variável, `--stdin`, arquivo em `.git/`, e o comando misto (fail-closed).
+    `L=${local}; git update-ref $L HEAD`,
+    "printf 'delete refs/conducao-local/C/T1/1\\n' | git update-ref --stdin",
+    "git for-each-ref --format='delete %(refname)' refs/conducao-local | git update-ref --stdin",
+    "rm .git/refs/conducao-local/C/T1/1",
+    "sed -i '/conducao-local/d' .git/packed-refs",
+    `git --git-dir /x/.git update-ref -d ${local}`,
+    `git -C "/caminho com espaço" update-ref -d ${local}`,
+    `git log -1 ${local}; git fetch origin main`,
+  ]) {
+    for (const sessao of [MAESTRA, OPERARIA_T27, undefined]) assert.strictEqual(decisaoOuNada("Bash", { command }, sessao), "deny", command);
+  }
+  for (const command of [
+    `git rev-parse ${local}`,
+    `git log -1 --format=%s ${local}`,
+    "git for-each-ref refs/conducao-local/",
+    "git show refs/conducao-local/VEGA-9-push-e-tag/T1/1",
+    "git fetch origin +refs/conducao/LABS-24-porta-e-handoff/T22/1:refs/remotes/tentativa",
+    `git diff ${local} HEAD -- src/branch.ts`,
+    `git log ${local} --grep=push`,
+  ]) {
+    assert.strictEqual(decisaoOuNada("Bash", { command }, MAESTRA), null, command);
+  }
+});

@@ -11,9 +11,9 @@
  * operador (§ conferência do operador).
  */
 import { MARCA_DA_CONFERENCIA, PAPEL_DA_DISPENSA, TRAILER_DA_DISPENSA, codigoDoNucleo } from "./adaptador.mjs";
-import { ErroPlano, casaAlgum } from "./ler-plano.mjs";
+import { ErroPlano, casaAlgum, casaProtegido } from "./ler-plano.mjs";
 import { perguntar as construirPergunta } from "./pergunta.mjs";
-import { CASOS, SETTINGS_DO_HOST, definemAParadaDe, pedidoDeCaso, seguePorRepeticao } from "./consentimento.mjs";
+import { CASOS, SETTINGS_DO_HOST, conferirPeloSimAgora, definemAParadaDe, migrationRenumerada, pedidoDeCaso } from "./consentimento.mjs";
 import { ACAO_DA_VOLTA as VOLTA_DA_CALIBRACAO } from "./calibracao.mjs";
 import { createRequire } from "node:module";
 
@@ -201,9 +201,21 @@ export function ehDadoDeFixture(caminho) {
  * `{ motivos, consentidos, foraDosOutputs, canonicoAlterado }`. Cada
  * consentido é `{ caso, motivo, caminhos }` de `consentimento.mjs` — a casca
  * de I/O grava o registro por `gravarConsentimento`. Segue sem pergunta a tela
- * dos Steps (caminho clínico que os Steps nomeiam, registrada) e o motivo já
- * respondido na fase (`consentimentos` + `fase`, pergunta repetida), nunca o
- * que define a parada nem o caminho clínico (`MOTIVOS_QUE_NUNCA_REPETEM`).
+ * dos Steps (caminho clínico que os Steps nomeiam, registrada), o motivo já
+ * respondido na fase (`consentimentos` + `fase`, pergunta repetida) e, depois
+ * dela, o motivo que o sim aprendido ou a regra de nascença cobre
+ * (`conferirPeloSimAgora`, VEGA-39 T29, D-VEGA39-32): `coordenadas` da task
+ * (`lerPlano`), `publicacao` (a task cita publicação), `instrucoes` do
+ * adaptador e `conferirSim` (o leitor síncrono do sim, `simDoProjeto`). As
+ * exclusões são as da T10 (motivo que nunca repete, caminho que segue
+ * perguntando, instrução de sessão, médico, tela, o que não volta sem sim pelo
+ * nome, leitor ausente ou que lança); `define-a-parada` de caminho que casa
+ * a lista do que define a parada pergunta sempre (D-VEGA39-38: nem a pergunta
+ * repetida, nem a nascença, nem sim algum o dispensam), e o de outro caminho
+ * entra como qualquer motivo (D-VEGA39-33); o da falha fechada do adaptador
+ * sem a lista nunca segue. O casamento do que define a parada e dos caminhos
+ * protegidos é o `casaProtegido` (a caixa trocada não escapa do motivo). O
+ * caminho clínico nunca segue (`MOTIVOS_QUE_NUNCA_REPETEM`).
  * `foraDosOutputs` são os caminhos da faixa fora dos Outputs, sem o canonico;
  * `registraAParada(caminho)` diz se o diff de um `settings*.json` registra o
  * gate de publicação (a casca lê o diff; sem ela, nenhum registra). O que
@@ -213,8 +225,19 @@ export function ehDadoDeFixture(caminho) {
  * acompanha o que a própria faixa mudou (o `derivadoDaTask` do adaptador, que
  * a casca chama com o antes e o depois do arquivo): ele deixa de perguntar e
  * vai ao relato (`foraDosOutputs`) e a `derivados`. Erro nele ⇒ pergunta.
+ * `consertoDeMigration(caminho)` (D56a do ATRM-60) diz se o caminho clínico é
+ * conserto, sob carimbo que aprova, de migration do ciclo ainda não publicada
+ * (`consertoDeMigrationDoCiclo`, medido pela casca): vira o consentido
+ * `conserto-de-migration-do-ciclo` e vai a `consertadas`. Erro nele ⇒ pergunta.
+ * `criadaNaFaixa(caminho)` (hotfix conducao-paradas-fabricadas, ATRM-60 D39/D41)
+ * diz se a tentativa criou o caminho (ausente no marcador, presente na ponta):
+ * a migration declarada nos Outputs e criada com timestamp maior e o mesmo nome
+ * (`migrationRenumerada`) vira o consentido `migration-renumerada` e vai a
+ * `renumeradas` (`{ caminho, declarada }`), desde que `declaradaAusente(declarada)`
+ * diga que a declarada não existe no marcador nem na ponta. Erro em qualquer
+ * dos dois ⇒ pergunta.
  */
-export function decidirNoTrazer({ caminhos, canonico, outputs, passos = [], codigo = codigoDoNucleo(), consentimentos = [], ciclo = null, fase = null, registraAParada = () => false, derivadoDaTask = () => false }) {
+export function decidirNoTrazer({ caminhos, canonico, outputs, passos = [], codigo = codigoDoNucleo(), consentimentos = [], ciclo = null, fase = null, coordenadas = null, publicacao = false, instrucoes = null, conferirSim = null, registraAParada = () => false, derivadoDaTask = () => false, consertoDeMigration = () => false, criadaNaFaixa = () => false, declaradaAusente = () => false }) {
   const motivos = [];
   const consentidos = [];
   // D-VEGA20-26: o que define as paradas que ficam conta como publicação, mesmo declarado nos Outputs.
@@ -229,29 +252,53 @@ export function decidirNoTrazer({ caminhos, canonico, outputs, passos = [], codi
   }
   if (definem === null) {
     process.stderr.write(`conducao: ${semLista} — o trazer para a faixa inteira por define-a-parada\n`);
-    motivos.push({ motivo: "define-a-parada", caminhos: [...caminhos] });
+    motivos.push({ motivo: "define-a-parada", caminhos: [...caminhos], semLista: true });
   }
   else {
-    const daParada = caminhos.filter((c) => casaAlgum(c, definem) || (casaAlgum(c, SETTINGS_DO_HOST) && registraAParada(c)));
+    const daParada = caminhos.filter((c) => casaProtegido(c, definem) || (casaProtegido(c, SETTINGS_DO_HOST) && registraAParada(c)));
     if (daParada.length) motivos.push({ motivo: "define-a-parada", caminhos: daParada });
   }
   const segmentos = segmentosDosSteps(passos, codigo);
-  const foraDeclarados = foraDosOutputs(caminhos.filter((c) => casaAlgum(c, codigo.caminhosProtegidos)), outputs);
+  const foraDeclarados = foraDosOutputs(caminhos.filter((c) => casaProtegido(c, codigo.caminhosProtegidos)), outputs);
   const daTela = (c) =>
     casaAlgum(c, codigo.telasProtegidasDosSteps) && !casaAlgum(c, codigo.foraDasTelasDosSteps) && segmentos.some((s) => c.startsWith(`${s}/`));
   const pelaTela = foraDeclarados.filter(daTela);
   // Derivado da faixa (hotfix vega-digital-do-mapa-de-telas): o adaptador confere o conteúdo; falha ⇒ pergunta.
   const derivados = foraDeclarados.filter((c) => !daTela(c) && derivadoSemErro(derivadoDaTask, c));
-  const clinicos = foraDeclarados.filter((c) => !daTela(c) && !derivados.includes(c));
+  // Migration declarada, criada com timestamp maior e o mesmo nome (ATRM-60 D39/D41); falha ⇒ pergunta.
+  const renumeradas = foraDeclarados
+    // Só migration do adaptador chega aos predicados: cada um custa processos git por caminho.
+    .filter((c) => !daTela(c) && !derivados.includes(c) && casaAlgum(c, codigo.migracoes ?? []))
+    .map((c) => ({
+      caminho: c,
+      declarada: migrationRenumerada({ caminho: c, migracoes: codigo.migracoes ?? [], outputs, caminhos, criada: predicadoSemErro(criadaNaFaixa, c, "criadaNaFaixa") }),
+    }))
+    // A declarada não existe nem antes nem depois da tentativa: se existe, a nova é DDL além do plano.
+    .filter((r) => r.declarada && predicadoSemErro(declaradaAusente, r.declarada, "declaradaAusente"));
+  const renumerado = (c) => renumeradas.some((r) => r.caminho === c);
+  // Conserto de migration do ciclo (D56a do ATRM-60): a casca mede no git e no carimbo; falha ⇒ pergunta.
+  const consertadas = foraDeclarados.filter((c) => !daTela(c) && !derivados.includes(c) && !renumerado(c) && predicadoSemErro(consertoDeMigration, c, "consertoDeMigration"));
+  const clinicos = foraDeclarados.filter((c) => !daTela(c) && !derivados.includes(c) && !renumerado(c) && !consertadas.includes(c));
   if (pelaTela.length) consentidos.push({ caso: CASOS.telaDosSteps, motivo: "caminho-clinico-fora-dos-outputs", caminhos: pelaTela });
+  if (consertadas.length) consentidos.push({ caso: CASOS.consertoDeMigrationDoCiclo, motivo: "caminho-clinico-fora-dos-outputs", caminhos: consertadas });
+  if (renumeradas.length) consentidos.push({ caso: CASOS.migrationRenumerada, motivo: "caminho-clinico-fora-dos-outputs", caminhos: renumeradas.map((r) => r.caminho) });
   if (clinicos.length) motivos.push({ motivo: "caminho-clinico-fora-dos-outputs", caminhos: clinicos });
-  // Pergunta repetida: o mesmo motivo do `trazer` já respondido pelo operador nesta fase.
-  // `define-a-parada` e o caminho clínico nunca seguem por repetição (`MOTIVOS_QUE_NUNCA_REPETEM`).
+  // Pergunta repetida (o mesmo motivo já respondido pelo operador nesta fase) e, depois dela, o sim
+  // aprendido (VEGA-39 T29): uma conferência só, com as exclusões da T10. O caminho clínico nunca segue
+  // (`MOTIVOS_QUE_NUNCA_REPETEM`); `define-a-parada` de caminho da lista pergunta sempre (D-VEGA39-38,
+  // a lista vai à conferência), o de outro caminho segue como qualquer motivo (D-VEGA39-33), e o da
+  // falha fechada do adaptador sem a lista (`semLista`) pergunta sempre.
   const ficam = [];
   for (const m of motivos) {
-    const origem = fase ? seguePorRepeticao({ consentimentos, ciclo, fase, tipo: "trazer", motivo: m.motivo, caminhos: m.caminhos }) : null;
-    if (origem) consentidos.push({ caso: CASOS.perguntaRepetida, motivo: m.motivo, caminhos: m.caminhos, origem: origem.sha ?? null, sim: origem.sim, quem: origem.quem });
-    else ficam.push(m);
+    if (!fase || m.semLista) {
+      ficam.push(semMarca(m));
+      continue;
+    }
+    const r = conferirPeloSimAgora({ consentimentos, ciclo, fase, tipo: "trazer", motivo: m.motivo, caminhos: m.caminhos, instrucoes, coordenadas, publicacao, conferirSim, definemAParada: definem });
+    if (r.resultado === "segue" && r.caso === CASOS.perguntaRepetida)
+      consentidos.push({ caso: CASOS.perguntaRepetida, motivo: m.motivo, caminhos: m.caminhos, origem: r.origem.sha ?? null, sim: r.origem.sim, quem: r.origem.quem });
+    else if (r.resultado === "segue" && r.caso === CASOS.simAprendido) consentidos.push({ caso: CASOS.simAprendido, motivo: m.motivo, caminhos: m.caminhos, sim: r.sim });
+    else ficam.push(semMarca(m));
   }
   return {
     motivos: ficam,
@@ -259,15 +306,26 @@ export function decidirNoTrazer({ caminhos, canonico, outputs, passos = [], codi
     foraDosOutputs: foraDosOutputs(caminhos, outputs).filter((c) => c !== canonico),
     canonicoAlterado: caminhos.includes(canonico),
     derivados,
+    consertadas,
+    renumeradas,
   };
+}
+
+/** O motivo como sai do `decidirNoTrazer`: sem a marca interna da falha fechada. */
+function semMarca({ semLista, ...m }) {
+  return m;
 }
 
 /** `derivadoDaTask(c) === true`, e só isso: exceção ou outro valor ⇒ não é derivado, com o porquê no stderr. */
 function derivadoSemErro(derivadoDaTask, c) {
+  return predicadoSemErro(derivadoDaTask, c, "derivadoDaTask");
+}
+
+function predicadoSemErro(fn, c, nome) {
   try {
-    return derivadoDaTask(c) === true;
+    return fn(c) === true;
   } catch (e) {
-    process.stderr.write(`conducao: derivadoDaTask(${c}) falhou (${e?.message ?? e}) — o caminho pergunta\n`);
+    process.stderr.write(`conducao: ${nome}(${c}) falhou (${e?.message ?? e}) — o caminho pergunta\n`);
     return false;
   }
 }
@@ -328,14 +386,20 @@ export function precisaDoMain({ faixa, caminho, merges }) {
  * do main: true/false/null), `comMarca()` (Set dos commits com linha
  * `Conducao: `), `subjectDe(c)`.
  */
-export function conferirFaixa({ base, faixa, caminho, merges, noMain, doMain, erroMain, paisDoMerge, paiNoMain, comMarca, subjectDe }) {
+export function conferirFaixa({ base, faixa, caminho, merges, noMain, doMain, erroMain, paisDoMerge, paiNoMain, comMarca, subjectDe, alheia = null }) {
   const extra = erroMain ? { erroMain } : {};
-  const fora = faixa.filter((c) => !caminho.has(c) && !noMain.has(c));
+  // Ponta de outro ramo (D48a do ATRM-61): `alheia` só chega quando o plano da task nomeia a ponta e o
+  // `--aprovado` confere com a ponta da tentativa. O que vem dela (`alheia.contem`) é aceito fora do
+  // caminho do marcador, como pai de merge e com marca da condução: a marca é do outro ciclo, e a
+  // leitura deste a descarta pela marca `ponta alheia` que o `trazer` grava (`shasAlheios`).
+  const daAlheia = (c) => alheia !== null && alheia.contem(c) === true;
+  const fora = faixa.filter((c) => !caminho.has(c) && !noMain.has(c) && !daAlheia(c));
   if (fora.length) return perguntar("faixa-fora-do-marcador", { ...base, fora, ...extra });
-  const mergeAlheio = merges.filter((m) => !doMain || paisDoMerge(m).some((p) => paiNoMain(p) !== true));
+  const paiAceito = (p) => daAlheia(p) || (Boolean(doMain) && paiNoMain(p) === true);
+  const mergeAlheio = merges.filter((m) => !daAlheia(m) && (!(doMain || alheia) || paisDoMerge(m).some((p) => !paiAceito(p))));
   if (mergeAlheio.length) return perguntar("faixa-com-merge", { ...base, merges: mergeAlheio, ...extra });
   const marcados = comMarca();
-  const marcas = faixa.filter((c) => marcados.has(c) && (!noMain.has(c) || /^Conducao: /.test(subjectDe(c))));
+  const marcas = faixa.filter((c) => marcados.has(c) && !daAlheia(c) && (!noMain.has(c) || /^Conducao: /.test(subjectDe(c))));
   if (marcas.length) return perguntar("faixa-com-marca-da-conducao", { ...base, marcas });
   return null;
 }
@@ -358,19 +422,46 @@ export function conferirBase({ base, head, paiMarcador, baseNoRamo, merges }) {
  * resolução do merge devolveu a uma versão velha — segue contando (review do
  * hotfix: `diff-tree --cc` escondia a resolução igual a um dos pais).
  * `blob(rev, caminho)` e `baseComum()` são da casca.
+ *
+ * Ponta alheia aprovada (D48a do ATRM-61): `alheias` traz `{ ponta, baseComum() }` de cada uma, e o
+ * caminho que só ela mudou, e que na ponta da tentativa ficou igual ao dela, sai pela mesma regra.
  */
-export function caminhosDoDiff({ cru, merges, marcador, ponta, doMain, baseComum, blob }) {
+export function caminhosDoDiff({ cru, merges, marcador, ponta, doMain, baseComum, blob, alheias = [] }) {
   if (!merges.length) return cru;
-  const bc = baseComum();
-  // Sai só o que é mudança SÓ do main: o ciclo não mexeu no caminho desde a
-  // base (marcador == base) e a ponta ficou igual ao main. Caminho que os dois
-  // mudaram, resolvido pela versão do main, desfaz o ciclo e segue contando.
-  return cru.filter((p) => {
-    const naBase = blob(bc, p);
-    const noMainAgora = blob(doMain, p);
-    const soDoMain = blob(marcador, p) === naBase && naBase !== noMainAgora;
-    return !(soDoMain && blob(ponta, p) === noMainAgora);
-  });
+  const fontes = [...(doMain ? [{ ponta: doMain, baseComum }] : []), ...alheias].map((f) => ({ ponta: f.ponta, bc: f.baseComum() }));
+  // Sai só o que é mudança SÓ da fonte (o main ou a ponta alheia): o ciclo não
+  // mexeu no caminho desde a base (marcador == base) e a ponta ficou igual à
+  // fonte. Caminho que os dois mudaram, resolvido pela versão da fonte, desfaz
+  // o ciclo e segue contando.
+  return cru.filter(
+    (p) =>
+      !fontes.some((f) => {
+        const naBase = blob(f.bc, p);
+        const naFonte = blob(f.ponta, p);
+        const soDaFonte = blob(marcador, p) === naBase && naBase !== naFonte;
+        return soDaFonte && blob(ponta, p) === naFonte;
+      }),
+  );
+}
+
+/**
+ * As pontas de outro ramo que o plano da task nomeia e que a faixa traz (D48a do ATRM-61, 11/12/2026):
+ * cada sha citado nos Steps/Outputs (`pontasCitadas`) que resolve para commit, nem está no marcador
+ * nem descende dele (commit da própria faixa não vale), e é ancestral da ponta da tentativa. Só com `--aprovado` que confere com a ponta (`aprovou`):
+ * sem ele, `[]`, e a faixa segue perguntando. Da casca: `resolver(c)` (sha completo do commit, ou
+ * null), `noMarcador(sha)`, `doMarcador(sha)` e `naPonta(sha)` (ancestralidade: true/false/null).
+ */
+export function pontasAlheiasAprovadas({ citadas = [], aprovou, resolver, noMarcador, naPonta, doMarcador = () => null }) {
+  if (!aprovou) return [];
+  const out = [];
+  for (const c of citadas) {
+    const sha = resolver(c);
+    if (!sha || out.includes(sha)) continue;
+    // A ponta alheia não é do marcador para trás nem dele para a frente: commit da própria faixa não vale.
+    if (noMarcador(sha) !== false || doMarcador(sha) !== false || naPonta(sha) !== true) continue;
+    out.push(sha);
+  }
+  return out;
 }
 
 /** O canonico do ciclo conta pelo diff cru, mesmo quando veio igual ao do main. */
@@ -446,6 +537,19 @@ export const VERIFICACOES = new Set(["verde", "declarada-pos-merge"]);
  */
 export { TRAILER_DA_DISPENSA, PAPEL_DA_DISPENSA };
 export const PUBLICACOES = new Set(["feita", "nao-se-aplica"]);
+/** A linha do corpo da conferência que dispensa a publicação pelo plano; o `auditar` a confere verbatim. */
+export const MOTIVO_DO_FECHAMENTO = "Sem publicação nesta task — o plano a põe no fechamento: ";
+/** A mesma linha quando o plano põe a publicação em outra task (`publicacaoEmOutraTask`; ATRM-60 D37). */
+export const MOTIVO_DE_OUTRA_TASK = "Sem publicação nesta task — o plano a põe em outra task: ";
+/**
+ * A linha do corpo que dispensa a publicação pelo plano, ou null quando o plano não a dispensa: o
+ * fechamento vence (a forma gravada desde o hotfix conducao-paradas-evitaveis), depois outra task.
+ */
+export function motivoDaDispensaPeloPlano(t) {
+  if (t?.publicacaoNoFechamento) return `${MOTIVO_DO_FECHAMENTO}${t.publicacaoNoFechamento}`;
+  if (t?.publicacaoEmOutraTask) return `${MOTIVO_DE_OUTRA_TASK}${t.publicacaoEmOutraTask}`;
+  return null;
+}
 /**
  * Estação de task feita por quem conduz: `condutora` e o nome antigo
  * `maestra` (D-VEGA26-21). `lerPlano` já normaliza; o nome antigo fica aqui
@@ -490,7 +594,13 @@ export function exigirUsoDaConferencia({ task, manual, maestra, publicacao }) {
 export function politicaDaConferencia({ task, t, verificacao, publicacao, manual = false, maestra = false, sim = null, sessao = null, approval, caso = null, operador = null, nomeDoOperador = "o operador", simDoCiclo = null }) {
   const temPublicacao = t.publicacao.length > 0;
   const semPublicacaoComSim = temPublicacao && publicacao === "nao-se-aplica" && !manual && Boolean(sim && sim.trim());
-  if (temPublicacao && publicacao !== "feita" && !semPublicacaoComSim)
+  // A linha `**Publicação:**` põe o push no Pós-merge do fechamento (`publicacaoNoFechamento`) ou em
+  // outra task do plano (`publicacaoEmOutraTask`): a task não publica, e `nao-se-aplica` fecha sem o
+  // sim, com o motivo lido do plano (hotfix conducao-paradas-evitaveis, LABS-24 D36/D38; hotfix
+  // conducao-paradas-fabricadas, ATRM-60 D37).
+  const motivoPeloPlano = motivoDaDispensaPeloPlano(t);
+  const semPublicacaoPeloPlano = temPublicacao && publicacao === "nao-se-aplica" && !semPublicacaoComSim && Boolean(motivoPeloPlano);
+  if (temPublicacao && publicacao !== "feita" && !semPublicacaoComSim && !semPublicacaoPeloPlano)
     throw new ErroPlano(
       "publicacao-pendente",
       `${task} cita publicação (${t.publicacao.join(", ")}) — conferência só depois dela, ou --publicacao nao-se-aplica --sim <texto de ${nomeDoOperador} dizendo que a task não publica>`,
@@ -517,6 +627,8 @@ export function politicaDaConferencia({ task, t, verificacao, publicacao, manual
   const linhasDoCorpo = [
     semPublicacaoComSim
       ? `Sem publicação: ${sim.trim()}`
+      : semPublicacaoPeloPlano
+        ? motivoPeloPlano
       : publicadaComSim
         ? `Publicada com o sim do operador: ${sim.trim()}`
         : publicadaPeloCiclo
@@ -659,8 +771,8 @@ export function respostaDoArquivo(caso, verdict) {
 /** As duas opções da pergunta do resultado, as mesmas no `proximo` e na conferência. */
 export function opcoesDaConferencia(task) {
   return [
-    { id: "sim", texto: `conferido: registrar-conferencia ${task} … --operador <texto do operador>` },
-    { id: "nao", texto: `nova rodada: registrar-conferencia ${task} --rodada nao --operador <texto do operador>` },
+    { id: "sim", texto: `conferido: registrar-conferencia ${task} … --operador <texto do operador>`, pro: "a task fecha e a fase segue", contra: "o que você não viu na tela passa" },
+    { id: "nao", texto: `nova rodada: registrar-conferencia ${task} --rodada nao --operador <texto do operador>`, pro: "o defeito que você viu volta para conserto", contra: "mais uma rodada de trabalho e de espera" },
   ];
 }
 
@@ -671,8 +783,11 @@ export function perguntaDaConferencia({ task, marca, ...campos }) {
 
 // ── rito de rodadas (`--rodada`) ─────────────────────────────────────────────
 
-/** `nao` é o não do operador; `needs-rework` é o mesmo não, no nome do `/live-ux-gate`; `carimbo` fecha a B só de carimbo. */
-export const RODADAS = new Set(["nao", "needs-rework", "carimbo"]);
+/**
+ * `nao` é o não do operador; `needs-rework` é o mesmo não, no nome do `/live-ux-gate`; `carimbo` fecha a B só de carimbo;
+ * `maquina` fecha a passada de máquina que consertou sem approval (o rito do `/live-ux-gate`, _Máquina primeiro_).
+ */
+export const RODADAS = new Set(["nao", "needs-rework", "carimbo", "maquina"]);
 // Sem teto de rodadas: o gate segue até o operador aprovar. Um teto travava o gate na passada só de
 // máquina que consertava dentro da tentativa e na rodada do operador que ainda pedia conserto.
 
@@ -692,7 +807,7 @@ export function lerApproval(texto) {
 /** O uso de `--rodada`, antes de ler o plano. */
 export function exigirUsoDaRodada({ task, rodada }) {
   exigir(TASK_RE.test(task ?? ""), "uso", `task inválida: ${task}`);
-  exigir(RODADAS.has(rodada), "uso", `--rodada nao|needs-rework|carimbo (veio ${rodada})`);
+  exigir(RODADAS.has(rodada), "uso", `--rodada nao|needs-rework|carimbo|maquina (veio ${rodada})`);
 }
 
 /**
@@ -706,7 +821,7 @@ export function exigirTaskDeRodada({ task, caso, rodada = "nao", operador = null
     exigir(!textoDoOperador(operador), "uso", `${task} lê a resposta do operador em ${caso.arquivo} — --operador não se aplica`);
     return;
   }
-  exigir(rodada !== "carimbo", "uso", `${task} pergunta o resultado ao operador — --rodada carimbo é só do caso com arquivo`);
+  exigir(rodada !== "carimbo" && rodada !== "maquina", "uso", `${task} pergunta o resultado ao operador — --rodada ${rodada} é só do caso com arquivo`);
   exigir(textoDoOperador(operador), "operador-ausente", `--rodada ${rodada} em ${task} exige --operador <texto do operador dizendo não>`);
 }
 
@@ -749,8 +864,12 @@ export function conferirRodada({ base, rodadaDoApproval, ultimaRodadaDoApproval 
   return perguntar("approval-fora-do-rito", { ...base, rodadaMinima: ultimaRodadaDoApproval, ref });
 }
 
+/** O conserto e o carimbo da passada de máquina, na marca `rodada` dela; o brief da n+1 os lê (`passadaAnterior`). */
+export const TRAILER_PASSADA_CONSERTO = "Conducao-Passada-Conserto";
+export const TRAILER_PASSADA_CARIMBO = "Conducao-Passada-Carimbo";
+
 /** Trailers da marca `Conducao: T<k> tentativa <n> rodada|carimbo`; sem arquivo (por pergunta), sem `Conducao-Rodada-Approval`. */
-export function trailersDaRodada({ task, r, sessaoFilha, rodada, rodadaDoApproval }) {
+export function trailersDaRodada({ task, r, sessaoFilha, rodada, rodadaDoApproval, passada = null }) {
   return {
     "Conducao-Task": task,
     "Conducao-Sha-Filha": r.ponta,
@@ -758,6 +877,9 @@ export function trailersDaRodada({ task, r, sessaoFilha, rodada, rodadaDoApprova
     "Conducao-Nonce": r.nonce,
     "Conducao-Rodada": rodada,
     ...(rodadaDoApproval === undefined ? {} : { "Conducao-Rodada-Approval": String(rodadaDoApproval) }),
+    // A passada de máquina (`--rodada maquina`) nomeia o conserto e o carimbo nos trailers, nunca no
+    // corpo: corpo na marca `rodada` é o não por pergunta (`naoDoOperador`).
+    ...(passada ? { [TRAILER_PASSADA_CONSERTO]: passada.conserto, [TRAILER_PASSADA_CARIMBO]: passada.carimbo } : {}),
   };
 }
 
@@ -807,6 +929,62 @@ export function exigirCarimboDoConserto({ carimbos, conserto, cobre }) {
     cobre,
     "rodada-carimbo-nao-cobre-o-conserto",
     `nenhum carimbo trazido (${carimbos.join(", ")}) cobre o último commit de código do HEAD (${conserto ?? "nenhum"})`,
+  );
+}
+
+/**
+ * `--rodada maquina`: a tentativa trazida foi uma passada de máquina que
+ * consertou (rito do `/live-ux-gate`, _Máquina primeiro_): fecha com os
+ * consertos commitados e carimbados, sem approval novo, e a seguinte começa
+ * por outra passada. Grava-se a marca `rodada` (trailer `Conducao-Rodada:
+ * maquina`), que não conta no teto de falhas. Três exigências, todas gate:
+ * - a faixa trazida não escreveu o arquivo do caso (`approval` = o caminho):
+ *   approval escrito é rodada do operador, por `--rodada nao|needs-rework` ou
+ *   pela conferência verde (`rodada-maquina-com-approval`);
+ * - a faixa tem conserto, um commit de código (`conserto`, null sem ele):
+ *   passada sem conserto chama o operador, não fecha por máquina
+ *   (`rodada-maquina-sem-conserto`);
+ * - o carimbo do conserto existe e aprova (`carimbo` = o caminho achado, ou
+ *   null; `veredito` = a linha `veredito:` dele): `rodada-maquina-sem-carimbo`,
+ *   `rodada-maquina-carimbo-nao-aprova`.
+ */
+/** O motivo com que a operária avisava a passada de máquina antes do aviso `PASSADA`. */
+export const MOTIVO_PASSADA_ANTIGO = "passada-de-maquina-consertou";
+
+/**
+ * A linha é o aviso de passada de máquina desta tentativa? `T<k>-PASSADA <sha8> <nonce>`, ou a
+ * forma antiga exata `T<k>-FALHA passada-de-maquina-consertou <nonce>` — com qualquer outro token,
+ * é falha de verdade. `{ sha }` (null na antiga) ou null.
+ */
+export function avisoDePassada(linha, task, nonce) {
+  const p = String(linha ?? "").trim().split(/\s+/);
+  if (!nonce || p.length !== 3 || p[2] !== nonce) return null;
+  if (p[0] === `${task}-PASSADA`) return { sha: p[1] };
+  if (p[0] === `${task}-FALHA` && p[1] === MOTIVO_PASSADA_ANTIGO) return { sha: null };
+  return null;
+}
+
+/** `--rodada maquina` só fecha tentativa cujo aviso (do origin, ou o visto) é a passada. */
+export function exigirAvisoDePassada({ task, tentativa, nonce, linha, erro = null }) {
+  exigir(
+    avisoDePassada(linha, task, nonce),
+    "rodada-maquina-sem-aviso",
+    `${task} tentativa ${tentativa}: o aviso da operária ${linha ? `é "${linha}"` : `não se leu${erro ? ` (${erro})` : ""}`} — --rodada maquina só fecha a tentativa avisada \`${task}-PASSADA <sha8> ${nonce}\``,
+  );
+}
+
+export function exigirPassadaDeMaquina({ task, tentativa, approval, mudancas, conserto, carimbo, veredito }) {
+  exigir(
+    !mudancas.some((m) => m.caminho === approval),
+    "rodada-maquina-com-approval",
+    `${task} tentativa ${tentativa} escreveu ${approval} — com approval a tentativa é rodada do operador: --rodada nao|needs-rework, ou a conferência verde`,
+  );
+  exigir(conserto, "rodada-maquina-sem-conserto", `${task} tentativa ${tentativa} não traz commit de código — passada sem conserto chama o operador, não fecha como rodada de máquina`);
+  exigir(carimbo, "rodada-maquina-sem-carimbo", `o conserto ${conserto?.slice(0, 8)} de ${task} não tem carimbo no HEAD — a passada que consertou fecha com o carimbo`);
+  exigir(
+    vereditoAprova(veredito),
+    "rodada-maquina-carimbo-nao-aprova",
+    `${carimbo} tem veredito ${veredito || "ausente"} — a passada de máquina fecha só com carimbo que aprova`,
   );
 }
 
@@ -925,3 +1103,112 @@ export function eventosDaVolta({ ciclo, voltas = [] }) {
 export function eventoDaVoltaAMando({ ciclo, motivo, recibo }) {
   return { acao: ACAO_DA_VOLTA, ciclo, motivo, desfecho: "a-mando", recibo };
 }
+
+const BUILTINS = new Set([
+  "cd", "test", "[", "[[", "export", "echo", "true", "false", ":", "exit", "return", "printf",
+  "set", "unset", "shift", "read", "local", "source", ".", "pwd", "eval", "exec", "wait",
+]);
+/**
+ * Palavras-chave de shell (C24 do VEGA-28: `for`/`do`/`done` da T10 do ATRM-52
+ * saíam `binario-ausente`). As de PREFIXO vêm antes de um comando: pula-se a
+ * palavra e o comando seguinte conta. As de SEGMENTO abrem cabeçalho sem
+ * comando (`for x in …`, `case … in`): o segmento inteiro fica de fora. As de
+ * FECHO não carregam comando.
+ */
+const PALAVRAS_DE_PREFIXO = new Set(["if", "then", "else", "elif", "do", "while", "until", "{", "!", "time"]);
+const PALAVRAS_DE_SEGMENTO = new Set(["for", "case", "select", "function"]);
+const PALAVRAS_DE_FECHO = new Set(["fi", "done", "esac", "}"]);
+
+/**
+ * Primeiro executável de cada segmento (`&&`, `||`, `;`, `|`, fim de linha),
+ * fora de aspas e de parênteses, pulando atribuição `VAR=…`, palavra-chave de
+ * shell e builtin. Palavra com `$` não se resolve sem rodar: fica de fora,
+ * nunca acusada.
+ */
+export function executaveisDaVerificacao(comando) {
+  const segmentos = [];
+  let atual = "", aspa = null, prof = 0;
+  for (let i = 0; i < comando.length; i++) {
+    const c = comando[i];
+    if (aspa) {
+      if (c === "\\" && aspa !== "'") { atual += c + (comando[++i] ?? ""); continue; }
+      if (c === aspa) aspa = null;
+      atual += c;
+      continue;
+    }
+    // Barra antes de quebra de linha é continuação: o texto segue no mesmo segmento.
+    if (c === "\\" && comando[i + 1] === "\n") { i++; atual += " "; continue; }
+    if (c === "\\") { atual += c + (comando[++i] ?? ""); continue; }
+    // Crase abre texto de comando aninhado: `;` dentro dela não separa a Verificação.
+    if (c === "'" || c === '"' || c === "`") { aspa = c; atual += c; continue; }
+    // Comentário (`#` no começo de palavra) vai até o fim da linha e não é comando.
+    if (c === "#" && (atual === "" || /\s$/.test(atual))) {
+      while (i + 1 < comando.length && comando[i + 1] !== "\n") i++;
+      continue;
+    }
+    if (c === "(") prof++;
+    if (c === ")" && prof > 0) prof--;
+    if (prof === 0 && (c === ";" || c === "|" || c === "\n" || (c === "&" && comando[i + 1] === "&"))) {
+      if (c === "&" || (c === "|" && comando[i + 1] === "|")) i++;
+      segmentos.push(atual);
+      atual = "";
+      continue;
+    }
+    atual += c;
+  }
+  segmentos.push(atual);
+  const nomes = [];
+  for (const seg of segmentos) {
+    // Braço de `case` (`a) cmd`, `*) cmd`): o padrão antes do `)` não é comando.
+    const palavras = palavrasDoSegmento(seg.trim().replace(/^[^\s()]+\)(?:\s+(?=\S)|\s*$)/, ""));
+    let p = 0;
+    while (
+      p < palavras.length &&
+      (PALAVRAS_DE_PREFIXO.has(palavras[p]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(palavras[p]) || (p > 0 && palavras[p].startsWith("-") && PALAVRAS_DE_PREFIXO.has(palavras[p - 1])))
+    )
+      p++;
+    // `time -p -v x`: opções seguidas de um prefixo também ficam para trás.
+    while (p > 0 && p < palavras.length && palavras[p].startsWith("-") && palavras.slice(0, p).some((w) => PALAVRAS_DE_PREFIXO.has(w))) p++;
+    if (PALAVRAS_DE_SEGMENTO.has(palavras[p])) continue;
+    // Subshell `( … )` é uma palavra só: conta a primeira de dentro.
+    const primeira = palavras[p]?.replace(/^[({]+/, "").split(/\s+/)[0]?.replace(/^(['"])(.*)\1$/, "$2");
+    // Opção (`-n`, `-v`) nunca é comando: é sobra de leitura, não binário.
+    if (!primeira || primeira.startsWith("-") || primeira.includes("$") || BUILTINS.has(primeira) || PALAVRAS_DE_FECHO.has(primeira)) continue;
+    nomes.push(primeira);
+  }
+  return [...new Set(nomes)];
+}
+
+/**
+ * As palavras de um segmento, cortadas em espaço só fora de aspas e de
+ * parênteses (hotfix conducao-corta-paradas-de-regra): `S=$(gh api …)`,
+ * `G=$(mktemp -d)/x` e `V="$(command -v y)"` são uma atribuição só. Cortar em
+ * todo espaço fazia `api`, `rev-parse`, `-n`, `-v` e `-d)/x` saírem como
+ * binário ausente.
+ */
+function palavrasDoSegmento(seg) {
+  const out = [];
+  let atual = "", aspa = null, prof = 0;
+  for (let i = 0; i < seg.length; i++) {
+    const c = seg[i];
+    if (aspa) {
+      if (c === "\\" && aspa !== "'") { atual += c + (seg[++i] ?? ""); continue; }
+      if (c === aspa) aspa = null;
+      atual += c;
+      continue;
+    }
+    if (c === "\\") { atual += c + (seg[++i] ?? ""); continue; }
+    if (c === "'" || c === '"' || c === "`") { aspa = c; atual += c; continue; }
+    if (c === "(") prof++;
+    if (c === ")" && prof > 0) prof--;
+    if (prof === 0 && /\s/.test(c)) {
+      if (atual) out.push(atual);
+      atual = "";
+      continue;
+    }
+    atual += c;
+  }
+  if (atual) out.push(atual);
+  return out;
+}
+

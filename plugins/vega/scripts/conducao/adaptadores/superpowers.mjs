@@ -45,6 +45,7 @@
  *                                                     a tarefa é reconhecida sem rodar a Verificação
  *   **Commit:** <subject>                           — OPCIONAL: sem ela, o `-m "…"` do `git commit`
  *   **Tier:** <tier>                                — OPCIONAL: o tier da tarefa, acima do da fase
+ *   **Coordenadas:** estrago=<…> · etapa=<…> · quem_decide=<…> · o_que_toca=<…> — OPCIONAL: as quatro coordenadas da tarefa (VEGA-39)
  *
  * Nada é adivinhado: estação, publicação e sensibilidade vêm só da anotação, nunca do
  * texto (o passo que diz `db push` ou "o operador abre no celular" não muda nada). Tarefa
@@ -114,7 +115,7 @@ function valor(bruto) {
 }
 
 /** As chaves de anotação que o adaptador lê; `Estacao` e `estação` são `Estação`. */
-const CHAVES = Object.freeze(["Estação", "Publicação", "Sensível", "Verificação", "Verificação pós-merge", "Verificação vence", "Empurra no meio", "Marcas", "Independente", "Prazo", "Commit", "Tier", "Arquivos", "Files"]);
+const CHAVES = Object.freeze(["Estação", "Publicação", "Sensível", "Verificação", "Verificação pós-merge", "Verificação vence", "Empurra no meio", "Marcas", "Independente", "Prazo", "Commit", "Tier", "Coordenadas", "Arquivos", "Files"]);
 const semAcento = (x) => x.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 const PELA_FORMA = new Map(CHAVES.map((c) => [semAcento(c), c]));
 function chave(campo) {
@@ -380,6 +381,7 @@ export function lerPlanoPublico(texto) {
     if (publicacao) bullets.set("Publicação", sensivel ? MARCA_PUBLICACAO : `${MARCA_PUBLICACAO} (aditiva)`);
     if (lida.commit) bullets.set("Commit", lida.commit);
     if (a.has("Tier")) bullets.set("Tier", a.get("Tier"));
+    if (a.has("Coordenadas")) bullets.set("Coordenadas", a.get("Coordenadas"));
     tasks.push({ id: t.id, title: t.titulo, phase: fase, bullets, satisfiesRaw: marcas.length ? `(${marcas.join(", ")})` : "" });
   }
   // Cada fase com a sua tarefa de fechamento; o plano de uma fase sem tarefa já vai a

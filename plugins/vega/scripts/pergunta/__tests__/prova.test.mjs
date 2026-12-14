@@ -35,7 +35,7 @@ const abertura = (extra = {}) => ({
   carimbo: ABERTA,
   ciclo: "X-1",
   ponteiro: "autorizar-ciclo:F1",
-  itens: [{ numero: 1, opcoes: [{ letra: "a", texto: "sim" }, { letra: "b", texto: "não" }] }],
+  itens: [{ numero: 1, opcoes: [{ letra: "a", texto: "sim", pro: "ganho", contra: "custo" }, { letra: "b", texto: "não", pro: "ganho", contra: "custo" }] }],
   ...extra,
 });
 const resposta = (literal = "a", extra = {}) => ({ evento: "resposta", pergunta_id: ID, sessao: SESSAO, carimbo: DEPOIS, item: "D1", resposta_literal: literal, escolha: literal.length === 1 ? literal : null, origem_resposta: "agente", ...extra });
@@ -136,7 +136,7 @@ const CASOS_DA_AUTORIA = [
   [
     "3 níveis: a letra sozinha digitada no hub não prova na pergunta de dois itens",
     [
-      abertura({ itens: [{ numero: 1, opcoes: [{ letra: "a", texto: "sim" }, { letra: "b", texto: "não" }] }, { numero: 2, opcoes: [{ letra: "a", texto: "x" }, { letra: "b", texto: "y" }] }] }),
+      abertura({ itens: [{ numero: 1, opcoes: [{ letra: "a", texto: "sim", pro: "ganho", contra: "custo" }, { letra: "b", texto: "não", pro: "ganho", contra: "custo" }] }, { numero: 2, opcoes: [{ letra: "a", texto: "x", pro: "ganho", contra: "custo" }, { letra: "b", texto: "y", pro: "ganho", contra: "custo" }] }] }),
       resposta(),
       autoria({ origem_resposta: "digitado-no-hub-conferido", prova: "get_event:hub-1#u-1", recibo: "hub-1 ev-1" }),
     ],

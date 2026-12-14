@@ -49,7 +49,8 @@
  *                                           variavelDoTrafego a variável que desliga o tráfego não essencial
  *                                           ponte { unidade } a unidade de usuário da ponte (systemd)
  *                                           instrucoes        globs dos arquivos de instrução do host, que
- *                                                             somam às `superficiesDeInstrucao` do núcleo
+ *                                                             somam às `superficiesDeInstrucao` do núcleo;
+ *                                                             ausente ⇒ `INSTRUCOES_AUSENTES` (todo caminho)
  *   publicacao  { frasesLegadas }       — OPCIONAL (T16, AC-VEGA29-10): prefixos de linha do corpo da
  *                                         conferência que, nos commits gravados antes do trailer
  *                                         `Conducao-Publicacao-Dispensada`, valiam como dispensa de
@@ -478,6 +479,29 @@ export function dispensouPublicacao(declaracao, { trailers = {}, corpo = "" } = 
 const MODO = /^[A-Za-z][A-Za-z_]{1,47}$/;
 export const MODOS_SEM_CLIQUE_PADRAO = Object.freeze(["auto"]);
 
+/**
+ * `sessao.instrucoes` ausente (VEGA-39 T11, §2.2#11): o glob que casa todo
+ * caminho. Sem a lista o motor não sabe o que é instrução de sessão, e todo
+ * caminho conta como tal — a conferência pergunta, a repetição e a decisão não
+ * dispensam, a calibração veta. Lista vazia declarada segue vazia: aí o
+ * projeto disse que não tem instrução além das do núcleo.
+ */
+export const INSTRUCOES_AUSENTES = Object.freeze(["**"]);
+
+/**
+ * Os globs de instrução declarados mais a variante local de cada `*.md`
+ * (`X.md` ⇒ `X.local.md`), sem repetir (VEGA-39 T11): o host carrega a
+ * variante local junto da declarada, e ela não entra no glob declarado.
+ */
+export function variantesDeInstrucao(globs) {
+  const out = [];
+  for (const g of globs) {
+    out.push(g);
+    if (/\.md$/i.test(g) && !/\.local\.md$/i.test(g)) out.push(g.replace(/\.md$/i, ".local.md"));
+  }
+  return [...new Set(out)];
+}
+
 /** Os tiers abstratos do plano (D-VEGA29-15); `inherit` é o default: a filha herda o modelo de quem a cria. */
 export const TIERS = Object.freeze(["mecanico", "parecer", "critico", "inherit"]);
 export const TIER_PADRAO = "inherit";
@@ -491,7 +515,7 @@ const UNIDADE = /^[A-Za-z0-9@._:-]{1,255}$/;
  * `nao-declarada`; o núcleo não supõe host nenhum.
  */
 function validarSessao(s, versao = 1) {
-  const vazia = { cli: null, settings: Object.freeze([]), variavelDoTrafego: null, ponte: null, instrucoes: Object.freeze([]) };
+  const vazia = { cli: null, settings: Object.freeze([]), variavelDoTrafego: null, ponte: null, instrucoes: INSTRUCOES_AUSENTES };
   if (s === undefined) return Object.freeze({ modosSemClique: MODOS_SEM_CLIQUE_PADRAO, ...vazia });
   objeto(s, "sessao");
   soCampos(s, CAMPOS.sessao, "sessao", CAMPOS.sessaoV5);
@@ -529,7 +553,7 @@ function validarSessao(s, versao = 1) {
   let instrucoes = vazia.instrucoes;
   if (s.instrucoes !== undefined) {
     if (!Array.isArray(s.instrucoes) || !s.instrucoes.every(textoDeLinha)) throw new ErroAdaptador("sessao.instrucoes: esperada lista de globs");
-    instrucoes = Object.freeze([...new Set(s.instrucoes.map((x, i) => relativo(x, `sessao.instrucoes[${i}]`)))]);
+    instrucoes = Object.freeze(variantesDeInstrucao(s.instrucoes.map((x, i) => relativo(x, `sessao.instrucoes[${i}]`))));
   }
   return Object.freeze({ modosSemClique: Object.freeze([...new Set(m)]), cli, settings, variavelDoTrafego, ponte, instrucoes });
 }
@@ -709,7 +733,7 @@ function funcao(v, onde) {
 }
 
 const OBRIGATORIOS_DO_CODIGO = Object.freeze(["plano", "publicacao", "caminhosProtegidos", "telasProtegidasDosSteps", "foraDasTelasDosSteps", "carimbo", "ci"]);
-const OPCIONAIS_DO_CODIGO = Object.freeze(["marcasDeRodadas", "alcanceDosHooks", "fechamentoDoCiclo", "capacidade", "esperandoAVez", "caminhosQuePerguntam", "respostasDasParadas", "definemAParada", "etapasDoPlanejamento", "derivadoDaTask"]);
+const OPCIONAIS_DO_CODIGO = Object.freeze(["marcasDeRodadas", "alcanceDosHooks", "fechamentoDoCiclo", "capacidade", "esperandoAVez", "caminhosQuePerguntam", "respostasDasParadas", "definemAParada", "etapasDoPlanejamento", "derivadoDaTask", "migracoes"]);
 // Nome antigo → nome novo (HN-29 T41): lido até a migração dos adaptadores na F5.
 const NOMES_ANTIGOS_DO_CODIGO = Object.freeze([
   ["caminhosClinicos", "caminhosProtegidos"],
@@ -767,7 +791,15 @@ function comNomesNovos(c, onde) {
  * função `({ repo, caminho, antes, depois, caminhos }) => boolean` que diz se
  * um caminho clínico trazido fora dos Outputs só acompanha o que a faixa
  * mudou — `true` e o `trazer` não pergunta por ele; default `null`, e todo
- * caminho clínico fora dos Outputs pergunta).
+ * caminho clínico fora dos Outputs pergunta); `migracoes` (hotfix
+ * conducao-conserto-de-migration-do-ciclo, 10/12/2026: os globs das migrations
+ * do projeto, para o caso `conserto-de-migration-do-ciclo` do `trazer`;
+ * default `[]`, e todo caminho clínico fora dos Outputs pergunta);
+ * [fora do `default`] `registrosDeHook` (VEGA-39 T12, `consentimento-registros-declarados-por-host-pos-mescla`:
+ * onde cada host registra hook e configuração, `[{ host, globs }]` — o teste
+ * estrutural dos registros lê daqui em vez de ter a lista dentro dele; os globs
+ * casam sem distinção de caixa, como os caminhos protegidos; default `[]`, e o
+ * teste recusa a lista vazia em vez de passar sem ler registro nenhum).
  * Ausente vale o default; presente com tipo errado recusa.
  * Nome antigo de campo (`NOMES_ANTIGOS_DO_CODIGO`) carrega com aviso (`comNomesNovos`).
  */
@@ -775,7 +807,7 @@ export function validarCodigo(bruto, onde = "código do adaptador") {
   const c = comNomesNovos(objeto(bruto, onde), onde);
   soCampos(c, OBRIGATORIOS_DO_CODIGO, onde, OPCIONAIS_DO_CODIGO);
   const p = objeto(c.plano, `${onde}.plano`);
-  soCampos(p, ["raiz", "casa", "ler", "brief"], `${onde}.plano`);
+  soCampos(p, ["raiz", "casa", "ler", "brief"], `${onde}.plano`, ["arquivado"]);
   relativo(p.raiz, `${onde}.plano.raiz`);
   let carimbo = null;
   if (c.carimbo !== null) {
@@ -807,11 +839,19 @@ export function validarCodigo(bruto, onde = "código do adaptador") {
   const respostasDasParadas = c.respostasDasParadas === undefined ? null : funcao(c.respostasDasParadas, `${onde}.respostasDasParadas`);
   const definemAParada = c.definemAParada === undefined ? null : lista(c.definemAParada, `${onde}.definemAParada`);
   const derivadoDaTask = c.derivadoDaTask === undefined ? null : funcao(c.derivadoDaTask, `${onde}.derivadoDaTask`);
+  const migracoes = c.migracoes === undefined ? Object.freeze([]) : lista(c.migracoes, `${onde}.migracoes`);
   const etapasDoPlanejamento = c.etapasDoPlanejamento === undefined ? Object.freeze([]) : etapas(c.etapasDoPlanejamento, `${onde}.etapasDoPlanejamento`);
   const caminhosProtegidos = lista(c.caminhosProtegidos, `${onde}.caminhosProtegidos`);
   const caminhosQuePerguntam = c.caminhosQuePerguntam === undefined ? caminhosProtegidos : lista(c.caminhosQuePerguntam, `${onde}.caminhosQuePerguntam`);
   return Object.freeze({
-    plano: Object.freeze({ raiz: p.raiz, casa: funcao(p.casa, `${onde}.plano.casa`), ler: funcao(p.ler, `${onde}.plano.ler`), brief: funcao(p.brief, `${onde}.plano.brief`) }),
+    plano: Object.freeze({
+      raiz: p.raiz,
+      casa: funcao(p.casa, `${onde}.plano.casa`),
+      ler: funcao(p.ler, `${onde}.plano.ler`),
+      brief: funcao(p.brief, `${onde}.plano.brief`),
+      // Opcional: o plano arquivado do ciclo (a vigia de fora o lê como ciclo encerrado).
+      arquivado: p.arquivado === undefined ? null : funcao(p.arquivado, `${onde}.plano.arquivado`),
+    }),
     publicacao: lista(c.publicacao, `${onde}.publicacao`),
     caminhosProtegidos,
     caminhosQuePerguntam,
@@ -828,7 +868,31 @@ export function validarCodigo(bruto, onde = "código do adaptador") {
     definemAParada,
     etapasDoPlanejamento,
     derivadoDaTask,
+    migracoes,
   });
+}
+
+/** Export nomeada `registrosDeHook` do módulo (fora do `default`, como `especies`: o plugin da `main` recusa campo novo no `default`); ausente vale `[]`. */
+export function registrosDoModulo(bruto, onde) {
+  return bruto === undefined ? Object.freeze([]) : registros(bruto, `${onde}.registrosDeHook`);
+}
+
+/** `[{ host, globs }]`: cada host declarado uma vez, com ao menos um glob de registro. */
+function registros(v, onde) {
+  if (!Array.isArray(v)) throw new ErroAdaptador(`${onde}: esperada lista de { host, globs }`);
+  const vistos = new Set();
+  return Object.freeze(
+    v.map((r, i) => {
+      const o = objeto(r, `${onde}[${i}]`);
+      soCampos(o, ["host", "globs"], `${onde}[${i}]`);
+      if (typeof o.host !== "string" || !o.host.trim()) throw new ErroAdaptador(`${onde}[${i}].host: esperado texto`);
+      if (vistos.has(o.host)) throw new ErroAdaptador(`${onde}: host ${o.host} declarado duas vezes`);
+      vistos.add(o.host);
+      const globs = lista(o.globs, `${onde}[${i}].globs`);
+      if (!globs.length) throw new ErroAdaptador(`${onde}[${i}].globs: esperado ao menos um glob`);
+      return Object.freeze({ host: o.host, globs });
+    }),
+  );
 }
 
 const ID_DA_ETAPA = /^[a-z][a-z0-9-]{0,39}$/;
@@ -869,6 +933,15 @@ function etapas(v, onde) {
 const requerer = createRequire(import.meta.url);
 const CODIGOS = new Map();
 
+/** `{ <coordenada>: { <gênero>: [espécie, …] } }`; ausente vale `{}`; forma errada recusa. */
+function especiesDoModulo(bruto, onde) {
+  if (bruto === undefined) return Object.freeze({});
+  const ok = bruto && typeof bruto === "object" && !Array.isArray(bruto) &&
+    Object.values(bruto).every((g) => g && typeof g === "object" && !Array.isArray(g) && Object.values(g).every((l) => Array.isArray(l) && l.every((e) => typeof e === "string")));
+  if (!ok) throw new ErroAdaptador(`${onde}: \`especies\` esperado { coordenada: { gênero: [espécie, …] } }`);
+  return Object.freeze(bruto);
+}
+
 /** Carrega (uma vez por caminho) e confere o código do adaptador em `caminho`. */
 function carregarCodigo(caminho) {
   if (!CODIGOS.has(caminho)) {
@@ -878,7 +951,9 @@ function carregarCodigo(caminho) {
     } catch (e) {
       throw new ErroAdaptador(`${caminho}: código do adaptador não carrega (${e.message})`);
     }
-    CODIGOS.set(caminho, validarCodigo(mod?.default, caminho));
+    // VEGA-39 T5: as espécies próprias do projeto vêm da export nomeada `especies` do módulo, nunca de campo do
+    // default — o adaptador do ramo segue válido sob o `validarCodigo` de `main`.
+    CODIGOS.set(caminho, Object.freeze({ ...validarCodigo(mod?.default, caminho), especies: especiesDoModulo(mod?.especies, caminho), registrosDeHook: registrosDoModulo(mod?.registrosDeHook, caminho) }));
   }
   return CODIGOS.get(caminho);
 }

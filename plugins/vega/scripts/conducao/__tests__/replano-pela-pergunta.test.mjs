@@ -19,7 +19,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PARADAS_QUE_REPLANEJAM } from "../consentimento.mjs";
+import { LEGADO_SEM_CICLO_ATE, PARADAS_QUE_REPLANEJAM } from "../consentimento.mjs";
 import { ErroPlano } from "../ler-plano.mjs";
 import { autorizarCiclo, conferirPerguntaDaHeranca } from "../git-conducao.mjs";
 import { conferir, mudancasDeAlcance, proximo } from "../conducao.mjs";
@@ -70,11 +70,13 @@ function exemplo(t) {
  */
 function pergunta(e, { abertura = {}, autoria = {}, quando = "depois" } = {}) {
   const id = novoId();
-  const aberta = quando === "antes" ? ANTIGA : new Date(Date.now() + 60_000).toISOString();
-  const respondida = quando === "antes" ? RESPONDIDA_ANTIGA : new Date(Date.now() + 120_000).toISOString();
+  // `quando` também aceita a hora da abertura em ISO (a resposta vem um minuto depois).
+  const fixa = quando !== "antes" && quando !== "depois" ? Date.parse(quando) : null;
+  const aberta = quando === "antes" ? ANTIGA : fixa !== null ? new Date(fixa).toISOString() : new Date(Date.now() + 60_000).toISOString();
+  const respondida = quando === "antes" ? RESPONDIDA_ANTIGA : fixa !== null ? new Date(fixa + 60_000).toISOString() : new Date(Date.now() + 120_000).toISOString();
   const sessao = `operador-${id}`;
   const transcript = path.join(e.config, "projects", "exemplo", `${sessao}.jsonl`);
-  const comum = { pergunta_id: id, sessao, ciclo: CICLO, item: "D1", titulo: "o re-plano" };
+  const comum = { pergunta_id: id, sessao, ciclo: "ciclo" in abertura ? abertura.ciclo : CICLO, item: "D1", titulo: "o re-plano" };
   const linhas = [
     { chave: chave("abertura", id), versao_esquema: 1, evento: "abertura", carimbo: aberta, ...comum, ponteiro: null, itens: [{ numero: 1, titulo: "o re-plano", opcoes: [{ letra: "a", texto: SIM }, { letra: "b", texto: "não, espera" }] }], ...abertura },
     { chave: chave("resposta", id), versao_esquema: 1, evento: "resposta", carimbo: respondida, ...comum, perguntado_em: aberta, resposta_literal: "a", escolha: "a", origem_resposta: "agente" },
@@ -184,6 +186,92 @@ test("a pergunta citada por só parte dos commits do canonico desde a autorizaç
     e.replano(null);
     e.replano(`Replano-Pergunta: ${id}`);
     assert.throws(() => autorizar(e, id), recusa("pergunta-de-outra-fase"));
+  }
+});
+
+/**
+ * A D60 do ATRM-60 (hotfix vega-pergunta-ciclo-replano, 10/12/2026): a parada do CI vermelho foi
+ * gravada sem ciclo e sem ponteiro, o operador escolheu o re-plano, o commit do re-plano a cita em
+ * `Replano-Pergunta`, e o `autorizar-ciclo` recusava `pergunta-de-outro-ciclo` — a condutora teve de
+ * abrir a D61 pedindo o mesmo sim. O ciclo se lê pelo commit do re-plano: a resposta autoriza a fase
+ * sozinha, e a herança relê igual. Só o legado aberto antes do conserto (`LEGADO_SEM_CICLO_ATE`):
+ * a pergunta sem ciclo aberta depois é de fora de ciclo e recusa. Sem o re-plano citando-a, ou sem
+ * prova da resposta, segue recusando. As horas são fixas: a marca da autorização é datada no passado.
+ */
+const D60 = { ponteiro: null, ciclo: null };
+const DO_CI_SEM_CICLO = { ponteiro: "conducao:ci-vermelho:F1", ciclo: null };
+const ANTES_DO_CONSERTO = { autorizada: "2026-12-10T12:00:00Z", aberta: "2026-12-10T13:00:00Z" };
+const DEPOIS_DO_CONSERTO = { autorizada: "2026-12-12T12:00:00Z", aberta: "2026-12-12T13:00:00Z" };
+
+/** A autorização da fase, com a marca reescrita para a hora dada (a data do committer é a que conta). */
+function autorizarEm(e, quando) {
+  autorizar(e, doAutorizar(e));
+  execFileSync("git", ["-C", e.dir, "commit", "-q", "--amend", "--no-edit", "--allow-empty"], { env: { ...process.env, GIT_COMMITTER_DATE: quando, GIT_AUTHOR_DATE: quando }, stdio: "ignore" });
+}
+
+/** O re-plano que muda uma task (a Verificação da T1), como a T38 trazida no ATRM-60. */
+function replanoDaT1(e, id) {
+  const PLANO = path.join(e.dir, "docs", "planos", `${CICLO}.md`);
+  const VELHA = "grep -q 'export function despedida' src/despedida.mjs";
+  writeFileSync(PLANO, readFileSync(PLANO, "utf8").replace(`**Verificação:** \`${VELHA}\``, "**Verificação:** `grep -q 'despedida' src/despedida.mjs`"));
+  e.g("add", "-A");
+  e.g("commit", "-q", "-m", `${CICLO}-F1 — re-plano do conserto do CI`, "-m", `Replano-Pergunta: ${id}`);
+}
+
+test("a D60: pergunta legada gravada sem ciclo, citada no re-plano, autoriza a fase pela resposta sem segunda pergunta", (t) => {
+  assert.ok(Date.parse(ANTES_DO_CONSERTO.aberta) / 1000 < LEGADO_SEM_CICLO_ATE && Date.parse(DEPOIS_DO_CONSERTO.autorizada) / 1000 > LEGADO_SEM_CICLO_ATE);
+  for (const abertura of [D60, DO_CI_SEM_CICLO]) {
+    const e = exemplo(t);
+    autorizarEm(e, ANTES_DO_CONSERTO.autorizada);
+    const id = pergunta(e, { abertura, quando: ANTES_DO_CONSERTO.aberta });
+    replanoDaT1(e, id);
+    const r0 = proximo({ repo: e.dir, ciclo: CICLO, entrada: {} });
+    assert.equal(r0.acao, "autorizar-pela-resposta", JSON.stringify(r0));
+    assert.equal(r0.pergunta, id);
+    const r = autorizar(e, id);
+    assert.ok(["autorizada", "registrado-sem-copia"].includes(r.acao), JSON.stringify(r));
+    autorizou(e, id);
+    const depois = proximo({ repo: e.dir, ciclo: CICLO, entrada: {} });
+    assert.notEqual(depois.acao, "autorizar-pela-resposta");
+    assert.ok(!(depois.acao === "perguntar" && depois.motivo === "plano-mudou"), JSON.stringify(depois));
+  }
+});
+
+test("a pergunta sem ciclo segue recusando: aberta depois do conserto, sem o re-plano que a cita, ou sem prova da resposta", (t) => {
+  for (const abertura of [D60, DO_CI_SEM_CICLO]) {
+    {
+      // Aberta depois do conserto: pergunta de fora de ciclo não vira o sim da fase.
+      const e = exemplo(t);
+      autorizarEm(e, DEPOIS_DO_CONSERTO.autorizada);
+      const id = pergunta(e, { abertura, quando: DEPOIS_DO_CONSERTO.aberta });
+      replanoDaT1(e, id);
+      assert.throws(() => autorizar(e, id), recusa("pergunta-de-outro-ciclo"));
+    }
+    {
+      const e = exemplo(t);
+      autorizarEm(e, ANTES_DO_CONSERTO.autorizada);
+      const id = pergunta(e, { abertura, quando: ANTES_DO_CONSERTO.aberta });
+      // Sem commit do re-plano citando-a: o ciclo não se lê de lugar nenhum.
+      assert.throws(() => autorizar(e, id), recusa("pergunta-de-outro-ciclo"));
+      // Re-plano que cita outra pergunta: idem.
+      e.replano(`Replano-Pergunta: ${pergunta(e, { abertura: LIVRE })}`);
+      assert.throws(() => autorizar(e, id), recusa("pergunta-de-outro-ciclo"));
+    }
+    {
+      const e = exemplo(t);
+      autorizarEm(e, ANTES_DO_CONSERTO.autorizada);
+      const id = pergunta(e, { abertura, autoria: null, quando: ANTES_DO_CONSERTO.aberta });
+      replanoDaT1(e, id);
+      assert.throws(() => autorizar(e, id), recusa("origem-sem-prova"));
+    }
+    {
+      // Aberta antes da autorização da fase: não é desta fase.
+      const e = exemplo(t);
+      const id = pergunta(e, { abertura, quando: "antes" });
+      autorizarEm(e, ANTES_DO_CONSERTO.autorizada);
+      replanoDaT1(e, id);
+      assert.throws(() => autorizar(e, id), recusa("pergunta-de-outro-ciclo"));
+    }
   }
 });
 

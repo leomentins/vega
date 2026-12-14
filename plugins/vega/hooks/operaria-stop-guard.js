@@ -189,7 +189,8 @@ function commitsDaTask(cwd, task, nonce) {
 /** Julgamento puro: `{ resultado, motivo? }` — `liberado` | `bloqueado` | `fora-da-conducao`. */
 function julgar({ task, nonce, avisos, git }) {
   if (!task) return { resultado: "fora-da-conducao" };
-  const falhaRe = new RegExp(`^${task}-FALHA \\S.* ${nonce}$`);
+  // A passada de máquina (`T<k>-PASSADA <sha8> <nonce>`) também devolve a tentativa à condutora.
+  const falhaRe = new RegExp(`^${task}-(?:FALHA|PASSADA) \\S.* ${nonce}$`);
   const devolvida = avisos.some((a) => falhaRe.test(a));
   if (git.commits > 0)
     return { resultado: "liberado", motivo: "commit-da-task" };
@@ -218,6 +219,26 @@ function bloqueiosAnteriores(pasta, sessao) {
   } catch (e) {
     return e && e.code === "ENOENT" ? 0 : null;
   }
+}
+
+/**
+ * O projeto da raiz para a linha `adaptador-invalido`: a pasta do repositório COMUM, não o nome
+ * da worktree — numa árvore de sessão o basename seria `bridge-cse_…`, que não diz o projeto.
+ */
+function projetoDaRaiz(raiz) {
+  // Sem executor git (o hook usa só git-exec.mjs): numa worktree o `.git` é um ARQUIVO
+  // `gitdir: <comum>/.git/worktrees/<nome>`, e o projeto é a pasta que contém o `.git` comum;
+  // na árvore principal, a própria raiz. Qualquer leitura que falha cai no basename da raiz.
+  try {
+    const ponto = path.join(raiz, ".git");
+    if (fs.statSync(ponto).isFile()) {
+      const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(ponto, "utf8"));
+      const gitdir = m ? path.resolve(raiz, m[1].trim()) : "";
+      const i = gitdir.lastIndexOf(`${path.sep}worktrees${path.sep}`);
+      if (i > 0) return path.basename(path.dirname(gitdir.slice(0, i)));
+    }
+  } catch {}
+  return path.basename(raiz);
 }
 
 function gravar(pasta, linha) {
@@ -255,6 +276,8 @@ function executar(raw, env = process.env) {
     gravar(pasta, {
       resultado: "erro",
       motivo: "adaptador-invalido",
+      // A pasta-base é de todos os projetos: sem o nome, a linha não se atribui (passe de 01/12/2026).
+      projeto: projetoDaRaiz(env.CLAUDE_PROJECT_DIR || process.cwd()),
       erro: erroDoAdaptador,
     });
   let input;

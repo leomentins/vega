@@ -13,7 +13,7 @@ import { afterEach, describe, test } from "node:test";
 import { abrir, completarChave, registroGit } from "../comando.mjs";
 import { chaveDoLog, chaveDoTexto, sessaoDaArvore } from "../chave-do-log.mjs";
 import { tabelaPadrao } from "../destinatarios.mjs";
-import { pecasDuble } from "./dubles.mjs";
+import { COORDENADAS_DE_TESTE, pecasDuble } from "./dubles.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const C = "L4-exames-e-laudos-por-familia";
@@ -64,7 +64,7 @@ const logEm = (linhas, ciclo = C) => {
   return pasta;
 };
 
-const ITEM = (numero) => ({ titulo: `decisao ${numero}`, contexto: "contexto curto", opcoes: [{ texto: "manter o fluxo" }, { texto: "trocar o fluxo" }], recomendada: "a", motivo: "motivo curto" });
+const ITEM = (numero) => ({ titulo: `decisao ${numero}`, contexto: "contexto curto", opcoes: [{ texto: "manter o fluxo", pro: "ganho", contra: "custo" }, { texto: "trocar o fluxo", pro: "ganho", contra: "custo" }], recomendada: "a", motivo: "motivo curto", coordenadas: COORDENADAS_DE_TESTE });
 const entradaDe = (numero, extra = {}) => ({ sessao: "zz-test-chave-do-log", pergunta: { numero, assunto: "assunto", papel: "operador", has_patient_data: false, itens: [ITEM(numero)] }, ...extra });
 const chaveNoTexto = (texto) => /<!-- decisao D\d+ = (\S+) · origem (\S+) -->/.exec(texto)?.[1];
 const origemNoTexto = (texto) => /<!-- decisao D\d+ = (\S+) · origem (\S+) -->/.exec(texto)?.[2];

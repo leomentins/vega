@@ -101,3 +101,71 @@ test("o verbo citado com `**Publicação:** sim` segue sensível e parando", () 
   assert.equal(t.classe, "sensivel");
   assert.equal(recusa(() => conferir(t)), "publicacao-pendente");
 });
+
+// Hotfix conducao-paradas-evitaveis (LABS-24, D36/D38): a linha `**Publicação:**` que põe o push no
+// Pós-merge do `/close-cycle` diz que a task não publica na condução; a conferência fecha
+// `nao-se-aplica` sem o sim do operador, com o motivo lido do plano. A que publica "nesta task" segue parando.
+test("publicação declarada no Pós-merge do fechamento fecha nao-se-aplica sem --sim, com o motivo do plano", () => {
+  const linha = "sim, altera a função de finalizar; o push sai no Pós-merge do `/close-cycle`, depois do `vercel --prod`";
+  const t = lerT1({ publicacao: linha, steps: "faz o código" });
+  assert.ok(t.publicacao.length > 0, "o verbo segue citado: a classe não muda");
+  assert.equal(t.classe, "sensivel");
+  assert.equal(t.publicacaoNoFechamento, linha);
+  const r = conferir(t);
+  assert.match(JSON.stringify(r), /o plano a põe no fechamento/);
+});
+
+test("`esta task não publica` no fim da linha também põe a publicação no fechamento", () => {
+  const t = lerT1({ publicacao: "sim, aditiva — o mapa sobe com a nodus-chat (`functions deploy`) no Pós-merge do /close-cycle; esta task não publica", steps: "faz o código" });
+  assert.ok(t.publicacaoNoFechamento);
+  assert.doesNotThrow(() => conferir(t));
+});
+
+test("publicação `nesta task` segue parando em publicacao-pendente, mesmo citando o fechamento", () => {
+  const t = lerT1({ publicacao: "sim, aditiva — sobe por `db push` nesta task, antes do Pós-merge do `/close-cycle`" });
+  assert.equal(t.publicacaoNoFechamento, null);
+  assert.equal(recusa(() => conferir(t)), "publicacao-pendente");
+});
+
+test("publicação no fechamento não aceita `feita` sem o sim (a publicação, se houver, segue com o sim)", () => {
+  const t = lerT1({ publicacao: "sim; o `functions deploy` sai no Pós-merge do `/close-cycle`", steps: "faz o código" });
+  assert.equal(recusa(() => conferir(t, { publicacao: "feita" })), "sim-da-publicacao-ausente");
+});
+
+// Revisão do hotfix: a linha só põe a publicação no fechamento na forma afirmativa, e qualquer sinal
+// de publicação dentro da task (nesta/nessa task ou tarefa, agora, na T<k>, antes do Pós-merge, não
+// espera, pela condutora) veta. Verbo de publicação nos Steps também veta: a linha não dispensa os Steps.
+test("frases que publicam dentro da task não valem como publicação do fechamento", () => {
+  for (const publicacao of [
+    "sim, sobe por `db push` nessa task, antes do Pós-merge do `/close-cycle`",
+    "sim, publica nesta tarefa; o resto no Pós-merge do /close-cycle",
+    "sim: `db push` já na T16; a nodus-chat no Pós-merge do /close-cycle",
+    "sim, sobe agora — não espera o Pós-merge do /close-cycle",
+    "sobe agora; o rollback fica no Pós-merge do /close-cycle",
+    "sim; esta task não publica o mapa, mas faz db push da migration",
+    "sim, o push sai pela condutora, no Pós-merge do /close-cycle",
+  ]) {
+    const t = lerT1({ publicacao, steps: "faz o código" });
+    assert.equal(t.publicacaoNoFechamento, null, publicacao);
+  }
+});
+
+test("verbo de publicação nos Steps vence a linha que põe a publicação no fechamento", () => {
+  const t = lerT1({ publicacao: "sim; o push sai no Pós-merge do `/close-cycle`", steps: "roda `db push` depois da conferência" });
+  assert.equal(t.publicacaoNoFechamento, null);
+  assert.equal(recusa(() => conferir(t)), "publicacao-pendente");
+});
+
+// Re-revisão: verbo de publicação fora da oração que põe a publicação no fechamento veta, salvo
+// quando ela retoma o verbo pelo nome ("o push sai…", "o deploy sai…"), a forma do LABS-24.
+test("verbo fora da oração do fechamento veta; a oração que retoma o verbo pelo nome dispensa", () => {
+  for (const publicacao of [
+    "sim, `db push` da migration na task; a função sai no Pós-merge do /close-cycle",
+    "esta task publica a migration; a nodus-chat sobe no Pós-merge do /close-cycle",
+    "sim, `db push` da migration; a função sai no Pós-merge do /close-cycle",
+    "sim, `db push` da migration; esta task não publica",
+  ])
+    assert.equal(lerT1({ publicacao, steps: "faz o código" }).publicacaoNoFechamento, null, publicacao);
+  const linha = "sim, `functions deploy x` (a função passa a aceitar o pronto); o deploy sai no Pós-merge do `/close-cycle`, depois do `vercel --prod`";
+  assert.equal(lerT1({ publicacao: linha, steps: "faz o código" }).publicacaoNoFechamento, linha);
+});

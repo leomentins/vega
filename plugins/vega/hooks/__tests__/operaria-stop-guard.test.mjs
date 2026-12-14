@@ -315,3 +315,19 @@ test("o campo guardas aponta a pasta: hard la recusa o fim", (t) => {
   assert.equal(a.rodar()?.decision, "block");
   assert.equal(a.linhas()[0].modo_lido, "hard");
 });
+
+// ── declaração inválida: a linha de erro diz de qual projeto veio ────────────
+// Mesma razão do teste irmão no conducao-nonce-guard: a pasta-base é compartilhada.
+
+test("declaracao invalida: a linha adaptador-invalido grava o projeto de origem", (t) => {
+  const a = ambiente(t, { modo: null });
+  const projeto = path.dirname(path.dirname(path.dirname(a.modeFile)));
+  declarar(projeto, { pastaDoModo: ".claude/state" });
+  const arq = path.join(projeto, ".altair", "adaptador.json");
+  writeFileSync(arq, JSON.stringify({ ...JSON.parse(readFileSync(arq, "utf8")), campoQueNaoExiste: 1 }));
+  a.marcador();
+  a.rodar();
+  const l = a.linhas().find((x) => x.motivo === "adaptador-invalido");
+  assert.ok(l, "grava a linha adaptador-invalido");
+  assert.equal(l.projeto, path.basename(projeto));
+});

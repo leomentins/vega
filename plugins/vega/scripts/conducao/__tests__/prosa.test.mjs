@@ -38,7 +38,15 @@ const DECLARACOES = [path.resolve(AQUI, "fixtures", "projeto-de-teste", ".altair
 // references/maestra.md §Troca de conta, fora da soma: 6959 → 6987. Teto ao medido.
 // Hotfix vega-nomes-de-sessao: o `abrir` devolve o `nome` da operária, e a skill manda usá-lo
 // como título do create_session (5 palavras): 6987 → 6992. Teto ao medido.
-const FAIXA = { min: 5500, max: 6992 };
+// Hotfix publicacao-pela-maestra: em 3 níveis a publicação é da maestra (a linha da Condutora no
+// contrato dividida por níveis e o subpasso Publicar da skill), com o passo a passo em
+// references/maestra.md §O laço, fora da soma: 6992 → 7021. Teto ao medido.
+// Hotfix conducao-paradas-fabricadas (ATRM-60 D39/D41): a linha do caso `migration-renumerada` no
+// contrato, que o trazer grava byte a byte (16 palavras): 7021 → 7037. Teto ao medido.
+// Hotfix conducao-trazer-ponta-de-outro-ciclo: o item do `trazer` para a ponta de outro ramo que o
+// plano da task nomeia, com o detalhe (marca, trailer, leitores) em scripts/conducao/contrato-atual.md,
+// fora da soma, e o que o `--aprovado` cobre na pergunta da faixa (66 palavras): 7037 → 7103. Teto ao medido.
+const FAIXA = { min: 5500, max: 7103 };
 // Gente que decide fora da condução e não é operador declarado.
 const OUTRAS_PESSOAS = ["Fulano", "Beltrano"];
 

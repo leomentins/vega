@@ -176,20 +176,20 @@ formato vale, e decisão adicional levantada junto (escopo, retrabalho parcial) 
 recomendação. Um rótulo único ("embarca" · "refaz" · "embarca com dívida") obrigaria a resumir N
 problemas numa escolha só.
 
-**Pró e contra — quando a opção esconde custo.** O padrão continua sendo a opção em 1 linha, em
-lista. Pró e contra entram quando a opção troca um ganho por um custo que a própria linha não
-mostra: o operador escolheria diferente se lesse o custo. Teste de quem escreve: *tirando o
-contra, a escolha muda?* Não muda ⇒ não entra. Um item com pró e contra leva os dois em **todas**
+**Coordenadas — todo item abre com as quatro.** Cada item leva `estrago`, `etapa`, `quem_decide` e `o_que_toca`, escritas por quem abre a pergunta (numa pergunta que nasce de uma ação da condução, copiadas do campo `coordenadas` dela); a abertura sem elas sai recusada (`[[conceito/coordenadas]]`).
+
+**Pró e contra — obrigatórios em toda opção** (VEGA-39 T18, AC-VEGA39-7), salvo o julgamento de
+tela (abaixo). A forma recusa a pergunta cujo item não traz pró e contra em cada opção, e o
+registro guarda os dois junto da opção. Escreva o custo que a própria linha da opção não mostra;
+sim/não de custo óbvio leva um contra curto, não some. Um item leva os dois em **todas**
 as opções dele, para a comparação ficar de pé, e por isso as opções dele saem numa **tabela** de
 colunas `Opção | Pró | Contra`, uma linha por opção, com a letra no começo da primeira célula
 (`| (a) … | … | … |`) e cada célula em uma linha curta (decisão do operador de 16/11/2026; até
 ali eram sub-linhas `Pró:` e `Contra:` sob a opção, que a coleta segue lendo).
-- **Obrigatório** nos blocos de desenho (brainstorm e shaping, antes de existir design aprovado),
-  onde cada opção é uma troca de custo: ali o teste não se aplica, e todo item leva pró e contra.
-  A única exceção dentro do desenho é o item de aprovação do design (aprovo · ajustar), que
-  não troca custo.
-- **Nunca** nos itens de conserto do julgamento de tela (as três opções fixas acima). Fora do
-  desenho, sim/não cuja opção já diz o custo não leva.
+- **No desenho** (brainstorm e shaping), cada opção é uma troca de custo; o item de aprovação do
+  design (aprovo · ajustar) leva um pró e um contra curtos, como qualquer outro.
+- **Nunca** nos itens de conserto do julgamento de tela (as três opções fixas acima): a forma
+  recusa pró e contra neles.
 - Pró e contra não fazem opção nova nem a substituem: a opção segue legível sozinha, e a
   recomendação segue com o motivo dela.
 

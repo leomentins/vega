@@ -52,6 +52,13 @@
 //     Qualquer outro comando, ou a mesma forma em sessão que não é operária (ou ilegível), ⇒ o
 //     hook não decide nada (sai 0 sem saída) e vale o fluxo normal de permissão: este ramo só
 //     LIBERA, nunca vira pedágio de todo `Bash`.
+//   - Exceção ao "só libera" (hotfix conducao-paradas-evitaveis, LABS-24 D43): `Bash` que ESCREVE
+//     em `refs/conducao-local/…` (git fetch/update-ref/push/branch/tag/symbolic-ref/replace num
+//     mesmo trecho do comando, entre `&&`, `||`, `;`, `|` e quebra de linha) ⇒ `deny`, em qualquer
+//     sessão. Essas referências são o marcador que só os scripts da condução gravam (pelo git do
+//     Node, que não passa por aqui); a condutora que buscou a tentativa do origin por cima da local
+//     apagou o marcador e o `trazer` parou em `marcador-invalido`. Para ver a tentativa:
+//     `conducao.mjs arquivos-da-tentativa T<k> --tentativa <n>`. Ler (`rev-parse`, `log`, `show`) passa.
 // Todo o resto ⇒ `deny` com a forma que passa no motivo, inclusive ferramenta que não é nenhuma
 // das três (matcher alargado por engano) e entrada vazia ou ilegível.
 //
@@ -156,8 +163,39 @@ function recusa(reason) {
 const PUSH_DE_AVISO_RE =
   /^[ \t]*git[ \t]+push[ \t]+origin[ \t]+(['"]?)([0-9a-f]{7,40}):refs\/conducao-aviso\/([A-Za-z0-9._-]+)\/(T\d{1,3})\/([1-9]\d*)\1[ \t]*$/;
 
-/** `Bash`: `allow` só para o push do aviso da própria tentativa; `null` = não decide. */
+// O subcomando logo depois do `git` (e das opções globais, como `-C <dir>`): `--grep=push` ou um
+// arquivo `branch.ts` não fazem um `git log`/`git diff` gravar.
+const ESCRITA_DE_REF_RE =
+  /\bgit(?:\s+(?:-[Cc]|--(?:git-dir|work-tree|namespace|exec-path))\s+(?:"[^"]*"|'[^']*'|\S+)|\s+--?[A-Za-z][\w-]*(?:=\S+)?)*\s+(?:fetch|update-ref|push|branch|tag|symbolic-ref|replace|pack-refs)\b/;
+// Escrita de arquivo sob `.git/…refs/conducao-local` (ou no `packed-refs`) por ferramenta de shell.
+const ESCRITA_DE_ARQUIVO_RE = /(?:^|[\s;&|(])(?:rm|mv|cp|tee|truncate|sed\s+-i)\b|>/;
+
+/**
+ * O comando escreve em `refs/conducao-local`: cita a referência (com ou sem a barra) e, no comando
+ * INTEIRO, roda git que grava ref ou escreve arquivo em `.git/`. Olhar o comando inteiro fecha a
+ * variável (`L=refs/…; git update-ref $L`) e o `--stdin`; o preço é recusar a leitura que divide o
+ * comando com um `git fetch` alheio — fail-closed, e a mensagem diz a forma que passa.
+ */
+function escreveNaRefLocal(comando) {
+  const c = String(comando);
+  // Sem o `refs/`: `sed -i '/conducao-local/d' .git/packed-refs` cita só o nome.
+  if (!c.includes("conducao-local")) return false;
+  // O verbo se procura fora dos nomes de ref: um ciclo chamado `…-push-…` não faz um `git log` gravar.
+  const semRefs = c.replace(/\S*refs\/\S*/g, " ");
+  return ESCRITA_DE_REF_RE.test(semRefs) || (/\.git\//.test(c) && ESCRITA_DE_ARQUIVO_RE.test(semRefs));
+}
+
+/**
+ * `Bash`: `deny` para escrita em `refs/conducao-local/…` (qualquer sessão); `allow` só para o push do
+ * aviso da própria tentativa; `null` = não decide.
+ */
 function decidirBash(input, args) {
+  if (typeof args.command === "string" && escreveNaRefLocal(args.command))
+    return {
+      decisao: "deny",
+      reason:
+        "Referência local da condução (recusado, sem pedir ao operador): refs/conducao-local/… é o marcador que só os scripts da condução gravam; sobrescrever apaga a abertura da tentativa e o trazer para em marcador-invalido. Para ver o que a tentativa mudou: `node <plugin>/scripts/conducao/conducao.mjs arquivos-da-tentativa T<k> --tentativa <n> --repo <árvore> --ciclo <id>` (só lê). Para buscar a tentativa do origin, use outro destino (refs/remotes/… ou FETCH_HEAD).",
+    };
   const m =
     typeof args.command === "string"
       ? PUSH_DE_AVISO_RE.exec(args.command)

@@ -33,7 +33,16 @@
  *     `instrucao-declarada-em-outputs` superfície de instrução (ou hook) que é arquivo declarado em Outputs;
  *     `teste-que-acompanha-o-codigo`   teste ou contrato do motor fora dos Outputs que acompanha o código declarado;
  *     `publicacao-do-ciclo`            o sim da primeira publicação do ciclo, que cobre as seguintes dele;
- *     `decisao-registrada-da-task`     decisão do canonico que cita a task e o caminho trazido (D-VEGA19-33).
+ *     `decisao-registrada-da-task`     decisão do canonico que cita a task e o caminho trazido (D-VEGA19-33);
+ *     `publicacao-que-altera-na-abertura` task que publica alterando o existente, aberta sem pergunta sob o
+ *                                     sim do ciclo; gravado na entrada da fase (`herdar-autorizacao`), e a
+ *                                     publicação segue perguntando no trazer (hotfix de 28/11/2026);
+ *     `conserto-de-migration-do-ciclo` conserto, sob carimbo que aprova, de migration que o ciclo criou em
+ *                                     task anterior e ainda não publicou (`consertoDeMigrationDoCiclo`; D56a
+ *                                     do ATRM-60, 10/12/2026); grava a linha própria do `contrato.md`;
+ *     `migration-renumerada`           a migration declarada nos Outputs, criada com timestamp maior e o
+ *                                     mesmo nome (`migrationRenumerada`; ATRM-60 D39/D41, 10/12/2026);
+ *                                     grava a linha própria do `contrato.md`.
  * Os três primeiros casos do `trazer` (`instrucao-declarada-em-outputs`,
  * `teste-que-acompanha-o-codigo`, `tela-dos-steps`) valem em todo ciclo pelo
  * padrão da fábrica (D-VEGA19-29): o texto exato mora no `contrato.md` da
@@ -69,10 +78,10 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { PROJETO_DE_TESTE, RAIZ_DO_PLUGIN, caminhoDeCodigo, caminhoDoEmbutido, codigoDoAdaptador, ehNomeEmbutido, lerAdaptador } from "./adaptador.mjs";
+import { INSTRUCOES_AUSENTES, PROJETO_DE_TESTE, RAIZ_DO_PLUGIN, caminhoDeCodigo, caminhoDoEmbutido, codigoDoAdaptador, ehNomeEmbutido, lerAdaptador } from "./adaptador.mjs";
 import { git as rodarGit } from "./git-exec.mjs";
-import { casaAlgum, ErroPlano } from "./ler-plano.mjs";
-import { trailers as lerTrailers } from "./marcas.mjs";
+import { casaAlgum, casaProtegido, ErroPlano } from "./ler-plano.mjs";
+import { shasAlheios, trailers as lerTrailers } from "./marcas.mjs";
 
 /** Os casos que seguem sem pergunta, mais o registro de origem do sim (`resposta-do-operador`). */
 export const CASOS = Object.freeze({
@@ -91,6 +100,21 @@ export const CASOS = Object.freeze({
   publicacaoDoCiclo: "publicacao-do-ciclo",
   decisaoRegistradaDaTask: "decisao-registrada-da-task",
   cobertoPeloCarimbo: "coberto-pelo-carimbo",
+  // Hotfix vega-task-sensivel-publicacao-sem-pergunta (28/11/2026, "nao precisava ter pedido"): sob o
+  // sim do ciclo, a task cujo único sim próprio é publicar alterando o existente abre sem pergunta —
+  // abrir não publica; a publicação pergunta no trazer e no gate do projeto.
+  publicacaoQueAlteraNaAbertura: "publicacao-que-altera-na-abertura",
+  // Hotfix conducao-conserto-de-migration-do-ciclo (10/12/2026, D56a do ATRM-60, "nao me pede mais
+  // isso"): o conserto, sob carimbo que aprova, de migration que o próprio ciclo criou em task anterior
+  // e ainda não publicou segue no trazer sem pergunta, com aviso (`consertoDeMigrationDoCiclo`).
+  consertoDeMigrationDoCiclo: "conserto-de-migration-do-ciclo",
+  // Hotfix conducao-paradas-fabricadas (10/12/2026, ATRM-60 D39/D41): a migration que os Outputs
+  // declaram, criada com outro timestamp (acima do máximo no ato de criar, como a regra manda) e o
+  // mesmo nome, segue no trazer sem pergunta, com aviso (`migrationRenumerada`).
+  migrationRenumerada: "migration-renumerada",
+  // VEGA-39 T10 (D-VEGA39-6, D-VEGA39-8): o caso que seguiu pelo sim aprendido ou pela regra de
+  // nascença; a marca cita o sim que o cobriu (`registroDoSimAprendido`).
+  simAprendido: "sim-aprendido",
   respostaDoOperador: "resposta-do-operador",
 });
 const NOMES_DOS_CASOS = new Set(Object.values(CASOS));
@@ -152,6 +176,26 @@ export const DEPENDENCIA_E_INSTALACAO = Object.freeze([
   "**/mcp.json",
 ]);
 
+/**
+ * D37c do VEGA-20 (VEGA-39 T11): as quatro peças que governam o freio de
+ * publicação e de dado de paciente, que nem o sim, nem a repetição, nem o
+ * carimbo dispensam — o motor da condução (o que decide se a filha para, com o
+ * adaptador embutido e as peças que ele importa para a pergunta, as
+ * coordenadas e a declaração), o guard do carimbo de revisão, o registro do
+ * gate nos `hooks.json` dos outros hosts (`**\/hooks.json`, nas duas listas) e
+ * o gate PHI do commit com a varredura que ele chama.
+ */
+export const FREIO_DA_D37C = Object.freeze([
+  "**/vega/scripts/conducao/*.mjs",
+  "**/vega/scripts/conducao/adaptadores/*.mjs",
+  "**/vega/scripts/pergunta/*.mjs",
+  "**/vega/scripts/coordenadas/*.mjs",
+  "**/vega/scripts/vega/*.mjs",
+  "**/hooks/pre-push-review-carimbo-guard.mjs",
+  "**/scripts/phi-scan-staged.mjs",
+  "**/scripts/lib/varredura-phi-segredo.mjs",
+]);
+
 export const SEGUEM_PERGUNTANDO = Object.freeze([
   "**/settings*.json",
   "**/package.json",
@@ -205,6 +249,37 @@ export const SEGUEM_PERGUNTANDO = Object.freeze([
   ".*/hooks/*.json",
   "**/mcp.json",
   "**/.gitleaksignore",
+  // VEGA-39 T11 (AC-VEGA39-3): o que trocava ambiente, configuração de
+  // ferramenta e pipeline de build sem pergunta (T38/1 do VEGA-37).
+  "**/.envrc",
+  "**/*.config.*",
+  "**/turbo.json",
+  // A configuração do `tsc`: `exclude` e `strict` furam o `tsc = 0` sem pergunta (revisão da T11).
+  "**/tsconfig*.json",
+  // Os caminhos de liga e desliga de guard que a T38/3 e a T38/4 do VEGA-37
+  // acharam fora da lista: as configurações que barram no CI, o registro de
+  // hook numa subpasta do host, as ações e o dependabot do GitHub, o
+  // manifesto do plugin (declara `hooks` e `mcpServers`), as libs dos
+  // despachantes e a que decide a árvore para os guards de escrita.
+  "**/.dependency-cruiser.cjs",
+  "**/eslint-suppressions.json",
+  "**/.squawk.toml",
+  ".*/hooks/*/*.json",
+  ".github/actions/**",
+  ".github/dependabot.yml",
+  "**/.*-plugin/plugin.json",
+  ".*/hooks/lib/parse-apply-patch.mjs",
+  ".*/hooks/lib/find-git-root.mjs",
+  ".*/hooks/lib/read-stdin-json.mjs",
+  "**/hooks/lib/tree-kind.js",
+  // As rules das pastas de host, que o host carrega sem pedido: instrução de
+  // sessão que o glob declarado no adaptador não pega. A variante `.local.md`
+  // de cada glob declarado nasce no adaptador (`variantesDeInstrucao`), e a
+  // caixa trocada sai do casador sem caixa.
+  ".*/rules/**",
+  ...FREIO_DA_D37C,
+  // O submódulo: `ignore = all` no `.gitmodules` some com o gitlink dos diffs.
+  "**/.gitmodules",
 ]);
 
 /**
@@ -228,8 +303,63 @@ export const NUNCA_REPETEM_POR_CAMINHO = Object.freeze([...SEGUEM_PERGUNTANDO]);
  * como os de integridade: o canonico do ciclo é o estado vivo que só a
  * maestra grava, e caminho clínico nunca segue por repetição. Separado de
  * `MOTIVOS_DE_INTEGRIDADE` para não mudar quem o lê por outro critério.
+ * `define-a-parada` saiu da lista (D-VEGA39-33, que revê a D-VEGA37-40 só
+ * nesse motivo): segue pela pergunta repetida e pelo sim aprendido como
+ * qualquer motivo, e o caminho que segue perguntando (`NUNCA_REPETEM_POR_CAMINHO`,
+ * com `.vega/**`) continua perguntando pelo caminho.
  */
-export const MOTIVOS_QUE_NUNCA_REPETEM = Object.freeze(["canonico-do-ciclo", "caminho-clinico-fora-dos-outputs", "define-a-parada"]);
+export const MOTIVOS_QUE_NUNCA_REPETEM = Object.freeze(["canonico-do-ciclo", "caminho-clinico-fora-dos-outputs", "link-simbolico"]);
+
+/**
+ * O motivo do `trazer` para o link simbólico da faixa (VEGA-39 T11, §2.2#10):
+ * o casamento de caminho lê o nome do link, nunca o alvo, e um link nos
+ * Outputs que aponta para `.husky/pre-commit` passaria pelo nome comum. Nunca
+ * segue por repetição nem por decisão (`MOTIVOS_QUE_NUNCA_REPETEM`): só o
+ * operador, pelo `--aprovado`, o traz.
+ */
+export const MOTIVO_LINK_SIMBOLICO = "link-simbolico";
+
+/**
+ * As instruções de sessão do adaptador, ou todo caminho quando faltam (VEGA-39
+ * T11, §2.2#11): ausente ou fora da forma nunca vira lista vazia — sem saber o
+ * que é instrução, a conferência, a repetição e a decisão perguntam.
+ */
+export function instrucoesOuTodas(instrucoes) {
+  return Array.isArray(instrucoes) ? instrucoes : INSTRUCOES_AUSENTES;
+}
+
+/** Modo do git para link simbólico e para gitlink (o diretório que aponta para outro repositório). */
+export const MODO_LINK_SIMBOLICO = "120000";
+export const MODO_GITLINK = "160000";
+const MODOS_DE_LINK = Object.freeze([MODO_LINK_SIMBOLICO, MODO_GITLINK]);
+
+/**
+ * Os caminhos que são link simbólico ou gitlink, antes ou depois, na saída de
+ * `git diff --raw -z --no-renames` (`:<modo antes> <modo depois> <sha> <sha> <status>\0<caminho>\0`).
+ * Puro. Saída fora da forma lança: o `trazer` não segue sem saber o modo.
+ */
+export function linksDoDiffRaw(saida) {
+  const partes = String(saida ?? "").split("\0");
+  if (partes.at(-1) === "") partes.pop();
+  const links = [];
+  for (let i = 0; i < partes.length; i += 2) {
+    const cab = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ [A-Z]\d*$/.exec(partes[i]);
+    const caminho = partes[i + 1];
+    if (!cab || caminho === undefined) throw new Error(`git diff --raw fora da forma: ${JSON.stringify(partes[i])}`);
+    if (MODOS_DE_LINK.includes(cab[1]) || MODOS_DE_LINK.includes(cab[2])) links.push(caminho);
+  }
+  return links;
+}
+
+/**
+ * Os motivos do `trazer` somados ao do link simbólico: dos `caminhos` da
+ * tentativa, os que são link (`links`) viram `link-simbolico`, dentro ou
+ * fora dos Outputs. Puro.
+ */
+export function motivosComLinks(motivos, caminhos, links) {
+  const daFaixa = caminhos.filter((c) => links.includes(c));
+  return daFaixa.length ? [...motivos, { motivo: MOTIVO_LINK_SIMBOLICO, caminhos: daFaixa }] : motivos;
+}
 
 /**
  * O que define as paradas que ficam no `trazer` (D-VEGA20-26): conta como
@@ -692,6 +822,46 @@ export function pecasDoConsentimento(repo) {
   return { phi, perguntas, semCodigoProprio, phiPeloCaso, falha: perguntas ? null : Object.freeze({ codigo: "registro-nao-declarado", mensagem: `${EXPORT_DO_CONSENTIMENTO}() sem o registro de perguntas` }) };
 }
 
+/** O nome da função que o código do adaptador exporta, fora do `default`, com o leitor do sim aprendido. */
+export const EXPORT_DO_SIM = "simDoProjeto";
+
+/**
+ * O leitor do sim aprendido pelo adaptador do projeto em `repo` (VEGA-39 T29, D-VEGA39-32): a
+ * função `conferirSim(caso)` de `simDoProjeto()`, export nomeada do código que a declaração aponta
+ * (fora do `default`, que o `validarCodigo` do plugin da `main` confere campo a campo). Síncrona,
+ * como o `trazer`. O plugin nunca importa a lib do sim do projeto: quem a conhece é o adaptador.
+ * Devolve `{ conferirSim, falha }`; sem o leitor (adaptador que não carrega, sem código, sem a
+ * export, ou que lança), `conferirSim` sai nulo e a conferência pergunta com `sim-indisponivel`.
+ */
+export function leitorDoSim(repo) {
+  const sem = (codigo, mensagem) => ({ conferirSim: null, falha: Object.freeze({ codigo, mensagem }) });
+  const curto = (e) => String(e?.message ?? e).split("\n")[0];
+  let caminho = null;
+  try {
+    codigoDoAdaptador(repo);
+    const { codigo } = lerAdaptador(repo);
+    if (codigo) caminho = ehNomeEmbutido(codigo) ? caminhoDoEmbutido(codigo) : caminhoDoCodigoDeclarado(repo, codigo);
+  } catch (e) {
+    return sem("adaptador-nao-carrega", `o adaptador do projeto não carrega (${curto(e)})`);
+  }
+  if (!caminho) return sem("sim-nao-declarado", "o projeto não declara código de adaptador com o leitor do sim");
+  let fn;
+  try {
+    fn = requerer(caminho)?.[EXPORT_DO_SIM];
+  } catch (e) {
+    return sem("adaptador-nao-carrega", `o código do adaptador não carrega (${curto(e)})`);
+  }
+  if (typeof fn !== "function") return sem("sim-nao-declarado", `o código do adaptador não exporta ${EXPORT_DO_SIM}()`);
+  let p;
+  try {
+    p = fn({ repo }) ?? {};
+  } catch (e) {
+    return sem("adaptador-nao-carrega", `${EXPORT_DO_SIM}() lançou (${curto(e)})`);
+  }
+  if (typeof p.conferirSim !== "function") return sem("sim-nao-declarado", `${EXPORT_DO_SIM}() sem conferirSim`);
+  return { conferirSim: p.conferirSim, falha: null };
+}
+
 /**
  * O projeto sem filtro de PHI próprio, pelas peças: `phiPeloCaso` (D-VEGA19-57);
  * peças montadas à mão sem ele (testes, chamador antigo) caem no
@@ -775,6 +945,47 @@ function origemHumanaOuRecusa(o, pergunta_id) {
   return o.origem;
 }
 
+/**
+ * A pergunta `pergunta_id` é decisão registrada deste ciclo (VEGA-39 T14): aberta em `ciclo`, com
+ * resposta escolhida e origem humana pela leitura do autorizar (`perguntaDoAutorizar`, a mesma de
+ * `exigirPerguntaDoAutorizar`). A escolha registrada é a decisão que o re-plano aplica (qualquer
+ * letra da pergunta: o commit do re-plano é a aplicação dela). Fora, como no `autorizar-ciclo`: a
+ * pergunta do próprio sim (ponteiro `autorizar-ciclo:`), a já citada por alguma marca (`usada`, uso
+ * único) e a aberta antes da autorização que a herança mudou (`abertaDesde`, epoch s — ela não é
+ * desta fase). Não lança: registro ausente, fora do ar ou ilegível, resposta do agente, sem escolha,
+ * ou de outro ciclo ⇒ false, com o motivo em `aoRecusar` — quem lê (o plano coberto pelo sim do
+ * ciclo) fica no lado conservador e pergunta.
+ */
+export function perguntaRespondidaDoCiclo({ perguntas, pergunta_id, ciclo, abertaDesde = null, usada = () => false, aoRecusar = () => {} }) {
+  const nao = (motivo) => (aoRecusar(motivo), false);
+  if (!PERGUNTA_ID_RE.test(pergunta_id ?? "")) return nao("pergunta fora da forma");
+  if (!perguntas || typeof perguntas.perguntaDoAutorizar !== "function") return nao("sem registro de perguntas");
+  let r;
+  try {
+    r = perguntas.perguntaDoAutorizar(pergunta_id, Object.freeze({ ciclo, fase: null, sim: null }));
+  } catch (e) {
+    return nao(`registro ilegível (${String(e?.message ?? e).split("\n")[0]})`);
+  }
+  if (r?.sem_registro === true) return nao("registro fora do ar");
+  if (!ORIGENS_HUMANAS.includes(r?.origem)) return nao(`sem origem humana (${r?.origem ?? "sem resposta"})`);
+  const ab = r?.abertura ?? null;
+  if (!ab || ab.pergunta_id !== pergunta_id) return nao("sem abertura");
+  if (ab.ciclo !== ciclo) return nao(`de outro ciclo (${JSON.stringify(ab.ciclo ?? null)})`);
+  if (typeof ab.ponteiro === "string" && ab.ponteiro.startsWith(PONTEIRO_DO_AUTORIZAR)) return nao("é a pergunta de um autorizar-ciclo");
+  if (abertaDesde !== null) {
+    const abertaEm = Date.parse(ab.carimbo ?? "") / 1000;
+    if (!Number.isFinite(abertaEm) || abertaEm < abertaDesde) return nao("aberta antes da autorização que o re-plano mudou");
+  }
+  if (!Array.isArray(r.escolhas) || !r.escolhas.length) return nao("sem escolha");
+  let jaUsada;
+  try {
+    jaUsada = usada(pergunta_id);
+  } catch (e) {
+    return nao(`uso não se confere (${String(e?.message ?? e).split("\n")[0]})`);
+  }
+  return jaUsada ? nao("já citada por uma marca") : true;
+}
+
 /** O id de uma sessão (a forma do `session_id` do host). */
 const SESSAO_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -807,16 +1018,23 @@ export function exigirRespostaDaMaestra({ perguntas, pergunta_id, maestra }) {
   if (o?.sem_registro === true)
     throw new ErroPlano("registro-fora", `o registro de perguntas está fora do ar: quem respondeu ${pergunta_id} não se confere agora (repita com o registro de pé)`);
   if (o?.origem == null) throw new ErroPlano("resposta-ausente", `${pergunta_id} ainda não tem resposta no registro: rodar comando.mjs responder com o texto do evento do recibo, ou esperar`);
-  if (o.origem === "digitado") return { origem: o.origem, recibo: null };
+  // A resposta provada que substituiu a gravada sem prova (VEGA-39 T19) dá as escolhas a aplicar.
+  const substituida = o.substituida === true && Array.isArray(o.escolhas) ? { escolhas: o.escolhas, substituida: true } : {};
+  if (o.origem === "digitado") return { origem: o.origem, recibo: null, ...substituida };
   const sessaoDoRecibo = String(o.recibo ?? "").trim().split(/\s+/)[0] || null;
   if (o.origem === "digitado-no-hub-conferido") {
     if (sessaoDoRecibo !== maestra)
       throw new ErroPlano("resposta-de-outra-sessao", `a resposta de ${pergunta_id} veio da sessão ${JSON.stringify(sessaoDoRecibo)}, não da maestra ${maestra}: em 3 níveis só a maestra do ciclo leva a resposta do operador`);
-    return { origem: o.origem, recibo: o.recibo };
+    return { origem: o.origem, recibo: o.recibo, ...substituida };
   }
   if (o.origem === "repasse-hub")
     throw new ErroPlano("recibo-nao-conferido", `a resposta de ${pergunta_id} chegou por repasse sem o get_event do recibo conferido (${o.motivo ?? "sem motivo"}): chamar get_event com a sessão e o evento do Recibo no mesmo turno, e conferir de novo`);
-  throw new ErroPlano("origem-sem-prova", `a resposta de ${pergunta_id} não tem prova de origem humana (${o.origem}${o.motivo ? `, ${o.motivo}` : ""}): nada aplicado`);
+  // O repasse sem recibo conferido segue recusado (VEGA-39 T19): o conserto é o get_event sobre o
+  // Recibo da maestra nesta sessão; a resposta que o operador já deu vale, sem pedir de novo.
+  throw new ErroPlano(
+    "origem-sem-prova",
+    `a resposta de ${pergunta_id} não tem prova de origem humana (${o.origem}${o.motivo ? `, ${o.motivo}` : ""}): nada aplicado — com o repasse "RESPOSTA ${pergunta_id}" e o "Recibo: <sessão> <evento>" da maestra, chamar get_event sobre o recibo nesta sessão e rodar de novo (a maestra acha o evento com comando.mjs recibo --eventos <saída do list_events>)`,
+  );
 }
 
 /**
@@ -844,6 +1062,14 @@ export const PARADAS_QUE_REPLANEJAM = Object.freeze([
   "trazer-exige-aprovacao",
 ]);
 
+/**
+ * Até quando (epoch s) uma abertura gravada sem ciclo ainda é legado que o re-plano do ciclo pode
+ * ligar: meia-noite de 11/12/2026 em Brasília, o dia seguinte ao deste conserto (hotfix
+ * vega-pergunta-ciclo-replano, 10/12/2026), que passou a gravar o ciclo na abertura. Não é limiar
+ * medido: é a data do conserto, com a folga do dia da mesclagem.
+ */
+export const LEGADO_SEM_CICLO_ATE = Date.parse("2026-12-11T03:00:00.000Z") / 1000;
+
 /** Trailer da marca autorizada pela resposta de uma parada: as conferências da herança o releem. */
 export const TRAILER_PERGUNTA_DA_PARADA = "Conducao-Pergunta-Parada";
 
@@ -857,11 +1083,15 @@ export const TRAILER_PERGUNTA_DA_PARADA = "Conducao-Pergunta-Parada";
  * toda daqui:
  *   — registro fora ⇒ `registro-fora`; origem não humana ⇒ `origem-sem-prova`;
  *   — sem abertura ⇒ `pergunta-sem-abertura`; abertura de outro ciclo ⇒
- *     `pergunta-de-outro-ciclo`; ponteiro diferente de `autorizar-ciclo:<fase>`
+ *     `pergunta-de-outro-ciclo` (a abertura sem ciclo, só quando a parada liga pelo re-plano
+ *     abaixo: o ciclo é o do commit que a cita); ponteiro diferente de `autorizar-ciclo:<fase>`
  *     ⇒ `pergunta-de-outra-fase` — salvo, com `aceitaParada`, o `conducao:<motivo>:<id>` da
  *     parada cuja resposta pediu o re-plano desta fase (trailer `Replano-Pergunta`), ou a pergunta
  *     registrada deste ciclo de ponteiro livre (nem `autorizar-ciclo:` nem `conducao:`), aberta fora de task;
- *     mais de um item ⇒ `pergunta-fora-da-convencao`;
+ *     mais de um item ⇒ `pergunta-fora-da-convencao` — salvo a pergunta da parada que pediu o
+ *     re-plano (`daParada`), com qualquer número de itens, cuja resposta escolhe uma opção em cada
+ *     item (`exigirRespostaDeCadaItem`; senão `resposta-nao-autoriza`); o `--sim` é o texto de uma
+ *     das opções escolhidas;
  *   — nenhuma opção (ou mais de uma) com o texto do `sim` ⇒ `sim-diferente-da-pergunta`
  *     (os dois lados no mesmo aparo, `trim()`: o `--sim` cru e a opção, como o `simDoCorpo` da
  *     marca relida; D-VEGA19-48);
@@ -884,7 +1114,6 @@ export function exigirPerguntaDoAutorizar({ repo, perguntas, pergunta_id, ciclo,
   const origem = origemHumanaOuRecusa(r, pergunta_id);
   const ab = r?.abertura ?? null;
   if (!ab || ab.pergunta_id !== pergunta_id) throw new ErroPlano("pergunta-sem-abertura", `a pergunta ${pergunta_id} não tem abertura no registro: o sim não se confere`);
-  if (ab.ciclo !== ciclo) throw new ErroPlano("pergunta-de-outro-ciclo", `a pergunta ${pergunta_id} é do ciclo ${JSON.stringify(ab.ciclo ?? null)}, não de ${ciclo}: não autoriza este ciclo`);
   // A pergunta de uma parada da condução (`conducao:<motivo>:<id>`) cuja resposta pediu o re-plano
   // desta fase vale como o sim dela, quando quem chama provou a ligação pelo trailer
   // `Replano-Pergunta` (`aceitaParada`; hotfix conducao-corta-paradas-de-regra). O resto da conferência é o mesmo.
@@ -898,22 +1127,40 @@ export function exigirPerguntaDoAutorizar({ repo, perguntas, pergunta_id, ciclo,
   const ponteiroLivre = ab.ponteiro == null || (typeof ab.ponteiro === "string" && !ab.ponteiro.startsWith(PONTEIRO_DO_AUTORIZAR) && !ab.ponteiro.startsWith("conducao:"));
   const daParadaDaConducao = typeof ab.ponteiro === "string" && ab.ponteiro.startsWith("conducao:") && PARADAS_QUE_REPLANEJAM.includes(ab.ponteiro.split(":")[1] ?? "");
   const daParada = aceitaParada === true && nestaFase && (daParadaDaConducao || ponteiroLivre);
+  // A abertura gravada sem ciclo (registro antigo, antes do `abrir` resolver o ciclo pela chave:
+  // D60 do ATRM-60, 10/12/2026) liga quando o re-plano DESTE ciclo a cita em `Replano-Pergunta`: o
+  // ciclo se lê pelo commit do re-plano (`daParada`), não pela abertura. Só a aberta antes do conserto
+  // (`LEGADO_SEM_CICLO_ATE`): depois dele, pergunta sem ciclo é de fora de ciclo (hotfix, docs, sessão
+  // avulsa) e não vira o sim de fase nenhuma. Ciclo gravado diferente recusa sempre.
+  const cicloPeloReplano = (ab.ciclo ?? null) === null && daParada && Number.isFinite(abertaEm) && abertaEm < LEGADO_SEM_CICLO_ATE;
+  if (ab.ciclo !== ciclo && !cicloPeloReplano) throw new ErroPlano("pergunta-de-outro-ciclo", `a pergunta ${pergunta_id} é do ciclo ${JSON.stringify(ab.ciclo ?? null)}, não de ${ciclo}: não autoriza este ciclo`);
   if (ab.ponteiro !== `${PONTEIRO_DO_AUTORIZAR}${fase}` && !daParada)
     throw new ErroPlano("pergunta-de-outra-fase", `a pergunta ${pergunta_id} aponta ${JSON.stringify(ab.ponteiro ?? null)}, não ${PONTEIRO_DO_AUTORIZAR}${fase}: não autoriza esta fase`);
   const itens = Array.isArray(ab.itens) ? ab.itens : [];
-  if (itens.length !== 1) throw new ErroPlano("pergunta-fora-da-convencao", `a pergunta ${pergunta_id} tem ${itens.length} itens: a do autorizar tem um só (D-VEGA19-44)`);
+  const escolhas = Array.isArray(r.escolhas) ? r.escolhas : [];
+  // Vários itens só na resposta da parada que pediu o re-plano (`daParada`, ligada pelo trailer
+  // `Replano-Pergunta`; ATRM-60 F4, D63-D64 → D65 de novo, 10/12/2026): o re-plano aplica as escolhas
+  // dessa resposta, e a pergunta de um item repetiria o sim dado. A D-VEGA19-44 (um item) quer o sim
+  // inequívoco; a resposta que dá uma letra a cada item também é. A pergunta `autorizar-ciclo:<fase>`
+  // segue com um item só.
+  if (itens.length > 1 && daParada) exigirRespostaDeCadaItem({ pergunta_id, itens, escolhas });
+  else if (itens.length !== 1) throw new ErroPlano("pergunta-fora-da-convencao", `a pergunta ${pergunta_id} tem ${itens.length} itens: a do autorizar tem um só (D-VEGA19-44)`);
   const aparado = String(sim ?? "").trim();
-  const autorizam = (itens[0].opcoes ?? []).filter((o) => typeof o?.texto === "string" && o.texto.trim() === aparado);
+  const candidatas = itens.flatMap((it) => (it?.opcoes ?? []).map((o) => ({ o, numero: it?.numero ?? null })));
+  const autorizam = candidatas.filter(({ o }) => typeof o?.texto === "string" && o.texto.trim() === aparado);
   if (autorizam.length !== 1)
     throw new ErroPlano("sim-diferente-da-pergunta", `nenhuma opção da pergunta ${pergunta_id} tem, byte a byte, o texto do --sim${autorizam.length > 1 ? " (mais de uma tem)" : ""}: o sim gravado é o texto da opção que autoriza`);
   // A opção que autoriza é uma letra (D-VEGA19-44): `sim` casaria qualquer "sim" do operador na sessão.
-  const letra = /^[a-z]$/i.test(String(autorizam[0].letra ?? "")) ? String(autorizam[0].letra).toLowerCase() : "";
-  const escolhas = Array.isArray(r.escolhas) ? r.escolhas : [];
-  const numero = itens[0].numero ?? null;
+  const letra = /^[a-z]$/i.test(String(autorizam[0].o.letra ?? "")) ? String(autorizam[0].o.letra).toLowerCase() : "";
+  const numero = autorizam[0].numero;
+  // Um item: a resposta é essa letra só. Vários: a letra do `--sim` é a escolhida no item dela (cada
+  // item já conferido acima).
   const escolheu =
-    escolhas.length === 1 &&
-    String(escolhas[0]?.letra ?? "").toLowerCase() === letra &&
-    (escolhas[0].numero == null || numero == null || Number(escolhas[0].numero) === Number(numero));
+    itens.length === 1
+      ? escolhas.length === 1 &&
+        String(escolhas[0]?.letra ?? "").toLowerCase() === letra &&
+        (escolhas[0].numero == null || numero == null || Number(escolhas[0].numero) === Number(numero))
+      : escolhas.some((e) => Number(e?.numero) === Number(numero) && String(e?.letra ?? "").toLowerCase() === letra);
   if (!letra || !escolheu)
     throw new ErroPlano("resposta-nao-autoriza", `a resposta de ${pergunta_id} não escolhe a opção que autoriza (${letra || "?"}): ${JSON.stringify(escolhas.map((e) => `${e?.numero ?? ""}${e?.letra ?? ""}`))}`);
   const usos = marcasQueCitamAPergunta(repo, pergunta_id, { rodar }).filter((sha) => !marca || !sha.startsWith(marca));
@@ -922,6 +1169,40 @@ export function exigirPerguntaDoAutorizar({ repo, perguntas, pergunta_id, ciclo,
   // O sim veio da pergunta de uma parada: quem grava a marca é avisado (`Conducao-Pergunta-Parada`).
   if (daParada && ab.ponteiro !== `${PONTEIRO_DO_AUTORIZAR}${fase}` && typeof aoAceitarParada === "function") aoAceitarParada();
   return origem;
+}
+
+/**
+ * A resposta de uma pergunta de vários itens vale como o sim da fase só quando escolhe, em cada
+ * item, uma letra que é opção dele — uma escolha por item, todas com o número do item, nenhum item
+ * sem resposta. Senão ⇒ `resposta-nao-autoriza` (o mesmo código da letra errada: a resposta não
+ * autoriza). O comentário ao lado das letras ("63a 64a — nao precisava ter me pedido") não muda as
+ * escolhas e passa, como no item único; o texto livre no lugar da letra (alternativa livre,
+ * `N-texto`) deixa o item sem escolha e recusa. As escolhas são as de UMA resposta registrada:
+ * item respondido em outra mensagem não entra nela e conta como sem resposta. Abertura com item sem
+ * número, repetido ou sem letra ⇒ `pergunta-fora-da-convencao`.
+ */
+function exigirRespostaDeCadaItem({ pergunta_id, itens, escolhas }) {
+  const letrasPorItem = new Map();
+  for (const it of itens) {
+    const n = Number(it?.numero);
+    const letras = new Set((it?.opcoes ?? []).map((o) => String(o?.letra ?? "").toLowerCase()).filter((l) => /^[a-z]$/.test(l)));
+    if (typeof it?.numero !== "number" || !Number.isInteger(n) || n <= 0 || letrasPorItem.has(n) || letras.size === 0)
+      throw new ErroPlano("pergunta-fora-da-convencao", `a pergunta ${pergunta_id} tem item sem número, repetido ou sem letra: a resposta de cada item não se confere`);
+    letrasPorItem.set(n, letras);
+  }
+  const lidas = escolhas.map((e) => `${e?.numero ?? ""}${e?.letra ?? ""}`);
+  const nao = (porque) => new ErroPlano("resposta-nao-autoriza", `a resposta de ${pergunta_id} não autoriza a fase (${porque}): ${JSON.stringify(lidas)}`);
+  const vistos = new Set();
+  for (const e of escolhas) {
+    const n = e?.numero == null ? NaN : Number(e.numero);
+    const letra = String(e?.letra ?? "").toLowerCase();
+    if (!letrasPorItem.has(n)) throw nao(`escolha sem item ${e?.numero ?? "?"} da pergunta`);
+    if (vistos.has(n)) throw nao(`duas escolhas no item ${n}`);
+    if (!letrasPorItem.get(n).has(letra)) throw nao(`${letra || "?"} não é opção do item ${n}`);
+    vistos.add(n);
+  }
+  const semResposta = [...letrasPorItem.keys()].filter((n) => !vistos.has(n));
+  if (semResposta.length) throw nao(`item sem resposta: ${semResposta.map((n) => `D${n}`).join(", ")}`);
 }
 
 /**
@@ -1026,7 +1307,8 @@ export function consentimentosDoLog(bruto) {
 /** Os casos registrados no histórico de `ref`, em ordem cronológica, do ciclo `ciclo` (todos, sem ele). */
 export function lerConsentimentos(repo, { ref = "HEAD", ciclo = null, rodar = rodarGit } = {}) {
   const bruto = rodar(repo, ["log", "--reverse", "--topo-order", "--extended-regexp", "--grep=^Conducao: F[0-9]{1,2} consentimento ", "--format=%H%x1f%s%x1f%b%x1e", ref]);
-  const todos = consentimentosDoLog(bruto);
+  const alheios = shasAlheios(repo, ref, (a) => rodar(repo, a));
+  const todos = consentimentosDoLog(bruto).filter((c) => !alheios.has(c.sha));
   return ciclo ? todos.filter((c) => c.ciclo === ciclo) : todos;
 }
 
@@ -1046,18 +1328,192 @@ export function lerConsentimentos(repo, { ref = "HEAD", ciclo = null, rodar = ro
  * Caminho que casa as instruções de sessão que o adaptador declara
  * (`instrucoes`, `sessao.instrucoes`) ⇒ null: sempre pergunta (D-VEGA37-45).
  */
-export function seguePorRepeticao({ consentimentos = [], ciclo, fase, tipo, motivo, caminhos, instrucoes = [] }) {
+export function seguePorRepeticao({ consentimentos = [], ciclo, fase, tipo, motivo, caminhos, instrucoes = null }) {
+  instrucoes = instrucoesOuTodas(instrucoes);
   if (!tipo || !motivo) return null;
   if (!Array.isArray(caminhos)) return null;
   if (MOTIVOS_DE_INTEGRIDADE.includes(motivo) || MOTIVOS_QUE_NUNCA_REPETEM.includes(motivo)) return null;
-  if (caminhos.some((x) => casaAlgum(x, NUNCA_REPETEM_POR_CAMINHO))) return null;
-  if (caminhos.some((x) => casaAlgum(x, instrucoes))) return null;
+  if (caminhos.some((x) => casaProtegido(x, NUNCA_REPETEM_POR_CAMINHO))) return null;
+  if (caminhos.some((x) => casaProtegido(x, instrucoes))) return null;
   if (TIPOS_QUE_NUNCA_REPETEM.includes(tipo) || /publica/.test(motivo)) return null;
   return (
     consentimentos.findLast(
       (c) => c.ciclo === ciclo && c.fase === fase && c.tipo === tipo && c.motivo === motivo && (c.caso === CASOS.respostaDoOperador || c.caso === CASOS.perguntaRepetida),
     ) ?? null
   );
+}
+
+// ── o sim aprendido (VEGA-39 T10, D-VEGA39-6, D-VEGA39-8) ───────────────────
+
+/** Caminho que sai do repositório: absoluto, da casa do usuário ou acima da raiz. */
+export function foraDoRepositorio(caminho) {
+  if (typeof caminho !== "string") return true;
+  const c = caminho.replace(/\\/g, "/");
+  return c.startsWith("/") || c.startsWith("~") || /^[A-Za-z]:\//.test(c) || c === ".." || c.startsWith("../") || c.includes("/../");
+}
+
+/** As coordenadas da task (`{ <coordenada>: [coordenada, gênero, espécie?] }`, de `lerPlano`) na forma escrita do sim. */
+function coordenadasEscritas(coordenadas) {
+  if (!coordenadas || typeof coordenadas !== "object" || Array.isArray(coordenadas)) return null;
+  const out = {};
+  for (const c of ["estrago", "etapa", "quem_decide", "o_que_toca"]) {
+    const v = coordenadas[c];
+    if (Array.isArray(v) && v.length >= 2 && v[0] === c && v.slice(1).every((x) => typeof x === "string" && x)) out[c] = v.slice(1).join("/");
+    else if (typeof v === "string" && v.trim()) out[c] = v.trim();
+    else return null;
+  }
+  return out;
+}
+
+/** O motivo do `trazer` que o que define a parada levanta (D-VEGA20-26). */
+export const MOTIVO_DEFINE_A_PARADA = "define-a-parada";
+const listaDeGlobs = (l) => Array.isArray(l) && l.length > 0 && l.every((g) => typeof g === "string" && g.trim());
+
+const generoDe = (v) => String(v ?? "").split("/")[0];
+const PERGUNTA_DO_SIM = (motivo, extra = {}) => ({ resultado: "pergunta", motivo, sim: null, ...extra });
+
+/**
+ * A conferência da condução, na ordem negar, perguntar, permitir (D-VEGA39-6):
+ *   0. `define-a-parada` com caminho que casa `definemAParada` (a lista de `definemAParadaDe`, que
+ *      quem chama entrega) pergunta antes de tudo (D-VEGA39-38); lista ausente ou ilegível nesse
+ *      motivo também pergunta (falha fechada);
+ *   1. a pergunta repetida na fase (`seguePorRepeticao`, igualdade exata) segue;
+ *   2. as listas que perguntam vencem qualquer sim e o sim nem é consultado: motivo de integridade
+ *      ou que nunca repete (inclui `caminho-clinico-fora-dos-outputs`), caminho que segue
+ *      perguntando (`NUNCA_REPETEM_POR_CAMINHO`) ou que casa as instruções de sessão do adaptador,
+ *      caminhos ausentes, o que é do médico e o que toca tela (a tela segue subindo);
+ *   3. o sim aprendido e a regra de nascença, pelo `conferirSim(caso)` injetado (o `conferir` do
+ *      verbo `sim`, que já traz a nascença da D-VEGA39-8). `Publicação: sim`, tipo em
+ *      `TIPOS_QUE_NUNCA_REPETEM`, motivo de publicação ou caminho fora do repositório forçam o
+ *      estrago "não volta", seja qual for a coordenada declarada: aí só o sim pelo nome do caso
+ *      (`nomeDoCaso`) segue, nunca o largo nem a nascença. O `publicacao-gate` segue perguntando
+ *      onde pergunta hoje: esta conferência não o substitui.
+ * Falha fechado: `conferirSim` ausente ou que lança, resposta fora da forma, ou coordenada ausente
+ * ou inválida na task ⇒ `pergunta` com motivo `sim-indisponivel`; só `segue` explícito segue.
+ * Devolve `{ resultado: "segue" | "pergunta", motivo, caso?, sim, origem? }`: `caso` é o nome do
+ * consentimento (`pergunta-repetida` ou `sim-aprendido`), `sim` o resumo do sim que cobriu.
+ */
+export async function conferirPeloSim(args) {
+  const p = antesDoSim(args);
+  if (p.fim) return p.fim;
+  let r;
+  try {
+    r = await args.conferirSim(p.caso);
+  } catch (e) {
+    return simQueLancou(e);
+  }
+  return depoisDoSim(r, p);
+}
+
+/**
+ * A mesma conferência, síncrona, para o `trazer` (VEGA-39 T29, D-VEGA39-32): o `trazer` grava em
+ * série, sem `await`, e o leitor do sim que o adaptador entrega (`simDoProjeto`) responde na hora.
+ * Mesma ordem e mesmas exclusões de `conferirPeloSim` (as partes são as mesmas, sem cópia); leitor
+ * que devolve promessa ⇒ `sim-indisponivel` (falha fechada: não há como esperar a resposta aqui).
+ */
+export function conferirPeloSimAgora(args) {
+  const p = antesDoSim(args);
+  if (p.fim) return p.fim;
+  let r;
+  try {
+    r = args.conferirSim(p.caso);
+  } catch (e) {
+    return simQueLancou(e);
+  }
+  if (r && typeof r.then === "function") {
+    // A promessa abandonada não pode virar rejeição sem dono.
+    r.then(
+      () => {},
+      () => {},
+    );
+    return PERGUNTA_DO_SIM("sim-indisponivel", { detalhe: ["leitor do sim assíncrono no trazer"] });
+  }
+  return depoisDoSim(r, p);
+}
+
+/**
+ * A parte da conferência antes de consultar o sim: a pergunta repetida e as listas que perguntam.
+ * Devolve `{ fim }` (o resultado, sem consultar o sim) ou `{ caso, naoVolta }` (o caso a conferir).
+ */
+function antesDoSim({
+  consentimentos = [],
+  ciclo,
+  fase,
+  tipo = null,
+  motivo = null,
+  caminhos,
+  instrucoes = null,
+  coordenadas = null,
+  publicacao = false,
+  nomeDoCaso = null,
+  conferirSim = null,
+  definemAParada = null,
+}) {
+  instrucoes = instrucoesOuTodas(instrucoes);
+  // D-VEGA39-38: o `define-a-parada` do que define a parada pergunta sempre, antes da pergunta
+  // repetida e do sim (nem a nascença, nem o sim largo, nem o sim pelo nome o dispensam). A lista
+  // vem de quem chama (`definemAParadaDe`); ausente ou ilegível ⇒ pergunta (falha fechada).
+  if (motivo === MOTIVO_DEFINE_A_PARADA) {
+    if (!listaDeGlobs(definemAParada)) return { fim: PERGUNTA_DO_SIM("define-a-parada-sem-lista") };
+    if (!Array.isArray(caminhos) || caminhos.some((x) => casaProtegido(x, definemAParada))) return { fim: PERGUNTA_DO_SIM("define-a-parada-de-publicacao") };
+  }
+  const repetida = seguePorRepeticao({ consentimentos, ciclo, fase, tipo, motivo, caminhos, instrucoes });
+  if (repetida) return { fim: { resultado: "segue", motivo: "pergunta-repetida", caso: CASOS.perguntaRepetida, sim: null, origem: repetida } };
+  if (!Array.isArray(caminhos)) return { fim: PERGUNTA_DO_SIM("sem-caminhos") };
+  if (motivo && (MOTIVOS_DE_INTEGRIDADE.includes(motivo) || MOTIVOS_QUE_NUNCA_REPETEM.includes(motivo))) return { fim: PERGUNTA_DO_SIM("motivo-que-segue-perguntando") };
+  if (caminhos.some((x) => casaProtegido(x, NUNCA_REPETEM_POR_CAMINHO))) return { fim: PERGUNTA_DO_SIM("caminho-que-segue-perguntando") };
+  if (caminhos.some((x) => casaProtegido(x, instrucoes))) return { fim: PERGUNTA_DO_SIM("instrucao-de-sessao") };
+  const escritas = coordenadasEscritas(coordenadas);
+  if (!escritas) return { fim: PERGUNTA_DO_SIM("sim-indisponivel", { detalhe: ["coordenadas ausentes ou fora da forma na task"] }) };
+  if (generoDe(escritas.quem_decide) === "medico" || generoDe(escritas.estrago) === "do_medico") return { fim: PERGUNTA_DO_SIM("do-medico") };
+  if (generoDe(escritas.o_que_toca) === "tela") return { fim: PERGUNTA_DO_SIM("toca-tela") };
+  const naoVolta =
+    publicacao === true || (tipo !== null && TIPOS_QUE_NUNCA_REPETEM.includes(tipo)) || (motivo !== null && /publica/.test(motivo)) || caminhos.some(foraDoRepositorio);
+  const caso = { ...escritas, nome_do_caso: texto(nomeDoCaso) };
+  if (naoVolta && generoDe(caso.estrago) !== "nao_volta") caso.estrago = "nao_volta";
+  if (typeof conferirSim !== "function") return { fim: PERGUNTA_DO_SIM("sim-indisponivel", { detalhe: ["sem leitor do sim"] }) };
+  return { caso, naoVolta };
+}
+
+/** O leitor do sim que lançou: só o código do erro, nunca a mensagem crua. */
+function simQueLancou(e) {
+  return PERGUNTA_DO_SIM("sim-indisponivel", { detalhe: [String(e?.code ?? e?.name ?? "erro-de-leitura").slice(0, 64)] });
+}
+
+/** A parte da conferência depois do sim: a forma da resposta, o sim nomeado e o que não volta. */
+function depoisDoSim(r, { caso, naoVolta }) {
+  if (!r || typeof r !== "object" || !["segue", "pergunta", "nega"].includes(r.resultado)) return PERGUNTA_DO_SIM("sim-indisponivel", { detalhe: ["resposta do sim fora da forma"] });
+  if (r.resultado !== "segue") return PERGUNTA_DO_SIM(r.motivo ?? r.resultado, { sim: r.sim ?? null, ...(r.detalhe ? { detalhe: r.detalhe } : {}) });
+  // Segue só com o sim que cobriu nomeado: sem ele não há o que citar no consentimento.
+  if (!r.sim || typeof r.sim !== "object" || !texto(r.sim.id)) return PERGUNTA_DO_SIM("sim-indisponivel", { detalhe: ["segue sem o sim que cobriu"] });
+  if (naoVolta && !(texto(r.sim.nome_do_caso) && r.sim.nome_do_caso === caso.nome_do_caso)) return PERGUNTA_DO_SIM("nao-volta-sem-sim-pelo-nome", { sim: r.sim });
+  return { resultado: "segue", motivo: r.motivo ?? "sim-aprendido", caso: CASOS.simAprendido, sim: r.sim };
+}
+
+/**
+ * O consentimento gravado do caso que seguiu pelo sim aprendido: cita o sim que o cobriu — `origem`
+ * = o id dele (`nascenca` para a regra de nascença), `citada` = a pergunta de origem dele, e o texto
+ * diz o alcance. Puro; `casoResolvido` confere a forma.
+ */
+export function registroDoSimAprendido({ ciclo, fase, task = null, tipo = null, motivo = null, caminhos = [], quem, quando, sim, tentativa = null }) {
+  if (!sim || !texto(sim.id)) throw new ErroPlano("sim-ausente", "consentimento pelo sim aprendido sem o sim que o cobriu");
+  // O alcance vai ao corpo do commit: achatado numa linha, para nao forjar trailer (`Chave: valor`) da marca.
+  const alcance = (texto(sim.alcance) ?? "(sem alcance escrito)").replace(/\s+/g, " ");
+  return casoResolvido({
+    ciclo,
+    fase,
+    caso: CASOS.simAprendido,
+    quem,
+    quando,
+    sim: `Seguiu pelo sim aprendido ${sim.id}: ${alcance}`,
+    task,
+    tipo,
+    motivo,
+    origem: sim.id,
+    caminhos,
+    tentativa,
+    citada: PERGUNTA_ID_RE.test(sim.origem ?? "") ? sim.origem : null,
+  });
 }
 
 /**
@@ -1091,9 +1547,9 @@ function diretorio(c) {
  * mesmo diretório. O que segue perguntando (`SEGUEM_PERGUNTANDO`) nunca acompanha.
  */
 export function acompanhaOCodigo(caminho, outputs) {
-  if (outputs.includes(caminho) || casaAlgum(caminho, SEGUEM_PERGUNTANDO)) return false;
+  if (outputs.includes(caminho) || casaProtegido(caminho, SEGUEM_PERGUNTANDO)) return false;
   if (!casaAlgum(caminho, TESTES_E_CONTRATOS_DO_MOTOR)) return false;
-  const codigo = outputs.filter((o) => !casaAlgum(o, TESTES_E_CONTRATOS_DO_MOTOR) && !o.endsWith("/") && !casaAlgum(o, SEGUEM_PERGUNTANDO));
+  const codigo = outputs.filter((o) => !casaAlgum(o, TESTES_E_CONTRATOS_DO_MOTOR) && !o.endsWith("/") && !casaProtegido(o, SEGUEM_PERGUNTANDO));
   const dir = diretorio(caminho);
   if (!/(^|\/)__tests__$/.test(dir)) {
     // `contrato-atual.md`: algum Output de código no mesmo diretório.
@@ -1127,21 +1583,22 @@ export function acompanhaOCodigo(caminho, outputs) {
  * `coberto-pelo-carimbo`, menos `NUNCA_PELO_CARIMBO` (D-VEGA19-58).
  * Devolve `{ restantes, consentidos: [{ caso, motivo, caminhos }] }`.
  */
-export function consentidoNoTrazer({ motivo, caminhos, outputs, instrucoes = [], carimbo = null }) {
+export function consentidoNoTrazer({ motivo, caminhos, outputs, instrucoes = null, carimbo = null }) {
+  instrucoes = instrucoesOuTodas(instrucoes);
   const declarados = [];
   const acompanham = [];
   const restantes = [];
   const sessao = [];
   for (const c of caminhos) {
-    if (casaAlgum(c, instrucoes)) sessao.push(c);
-    else if (outputs.includes(c) && !casaAlgum(c, SEGUEM_PERGUNTANDO_DECLARADO)) declarados.push(c);
+    if (casaProtegido(c, instrucoes)) sessao.push(c);
+    else if (outputs.includes(c) && !casaProtegido(c, SEGUEM_PERGUNTANDO_DECLARADO)) declarados.push(c);
     else if (acompanhaOCodigo(c, outputs)) acompanham.push(c);
     else restantes.push(c);
   }
   // D-VEGA19-58: o que sobrou, a revisão aprovada da tentativa cobre — menos o que muda a regra que ela seguiu.
   // D1a (hotfix conducao-corta-paradas-de-regra): as instruções de sessão do adaptador também.
   const cobre = carimboCobreAPonta(carimbo);
-  const pelaRevisao = cobre ? [...sessao, ...restantes].filter((c) => !casaAlgum(c, NUNCA_PELO_CARIMBO)) : [];
+  const pelaRevisao = cobre ? [...sessao, ...restantes].filter((c) => !casaProtegido(c, NUNCA_PELO_CARIMBO)) : [];
   const consentidos = [];
   if (declarados.length) consentidos.push({ caso: CASOS.instrucaoDeclaradaEmOutputs, motivo, caminhos: declarados });
   if (acompanham.length) consentidos.push({ caso: CASOS.testeQueAcompanhaOCodigo, motivo, caminhos: acompanham });
@@ -1169,6 +1626,8 @@ export function consentidoNoTrazer({ motivo, caminhos, outputs, instrucoes = [],
  * segue parando (outro motivo).
  */
 export const NUNCA_PELO_CARIMBO = Object.freeze([
+  // VEGA-39 T11: as peças do freio da D37c também não seguem pelo carimbo.
+  ...FREIO_DA_D37C,
   // D1a do hotfix conducao-corta-paradas-de-regra (20/11/2026): dependência e instalação seguem
   // parando com carimbo — decidem o que roda na máquina (D-VEGA37-29, D-VEGA37-40) —, e o hook do git
   // e o passo do CI que cobra o carimbo: são registro de hook e guard, e mudam a regra da revisão.
@@ -1234,6 +1693,101 @@ export function carimboCobreAPonta(carimbo) {
   const o = carimbo.orfao;
   if (!o || !/^[0-9a-f]{40}$/.test(o.de ?? "") || !o.de.startsWith(sha)) return false;
   return Boolean(o.para) && (o.para === ultimo || o.para === carimbo.ponta);
+}
+
+// ── o conserto de migration do ciclo (hotfix de 10/12/2026, D56a do ATRM-60) ──
+
+const PAR_DE_ACHADOS_RE = /^[a-z][a-z0-9-]*=C(\d+)\/H\d+\/M\d+\/L\d+$/;
+
+/**
+ * O carimbo não prova que está sem crítico: fail-closed sobre as linhas
+ * `achados:` (a forma que o `carimbar.mjs` grava, `<revisor>=C<n>/H<n>/M<n>/L<n>`
+ * por revisor). Bloqueante quando não há linha, quando uma está vazia ou tem
+ * par fora da forma (o formato antigo `achados: 12` não conta crítico), ou
+ * quando algum par conta crítico (`C<n>`, n > 0) — mesmo consertado depois: a
+ * contagem é a da revisão, e o caso pergunta. Puro.
+ */
+export function carimboTemBloqueante(texto) {
+  const linhas = [...String(texto ?? "").matchAll(/^achados:[ \t]*(.*)$/gm)].map((m) => m[1]);
+  if (!linhas.length) return true;
+  return linhas.some((l) => {
+    const pares = l.trim().replace(/^\[|\]$/g, "").split(/[\s,·;]+/).filter(Boolean);
+    return !pares.length || pares.some((p) => {
+      const m = PAR_DE_ACHADOS_RE.exec(p);
+      return !m || Number(m[1]) > 0;
+    });
+  });
+}
+
+/**
+ * O caminho clínico fora dos Outputs que o `trazer` deixa de perguntar por
+ * `conserto-de-migration-do-ciclo` (ruling do operador, 10/12/2026, D56a do
+ * ATRM-60: "nao me pede mais isso"): o conserto, feito sob carimbo que aprova,
+ * numa migration que o próprio ciclo criou em task anterior e ainda não
+ * publicou. Todas as condições, ou pergunta como antes:
+ *   — `caminho` casa as migrations que o adaptador declara (`migracoes`): tela
+ *     de laudo, Edge Function e todo outro caminho clínico seguem perguntando;
+ *   — existia antes da tentativa e segue existindo (`antes` e `depois` são
+ *     texto): migration nova nesta tentativa, ou apagada, pergunta;
+ *   — `criadaEm` é o commit que a criou, e ele não está no ramo base
+ *     (`criadaNoMain === false`): a de outro ciclo ou anterior ao ciclo veio
+ *     pelo main e pergunta; main ilegível (`null`) pergunta;
+ *   — nenhuma conferência do ciclo com publicação feita depois de `criadaEm`
+ *     (`publicadaDesde === false`): a que pode já ter ido a produção altera o
+ *     existente e pergunta; `null` pergunta;
+ *   — `carimbo` (`{ sha, reviewers, veredito, ultimo, ponta, orfao, texto }`)
+ *     cobre a ponta e não tem bloqueante (`carimboTemBloqueante`).
+ * A task que publica não muda nada aqui: a publicação segue no gate do projeto.
+ * Puro. Devolve boolean.
+ */
+export function consertoDeMigrationDoCiclo({ caminho, migracoes = [], antes = null, depois = null, criadaEm = null, criadaNoMain = null, publicadaDesde = null, carimbo = null }) {
+  if (!Array.isArray(migracoes) || !migracoes.length || !casaAlgum(String(caminho ?? ""), migracoes)) return false;
+  if (typeof antes !== "string" || typeof depois !== "string") return false;
+  if (!/^[0-9a-f]{40}$/.test(criadaEm ?? "") || criadaNoMain !== false || publicadaDesde !== false) return false;
+  // `publicacao: false` de propósito: o carimbo cobre o conserto, nunca a publicação, que pergunta no gate.
+  if (!carimbo || !carimboCobreAPonta({ ...carimbo, publicacao: false })) return false;
+  return !carimboTemBloqueante(carimbo.texto);
+}
+
+// ── a migration renumerada (hotfix conducao-paradas-fabricadas, ATRM-60 D39/D41) ──
+
+const MIGRATION_COM_TIMESTAMP_RE = /^(.*\/)?(\d{14})_([^/]+)$/;
+
+/**
+ * A migration que os Outputs declaram e a tentativa criou com outro timestamp: a regra manda o
+ * timestamp acima do máximo NO ATO DE CRIAR, e o plano, escrito antes, não sabe qual vai ser
+ * (ATRM-60: a m06 do plano em `…010500_atrm60_m06_…` saiu em `…010800_atrm60_m06_…`, e o trazer
+ * perguntava pelo caminho clínico fora dos Outputs). Devolve o caminho declarado a que `caminho`
+ * corresponde, ou null (e o caminho pergunta como antes). Todas as condições:
+ *   — `caminho` casa as migrations do adaptador (`migracoes`) e tem a forma `<dir>/<14 dígitos>_<nome>`;
+ *   — `criada === true`: a tentativa criou o arquivo (não existia no marcador e existe na ponta);
+ *     migration que já existia (de task anterior, do main) não é renumeração;
+ *   — há UM só Output declarado no mesmo diretório, com o mesmo `<nome>` e timestamp MENOR;
+ *   — esse Output não está entre os `caminhos` da faixa (o plano não foi criado também), e nenhum
+ *     outro caminho da faixa corresponde a ele (duas renumerações de uma declarada perguntam).
+ * Migration nova com nome que o plano não declara (a m07b do ATRM-60) segue perguntando. Puro.
+ */
+export function migrationRenumerada({ caminho, migracoes = [], outputs = [], caminhos = [], criada = false }) {
+  if (!Array.isArray(migracoes) || !migracoes.length || criada !== true) return null;
+  const c = String(caminho ?? "");
+  if (!casaAlgum(c, migracoes)) return null;
+  const m = MIGRATION_COM_TIMESTAMP_RE.exec(c);
+  if (!m) return null;
+  const [, dir = "", ts, nome] = m;
+  const correspondeA = (p) => {
+    const d = MIGRATION_COM_TIMESTAMP_RE.exec(String(p ?? ""));
+    return d && (d[1] ?? "") === dir && d[3] === nome && d[2] !== ts ? d : null;
+  };
+  const declaradas = outputs.filter((o) => {
+    const d = correspondeA(o);
+    return d && BigInt(d[2]) < BigInt(ts);
+  });
+  if (declaradas.length !== 1) return null;
+  const [declarada] = declaradas;
+  // `outputs.includes(c)`: defesa da função pura (o `decidirNoTrazer` já passa só o de fora dos Outputs).
+  if (outputs.includes(c) || caminhos.includes(declarada)) return null;
+  if (caminhos.some((p) => p !== c && !outputs.includes(p) && correspondeA(p))) return null;
+  return declarada;
 }
 
 /**
@@ -1304,7 +1858,7 @@ export function simDaMarcaDeOrigem(repo, origem, { rodar = rodarGit } = {}) {
 /**
  * O gate irmão do de PHI para os casos herdados (`heranca-entre-fases`,
  * `replano-sem-mudanca-de-classe`, `replano-sozinho`, `sensivel-aditiva-na-ordem`,
- * `pergunta-repetida`): o texto que o caso grava já está no git, no corpo da
+ * `publicacao-que-altera-na-abertura`, `pergunta-repetida`): o texto que o caso grava já está no git, no corpo da
  * marca de origem, e o gate só aceita texto idêntico, byte a byte, a esse
  * corpo. Mesma forma `{ recusar, mensagem }` do gate de PHI, para entrar como
  * `gate` de `conferirConsentimento` (o gate do caso), ao lado do `phi` do
@@ -1444,7 +1998,7 @@ export function mapaDeConsentimentos(canonico) {
 /** Os casos do `trazer` que valem em todo ciclo pelo padrão da fábrica (D-VEGA19-29). */
 export const CASOS_DO_PADRAO = Object.freeze([CASOS.instrucaoDeclaradaEmOutputs, CASOS.testeQueAcompanhaOCodigo, CASOS.telaDosSteps]);
 /** O que o padrão da fábrica grava: os três casos e o que a revisão aprovada cobre (D-VEGA19-58). */
-export const CASOS_QUE_O_PADRAO_GRAVA = Object.freeze([...CASOS_DO_PADRAO, CASOS.cobertoPeloCarimbo]);
+export const CASOS_QUE_O_PADRAO_GRAVA = Object.freeze([...CASOS_DO_PADRAO, CASOS.cobertoPeloCarimbo, CASOS.consertoDeMigrationDoCiclo, CASOS.migrationRenumerada]);
 /** A origem gravada no registro do caso consentido pelo padrão da fábrica. */
 export const ORIGEM_DO_PADRAO = "padrao-da-fabrica";
 const SECAO_PADRAO_RE = /^##\s+Padrão da fábrica\s*$/;
@@ -1457,15 +2011,34 @@ const ROTULO_PADRAO = "**Padrão da fábrica:** ";
  * duplicada, sem a linha ou com mais de uma ⇒ null, e o caso pergunta.
  */
 export function padraoDaFabrica(contrato) {
+  return linhaRotuladaDoPadrao(contrato, ROTULO_PADRAO);
+}
+
+/** O rótulo da linha do caso `conserto-de-migration-do-ciclo`, na seção do padrão da fábrica do `contrato.md`. */
+export const ROTULO_CONSERTO_DE_MIGRATION = "**Conserto de migration do ciclo:** ";
+/** O rótulo da linha do caso `migration-renumerada`, na mesma seção. */
+export const ROTULO_MIGRATION_RENUMERADA = "**Migration renumerada:** ";
+/** A linha própria de cada caso que a tem; os outros casos do padrão gravam a linha do padrão. */
+const ROTULO_PROPRIO = Object.freeze({
+  [CASOS.consertoDeMigrationDoCiclo]: ROTULO_CONSERTO_DE_MIGRATION,
+  [CASOS.migrationRenumerada]: ROTULO_MIGRATION_RENUMERADA,
+});
+
+/**
+ * O corpo da única linha que começa com `rotulo`, dentro da única seção
+ * `## Padrão da fábrica`. Fail-closed como `padraoDaFabrica`: sem a seção, com
+ * ela duplicada, sem a linha ou com mais de uma ⇒ null.
+ */
+function linhaRotuladaDoPadrao(contrato, rotulo) {
   const linhas = linhasDoCanonico(contrato);
   const secoes = linhas.flatMap((l, i) => (SECAO_PADRAO_RE.test(l) ? [i] : []));
   if (secoes.length !== 1) return null;
-  const rotuladas = linhas.flatMap((l, i) => (l.startsWith(ROTULO_PADRAO) ? [i] : []));
+  const rotuladas = linhas.flatMap((l, i) => (l.startsWith(rotulo) ? [i] : []));
   if (rotuladas.length !== 1) return null;
   const fimRel = linhas.slice(secoes[0] + 1).findIndex((l) => /^#{1,2}\s/.test(l));
   const fim = fimRel < 0 ? linhas.length : secoes[0] + 1 + fimRel;
   if (rotuladas[0] <= secoes[0] || rotuladas[0] >= fim) return null;
-  return texto(linhas[rotuladas[0]].slice(ROTULO_PADRAO.length));
+  return texto(linhas[rotuladas[0]].slice(rotulo.length));
 }
 
 /**
@@ -1497,8 +2070,9 @@ function gateDoCorpo(corpo, fonte, caso) {
  *   — linha `**Consentimentos:**` duplicada no §1.5, ilegível ou fora dele, ou o caso repetido nela ⇒ null;
  *   — `` `<caso>` → pergunta `` ⇒ null: a linha devolve o caso à pergunta;
  *   — `` `<caso>` → D-… `` ⇒ o corpo daquela decisão no canonico (null se ausente);
- *   — sem par: caso de `CASOS_DO_PADRAO` com o canonico lido e o `contrato`
- *     com a seção do padrão ⇒ o corpo do padrão, `origem` `padrao-da-fabrica`;
+ *   — sem par: caso de `CASOS_QUE_O_PADRAO_GRAVA` com o canonico lido e o `contrato`
+ *     com a seção do padrão ⇒ o corpo do padrão (no `conserto-de-migration-do-ciclo`,
+ *     o da linha própria dele na seção), `origem` `padrao-da-fabrica`;
  *     qualquer outro ⇒ null, o caso pergunta.
  * Devolve `{ decisao, origem, corpo, gate }` ou null.
  */
@@ -1513,7 +2087,8 @@ export function gateDoPlano(canonico, caso, { contrato = null } = {}) {
     return Object.freeze({ decisao: alvo, origem: null, corpo, gate: gateDoCorpo(corpo, `${alvo} no canonico do HEAD`, caso) });
   }
   if (!CASOS_QUE_O_PADRAO_GRAVA.includes(caso) || !texto(canonico)) return null;
-  const corpo = padraoDaFabrica(contrato);
+  // O conserto de migration do ciclo e a migration renumerada têm a linha própria no contrato (o padrão não os nomeia).
+  const corpo = ROTULO_PROPRIO[caso] ? linhaRotuladaDoPadrao(contrato, ROTULO_PROPRIO[caso]) : padraoDaFabrica(contrato);
   if (!corpo) return null;
   return Object.freeze({ decisao: null, origem: ORIGEM_DO_PADRAO, corpo, gate: gateDoCorpo(corpo, "padrão da fábrica no contrato da condução do HEAD", caso) });
 }
@@ -1570,7 +2145,8 @@ export function decisaoQueCita(canonico, task, caminho) {
  * (D-VEGA37-40) e caminho das instruções de sessão (`instrucoes`,
  * D-VEGA37-45). Puro. Devolve `{ motivos, consentidos }`.
  */
-export function consentidoPorDecisaoDaTask({ motivos = [], canonico, task, instrucoes = [] }) {
+export function consentidoPorDecisaoDaTask({ motivos = [], canonico, task, instrucoes = null }) {
+  instrucoes = instrucoesOuTodas(instrucoes);
   const ficam = [];
   const consentidos = [];
   for (const m of motivos) {
@@ -1581,7 +2157,7 @@ export function consentidoPorDecisaoDaTask({ motivos = [], canonico, task, instr
     const restantes = [];
     const porDecisao = new Map();
     for (const c of m.caminhos) {
-      const id = casaAlgum(c, instrucoes) ? null : decisaoQueCita(canonico, task, c);
+      const id = casaProtegido(c, instrucoes) ? null : decisaoQueCita(canonico, task, c);
       if (!id) restantes.push(c);
       else porDecisao.set(id, [...(porDecisao.get(id) ?? []), c]);
     }
@@ -1603,8 +2179,11 @@ export function consentidoPorDecisaoDaTask({ motivos = [], canonico, task, instr
  * `decisao-registrada-da-task` grava o corpo exato da decisão que cita a task
  * e todos os caminhos dela (origem = o id da decisão); sem isso, volta.
  * `pergunta-repetida` grava o corpo da marca de origem (`origem`), que a casca
- * relê do git e confere pelo `gateDaMarcaDeOrigem`; sem origem, volta. Registro
- * que não confere (`casoResolvido`) também volta. Puro.
+ * relê do git e confere pelo `gateDaMarcaDeOrigem`; sem origem, volta.
+ * `sim-aprendido` (VEGA-39 T29) grava por `registroDoSimAprendido`, que cita o
+ * sim que cobriu (`sim`, o resumo dele: origem = o id), com o gate do texto que
+ * ele mesmo escreve; sem o sim (o `regravar-consentimentos` não o relê), volta.
+ * Registro que não confere (`casoResolvido`) também volta. Puro.
  * Devolve `{ registros: [{ registro, decisao?, gate? }], voltam: [{ motivo, caminhos }] }`.
  */
 export function registrosDoTrazer({ consentidos = [], canonico, contrato = null, ciclo, fase, task = null, tentativa = null, quem, quando }) {
@@ -1621,6 +2200,15 @@ export function registrosDoTrazer({ consentidos = [], canonico, contrato = null,
         }
         const registro = casoResolvido({ ...comum, quem: c.quem ?? quem, sim: c.sim, origem: c.origem });
         registros.push({ registro });
+        continue;
+      }
+      if (c.caso === CASOS.simAprendido) {
+        if (!c.sim || typeof c.sim !== "object" || !texto(c.sim.id)) {
+          volta();
+          continue;
+        }
+        const registro = registroDoSimAprendido({ ciclo, fase, task, tipo: "trazer", motivo: c.motivo ?? null, caminhos: c.caminhos ?? [], quem, quando, sim: c.sim, tentativa: c.tentativa ?? tentativa });
+        registros.push({ registro, gate: gateDoCorpo(registro.sim, `o sim aprendido ${c.sim.id}`, c.caso) });
         continue;
       }
       if (c.caso === CASOS.decisaoRegistradaDaTask) {

@@ -25,7 +25,7 @@
  * (`engenharia` · `societario` · `clinico-regulatorio`; ausente = o padrão do papel na forma) e, se
  * quiser, `alcadas` que restringem o titular (hoje só `arquitetura`); `fronteiras` traz uma entrada
  * por linha da §Escalation (`id`, `linha`, `mandato`, `alcada`). `conferirMandato` confere quem
- * decidiu contra essa matriz: Vega só por delegação digitada por um titular, e a pessoa fora da
+ * decidiu contra essa matriz: o agente só por delegação digitada por um titular, e a pessoa fora da
  * lista de titulares vira dívida de ambiente (em nome do papel do mandato), sem bloquear.
  *
  * Leitura recusa alto: JSON ilegível, esquema alheio, campo desconhecido,
@@ -51,9 +51,11 @@ export const OPERADOR = "operador";
 /**
  * Motivos que sempre sobem ao operador (D-VEGA37-40/41/45): guard
  * (`alcance-dos-hooks`), instruções de sessão (`superficie-de-instrucao`) e os
- * dois que a pergunta repetida nunca dispensa.
+ * dois que a pergunta repetida nunca dispensa. `define-a-parada` fica aqui por
+ * nome (D-VEGA20-26): a D-VEGA39-33 o tirou de `MOTIVOS_QUE_NUNCA_REPETEM` só
+ * para a repetição e o sim, nunca para o destinatário.
  */
-export const SEMPRE_AO_OPERADOR = Object.freeze(["alcance-dos-hooks", "superficie-de-instrucao", ...MOTIVOS_QUE_NUNCA_REPETEM]);
+export const SEMPRE_AO_OPERADOR = Object.freeze(["alcance-dos-hooks", "superficie-de-instrucao", "define-a-parada", ...MOTIVOS_QUE_NUNCA_REPETEM]);
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const NOME = "destinatarios.json";
@@ -318,12 +320,12 @@ export function conferirMandato({ papel = null, quem, mandato = null, alcada = n
     const titular = eTitular(em_nome_de);
     return Object.freeze({ quem, mandato: m, papel: papelDoTitular, em_nome_de: titular ? em_nome_de : papelDoTitular, divida: !titular, delegacao: null });
   }
-  if (!delegacao || typeof delegacao !== "object") throw new ErroDestinatarios("vega sem delegacao: Vega nunca tem mandato próprio, decide só por delegação que um titular digitou");
+  if (!delegacao || typeof delegacao !== "object") throw new ErroDestinatarios("vega sem delegacao: o agente nunca tem mandato próprio, decide só por delegação que um titular digitou");
   const reg = delegacaoDoRegistro(delegacao);
   if (!reg.pergunta_id && !reg.recibo) throw new ErroDestinatarios("vega sem delegacao: a delegação aponta a pergunta com autoria humana ou o recibo conferido");
   if (delegacao.humana !== true) throw new ErroDestinatarios("delegação não aponta resposta humana (pergunta com autoria de origem humana no registro, ou recibo conferido)");
   if (!eTitular(delegacao.de)) throw new ErroDestinatarios(`delegação de quem não é titular do mandato ${m}${alcada ? ` (alçada ${alcada})` : ""}`);
-  if (em_nome_de !== null && em_nome_de !== delegacao.de) throw new ErroDestinatarios("em_nome_de da decisão de Vega é o delegante");
+  if (em_nome_de !== null && em_nome_de !== delegacao.de) throw new ErroDestinatarios("em_nome_de da decisão do agente é o delegante");
   return Object.freeze({ quem, mandato: m, papel: papelDoTitular, em_nome_de: delegacao.de, divida: false, delegacao: Object.freeze(reg) });
 }
 

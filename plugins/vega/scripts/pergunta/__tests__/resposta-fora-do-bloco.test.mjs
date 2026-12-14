@@ -9,14 +9,14 @@ import { describe, test } from "node:test";
 
 import { A_CONFIRMAR, abrir, gravarDestino, interpretarResposta, ler, principal, registroGit, responder } from "../comando.mjs";
 import { tabelaPadrao } from "../destinatarios.mjs";
-import { pecasDuble, registroBancoDuble } from "./dubles.mjs";
+import { COORDENADAS_DE_TESTE, pecasDuble, registroBancoDuble } from "./dubles.mjs";
 
 const destinatarios = tabelaPadrao();
 
 function entrada({ numero = 1, paciente = false, achado = false } = {}) {
   const opcoes = achado
-    ? [{ texto: "corrigir-agora — conserta nesta task" }, { texto: "descartar — nao vale o custo" }]
-    : [{ texto: "evoluir a tela existente" }, { texto: "criar a nova e aposentar a velha" }];
+    ? [{ texto: "corrigir-agora — conserta nesta task", pro: "ganho", contra: "custo" }, { texto: "descartar — nao vale o custo", pro: "ganho", contra: "custo" }]
+    : [{ texto: "evoluir a tela existente", pro: "ganho", contra: "custo" }, { texto: "criar a nova e aposentar a velha", pro: "ganho", contra: "custo" }];
   return {
     sessao: "zz-test-sessao",
     ciclo: "VEGA-20-dieta-da-fabrica",
@@ -27,7 +27,7 @@ function entrada({ numero = 1, paciente = false, achado = false } = {}) {
       papel: "operador",
       has_patient_data: paciente,
       ...(paciente ? { ponteiro: "sensivel/caso-17" } : {}),
-      itens: [{ titulo: `decisao ${numero}`, contexto: "o plano pede tela nova; o app ja tem uma", opcoes, recomendada: "a", motivo: "mesmo resultado" }],
+      itens: [{ titulo: `decisao ${numero}`, contexto: "o plano pede tela nova; o app ja tem uma", opcoes, recomendada: "a", motivo: "mesmo resultado", coordenadas: COORDENADAS_DE_TESTE }],
     },
   };
 }

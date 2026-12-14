@@ -27,6 +27,7 @@ export const RE = {
   desistida: /^Conducao: (F\d{1,2}) passagem desistida$/,
   niveis: /^Conducao: ciclo niveis ([23])$/,
   aposentada: /^Conducao: (T\d{1,3}) aposentada ([a-z0-9][a-z0-9-]{0,63})$/,
+  alheia: /^Conducao: (T\d{1,3}) tentativa (\d+) ponta alheia$/,
 };
 
 /** Nonce de ação da maestra: 16 hex, a saída de `nonce()` em `conducao.mjs`. Global: use com `matchAll`. */
@@ -82,6 +83,10 @@ export function marcasDoLog(bruto, ciclo = null) {
         // Quem gravou a herança (`herdar-autorizacao`): `ciclo` | `replano`. No modelo de três papéis
         // era a maestra que a gravava; a marca é a mesma, e a condutora a lê igual (VEGA-37 T11).
         origem: tr["Conducao-Origem"] ?? null,
+        // Os commits do re-plano que a herança cobriu (`Conducao-Replano`, shas separados por espaço):
+        // o plano coberto pelo sim do ciclo avança pela herança cujo re-plano cita decisão registrada (VEGA-39 T14).
+        // Um sha fora da forma esvazia a lista: o re-plano que não se lê inteiro não avança nada.
+        replanos: ((l) => (l.every((s) => /^[0-9a-f]{40}$/.test(s)) ? l : []))((tr["Conducao-Replano"] ?? "").split(/\s+/).filter(Boolean)),
       });
     else if ((m = RE.conferida.exec(subject))) marcas.push({ tipo: "conferida", sha, task: m[1], trailers: tr });
     else if ((m = RE.falhou.exec(subject)))
@@ -131,6 +136,9 @@ export function marcasDoLog(bruto, ciclo = null) {
         iguais: /^\d+$/.test(tr["Conducao-Iguais"] ?? "") ? Number(tr["Conducao-Iguais"]) : null,
         tentativa: /^\d+$/.test(tr["Conducao-Tentativa"] ?? "") ? Number(tr["Conducao-Tentativa"]) : null,
       });
+    // Ponta de outro ramo trazida (D48a do ATRM-61): só vale com o trailer `Conducao-Ponta-Alheia`.
+    else if ((m = RE.alheia.exec(subject)) && /^[0-9a-f]{40}$/.test(tr["Conducao-Ponta-Alheia"] ?? ""))
+      marcas.push({ tipo: "alheia", sha, task: m[1], tentativa: Number(m[2]), ponta: tr["Conducao-Ponta-Alheia"] });
   }
   return marcas;
 }
@@ -141,6 +149,7 @@ export function marcasDoLog(bruto, ciclo = null) {
  * commits, e feita é só o commit de conferência da maestra.
  */
 export function lerMarcas(repo, ref = "HEAD", ciclo = null) {
+  const alheios = shasAlheios(repo, ref);
   return marcasDoLog(
     git(repo, [
       "log",
@@ -152,7 +161,66 @@ export function lerMarcas(repo, ref = "HEAD", ciclo = null) {
       ref,
     ]),
     ciclo,
-  );
+  ).filter((m) => !alheios.has(m.sha));
+}
+
+/**
+ * Ponta de outro ramo trazida pelo `trazer` (D48a do ATRM-61, 11/12/2026): o plano da task nomeia a
+ * ponta, o operador aprova a faixa com `--aprovado`, e o `trazer` grava no ramo a marca
+ * `Conducao: T<k> tentativa <n> ponta alheia` com este trailer e o `Conducao-Marcador` da tentativa.
+ * O que só vem da ponta (`ponta ^marcador`: as marcas da condução do outro ciclo, inclusive) deixa
+ * de ser lido como histórico deste: cada leitor de marca descarta os shas de `shasAlheios`. O que a
+ * ponta tem em comum com o ciclo (ancestral do marcador) segue lido.
+ */
+export const TRAILER_PONTA_ALHEIA = "Conducao-Ponta-Alheia";
+
+/**
+ * Os pares `{ ponta, marcador }` de uma saída do `git log` de `shasAlheios`: só subject de marca
+ * `alheia` com os dois trailers de 40 hex.
+ */
+export function pontasAlheiasDoLog(bruto) {
+  const out = [];
+  for (const reg of String(bruto ?? "").split("\x1e")) {
+    const [subject = "", ponta = "", marcador = ""] = reg.replace(/^\n+/, "").split("\x1f").map((s) => s.trim());
+    if (RE.alheia.test(subject) && /^[0-9a-f]{40}$/.test(ponta) && /^[0-9a-f]{40}$/.test(marcador)) out.push({ ponta, marcador });
+  }
+  return out;
+}
+
+/**
+ * Os commits que só vêm de ponta alheia trazida ao histórico de `ref` (`Set` de shas; vazio sem
+ * ponta alheia). A marca `alheia` só conta na linha principal do ramo (`--first-parent`): é lá que
+ * o `trazer` a grava, e uma marca forjada que viesse de dentro da própria ponta não esconde nada.
+ * `rodar(args)` devolve a saída do git (por padrão, o `git` da condução em `repo`, que lança na falha).
+ */
+export function shasAlheios(repo, ref = "HEAD", rodar = (args) => git(repo, args)) {
+  const bruto = rodar([
+    "log",
+    "--first-parent",
+    "-F",
+    `--grep=${TRAILER_PONTA_ALHEIA}: `,
+    `--format=%s%x1f%(trailers:key=${TRAILER_PONTA_ALHEIA},valueonly)%x1f%(trailers:key=Conducao-Marcador,valueonly)%x1e`,
+    ref,
+  ]);
+  const out = new Set();
+  for (const { ponta, marcador } of pontasAlheiasDoLog(bruto))
+    for (const c of String(rodar(["rev-list", ponta, `^${marcador}`])).split("\n")) if (c.trim()) out.add(c.trim());
+  return out;
+}
+
+/**
+ * As marcas do `satisfies` de uma task (`(fechamento-de-fase)`, `(conferencia-do-operador)`…, o
+ * campo `marcas` do plano lido) trocadas entre duas versões dela: `{ de, para }` (ordenadas) quando
+ * o conjunto mudou, senão null. Task que nasce ou some não é troca de marca (é outra mudança). A
+ * reautorização compara as marcas antes e depois: marca trocada por re-plano muda o que a conferência
+ * exige, e o sim que viu o plano antigo não a cobre (VEGA-39 T14; débito
+ * `reautorizacao-da-conducao-nao-compara-as-marcas-do-satisfies`, T52 do L4).
+ */
+export function marcasDoSatisfiesTrocadas(a, b) {
+  if (!a || !b) return null;
+  const de = [...new Set(a.marcas ?? [])].sort();
+  const para = [...new Set(b.marcas ?? [])].sort();
+  return JSON.stringify(de) === JSON.stringify(para) ? null : { de, para };
 }
 
 /** A autorização vigente: a última `autorizada` de `marcas` (de `lerMarcas`), ou `null`. */

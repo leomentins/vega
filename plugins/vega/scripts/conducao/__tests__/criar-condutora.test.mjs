@@ -13,6 +13,7 @@
  * Repos git temporários com hooks desligados (core.hooksPath=/dev/null), o
  * script chamado como CLI.
  */
+import { tickerDoCiclo } from "../ticker.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -196,7 +197,7 @@ test("fechar-ciclo cria a condutora de fechamento", (t) => {
   assert.equal(c.acao, "criar-condutora");
   assert.equal(c.fase, "fechamento");
   assert.equal(c.nome, nomeDaCondutora(CICLO, "fechamento"));
-  assert.equal(c.nome, `${CICLO} · fechamento`);
+  assert.equal(c.nome, `${tickerDoCiclo(CICLO)} · fechamento`);
   assert.equal(c.modelo, null);
   assert.equal(c.tentativa, 1);
   assert.equal(c.sessaoLimpa, true);

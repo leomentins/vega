@@ -25,7 +25,7 @@ import { RE, marcasDoLog } from "../marcas.mjs";
 import { BOTOES } from "../botoes.mjs";
 import * as logEventos from "../log-eventos.mjs";
 import * as vigia from "../vigia.mjs";
-import { checarTodos, cicloEncerrado } from "../vigia-de-fora.mjs";
+import { checarTodos, cicloEncerrado, montarAviso, montarAvisoDePergunta } from "../vigia-de-fora.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
@@ -734,12 +734,13 @@ test("pergunta aberta ao operador não conta como queda", () => {
   // Sinal de vida em `pergunta`: um dia de silêncio, nunca queda.
   const d1 = vigia.decidir({ linhas: vida("pergunta", 0), agora: em(24 * 60) });
   assert.equal(d1.situacao, "esperando-operador");
-  assert.equal(d1.avisar, false);
+  assert.equal(d1.avisar, true, "a pergunta avisa como pergunta, nunca como queda");
+  assert.equal(d1.prazoMin, undefined);
   // `perguntar` gravado depois de um `vida` trabalhando também abre a espera.
   const perguntou = [...vida("livre", 0), ...ev({ acao: "perguntar", motivo: "teto-de-falhas" }, 5)];
   const d2 = vigia.decidir({ linhas: perguntou, agora: em(600) });
   assert.equal(d2.situacao, "esperando-operador");
-  assert.equal(d2.avisar, false);
+  assert.equal(d2.pergunta, perguntou.find((l) => l.linha === "evento" && l.acao === "perguntar").chave);
   // Controle: o mesmo silêncio sem pergunta é queda.
   const d3 = vigia.decidir({ linhas: vida("livre", 0), agora: em(600) });
   assert.equal(d3.situacao, "queda");
@@ -931,4 +932,164 @@ test("três ciclos em queda na mesma passada param no teto do dia", async (t) =>
   const barrado = r.ciclos.filter((c) => c.situacao === "queda" && !c.avisar);
   assert.equal(barrado.length, ciclos.length - BOTOES.tetoAvisosPorDia);
   assert.ok(barrado.every((c) => c.motivo === "teto-do-dia"));
+});
+
+// ── aviso de pergunta aberta e ciclo arquivado (hotfix vigia-de-fora-avisa-pergunta, D65a do LABS-23) ──
+
+const DEC_A = "d-aaaaaaaaaaaaaaaa";
+const DEC_B = "d-bbbbbbbbbbbbbbbb";
+const gravar = (pasta, saida, min, procedencia = "observado") => logEventos.registrar({ ciclo: CV, ...saida }, { procedencia, quando: em(min), pasta });
+const canal = (t) => {
+  const cfg = pastaTmp(t);
+  const arquivoModo = path.join(cfg, "modo");
+  const arquivoTopico = path.join(cfg, "topico");
+  writeFileSync(arquivoModo, "ligado\n");
+  writeFileSync(arquivoTopico, "topico-de-teste\n");
+  const enviados = [];
+  const enviar = async (a) => (enviados.push(a), { ok: true, motivo: null });
+  return { arquivoModo, arquivoTopico, enviados, enviar };
+};
+
+test("pergunta registrada avisa uma vez, com ciclo e fase no molde, e a repetição da mesma decisão não avisa de novo", async (t) => {
+  const pasta = pastaTmp(t);
+  const c = canal(t);
+  gravar(pasta, vigia.sinalDeVida({ ciclo: CV, estado: "livre", intervaloMin: 26, fase: "F2", agora: em(0) }), 0);
+  gravar(pasta, { acao: "perguntar", motivo: "task-sensivel", fase: "F2" }, 5, "intencao");
+  gravar(pasta, { acao: "pergunta", motivo: "task-sensivel", decisao: DEC_A, destinatario: "operador", textoSha256: "f".repeat(64), fase: "F2" }, 5, "intencao");
+  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null });
+  const r1 = await passar(10);
+  assert.equal(c.enviados.length, 1, "a pergunta nova avisa na primeira checagem");
+  assert.equal(r1.ciclos[0].situacao, "esperando-operador");
+  assert.equal(r1.ciclos[0].enviado, true);
+  assert.match(c.enviados[0].titulo, /^Pergunta aberta: TESTE-1-vigia F2$/);
+  assert.match(c.enviados[0].corpo, /^TESTE-1-vigia F2 espera o operador há 5 min\. Aviso 1\.$/);
+  assert.ok(!JSON.stringify(c.enviados).includes(DEC_A), "o id opaco da decisão não sai");
+  // as checagens seguintes não repetem
+  for (const min of [15, 20, 60, 120]) await passar(min);
+  assert.equal(c.enviados.length, 1);
+  // a mesma decisão perguntada de novo (o `proximo` reemite) não é pergunta nova
+  gravar(pasta, { acao: "perguntar", motivo: "task-sensivel" }, 130, "intencao");
+  gravar(pasta, { acao: "pergunta", motivo: "task-sensivel", decisao: DEC_A, destinatario: "operador", textoSha256: "f".repeat(64), fase: "F2" }, 130, "intencao");
+  // sinal de vida em `pergunta` também não abre pergunta nova
+  gravar(pasta, vigia.sinalDeVida({ ciclo: CV, estado: "pergunta", intervaloMin: 30, agora: em(131) }), 131);
+  await passar(135);
+  assert.equal(c.enviados.length, 1, "mesma decisão, mesmo aviso");
+  // outra decisão é outra pergunta: avisa na hora
+  gravar(pasta, { acao: "pergunta", motivo: "ci-vermelho", decisao: DEC_B, destinatario: "operador", textoSha256: "e".repeat(64) }, 140, "intencao");
+  await passar(145);
+  assert.equal(c.enviados.length, 2);
+  const avisos = logEventos.lerLog(logEventos.arquivoDoLog(CV, pasta)).filter((l) => l.linha === "evento" && l.acao === "aviso-da-vigia");
+  assert.deepEqual(avisos.map((l) => [l.atributos.estado, l.atributos.vezes]), [["pergunta", 1], ["pergunta", 1]]);
+  // a referência é a identidade (motivo, fase, task, tentativa), nunca o id da decisão, que leva o nonce
+  assert.ok(avisos.every((l) => /^p-[0-9a-f]{16}$/.test(l.atributos.ref)));
+  assert.notEqual(avisos[0].atributos.ref, avisos[1].atributos.ref);
+});
+
+test("pergunta que segue aberta lembra depois do intervalo e dobra, sem sinal de pergunta nova", async (t) => {
+  const pasta = pastaTmp(t);
+  const c = canal(t);
+  gravar(pasta, vigia.sinalDeVida({ ciclo: CV, estado: "pergunta", intervaloMin: 30, agora: em(0) }), 0);
+  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null });
+  const L = BOTOES.lembretePerguntaMin;
+  await passar(5);
+  assert.equal(c.enviados.length, 1, "sinal de vida em pergunta, sem registro: avisa pela chave do sinal");
+  await passar(5 + L - 1);
+  assert.equal(c.enviados.length, 1);
+  await passar(5 + L);
+  assert.equal(c.enviados.length, 2, "lembrete no intervalo");
+  assert.match(c.enviados[1].corpo, /Aviso 2\.$/);
+  await passar(5 + L + L * BOTOES.dobraDoAviso - 1);
+  assert.equal(c.enviados.length, 2);
+  await passar(5 + L + L * BOTOES.dobraDoAviso);
+  assert.equal(c.enviados.length, 3, "o lembrete seguinte dobra");
+  // respondida: sinal de vida trabalhando fecha a pergunta, e nada mais sai
+  gravar(pasta, vigia.sinalDeVida({ ciclo: CV, estado: "operaria", intervaloMin: 65, agora: em(5000) }), 5000);
+  await passar(5010);
+  assert.equal(c.enviados.length, 3);
+});
+
+test("aviso de pergunta tem teto próprio: queda que gastou o teto do dia não cala a pergunta", async (t) => {
+  const pasta = pastaTmp(t);
+  const c = canal(t);
+  const QUEDAS = ["TESTE-4-a", "TESTE-5-b"];
+  for (const q of QUEDAS) logEventos.registrar(vigia.sinalDeVida({ ciclo: q, estado: "ci", intervaloMin: 33, agora: em(0) }), { procedencia: "observado", quando: em(0), pasta });
+  await checarTodos({ pastaDoLog: pasta, agora: em(200), ...c, repo: null });
+  assert.equal(c.enviados.length, BOTOES.tetoAvisosPorDia, "as quedas gastam o teto delas");
+  gravar(pasta, vigia.sinalDeVida({ ciclo: CV, estado: "livre", intervaloMin: 26, agora: em(201) }), 201);
+  gravar(pasta, { acao: "pergunta", motivo: "task-sensivel", decisao: DEC_A, destinatario: "operador", textoSha256: "f".repeat(64) }, 202, "intencao");
+  const r = await checarTodos({ pastaDoLog: pasta, agora: em(205), ...c, repo: null });
+  assert.equal(c.enviados.length, BOTOES.tetoAvisosPorDia + 1, "a pergunta avisa mesmo com o teto das quedas cheio");
+  assert.equal(r.ciclos.find((x) => x.ciclo === CV).enviado, true);
+  // e o aviso da pergunta não conta no teto das quedas
+  assert.equal(vigia.avisosNoDia(logEventos.lerLog(logEventos.arquivoDoLog(CV, pasta)), em(205)), 0);
+  // o teto próprio da pergunta para o excesso
+  const poucos = { ...BOTOES, tetoAvisosPerguntaPorDia: 1 };
+  gravar(pasta, { acao: "pergunta", motivo: "ci-vermelho", decisao: DEC_B, destinatario: "operador", textoSha256: "e".repeat(64) }, 210, "intencao");
+  const r2 = await checarTodos({ pastaDoLog: pasta, agora: em(215), ...c, repo: null }, poucos);
+  assert.equal(c.enviados.length, BOTOES.tetoAvisosPorDia + 1);
+  assert.equal(r2.ciclos.find((x) => x.ciclo === CV).motivo, "teto-da-pergunta");
+});
+
+test("pergunta em modo seco decide e não avisa", async (t) => {
+  const pasta = pastaTmp(t);
+  const c = canal(t);
+  writeFileSync(c.arquivoModo, "seco\n");
+  gravar(pasta, vigia.sinalDeVida({ ciclo: CV, estado: "pergunta", intervaloMin: 30, agora: em(0) }), 0);
+  const r = await checarTodos({ pastaDoLog: pasta, agora: em(5), ...c, repo: null });
+  assert.equal(c.enviados.length, 0);
+  assert.equal(r.ciclos[0].situacao, "esperando-operador");
+  assert.equal(r.ciclos[0].motivo, "seco");
+  assert.equal(logEventos.lerLog(logEventos.arquivoDoLog(CV, pasta)).filter((l) => l.acao === "aviso-da-vigia").length, 0);
+});
+
+test("ciclo com o plano arquivado no principal está encerrado, mesmo sem a marca da condução", async (t) => {
+  const pasta = pastaTmp(t);
+  const ARQ = "TESTE-7-arquivado";
+  const VIVO = "TESTE-8-vivo";
+  const ESBOCO = "TESTE-9-esboco";
+  const SO_RAMO = "TESTE-10-so-ramo";
+  const ANTIGO = "X4-ciclo-da-era-antiga"; // id sem `-<n>`, como o L4
+  for (const c of [ARQ, VIVO, ESBOCO, SO_RAMO, ANTIGO])
+    logEventos.registrar(vigia.sinalDeVida({ ciclo: c, estado: "ci", intervaloMin: 33, agora: em(0) }), { procedencia: "observado", quando: em(0), pasta });
+  const raiz = pastaTmp(t);
+  const g = (...a) => execFileSync("git", ["-C", raiz, ...a], { encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main");
+  g("config", "user.name", "t");
+  g("config", "user.email", "t@t");
+  g("config", "core.hooksPath", "/dev/null");
+  const poe = (rel) => {
+    mkdirSync(path.join(raiz, path.dirname(rel)), { recursive: true });
+    writeFileSync(path.join(raiz, rel), "---\n---\n");
+  };
+  poe(`.agents/ciclo/teste/closed/${ARQ}/canonico.md`);
+  poe(`.agents/ciclo/teste/closed/${ANTIGO}/canonico.md`);
+  poe(`.agents/ciclo/teste/${VIVO}/canonico.md`);
+  poe(`.agents/ciclo/teste/${ESBOCO}/esboco.md`);
+  g("add", "-A");
+  g("commit", "-q", "-m", "squash antigo, sem trailer da condução");
+  g("update-ref", "refs/remotes/origin/main", "HEAD");
+  // o arquivado só na árvore local, fora do origin, não conta
+  g("checkout", "-q", "-b", `ciclo-${SO_RAMO}`);
+  poe(`.agents/ciclo/teste/closed/${SO_RAMO}/canonico.md`);
+  g("add", "-A");
+  g("commit", "-q", "-m", "arquivado só no ramo");
+  const r = await checarTodos({ pastaDoLog: pasta, agora: em(200), arquivoModo: null, arquivoTopico: null, repo: raiz });
+  assert.deepEqual(r.encerrados, [ARQ, ANTIGO]);
+  assert.deepEqual(r.ciclos.map((c) => c.ciclo).sort(), [ESBOCO, SO_RAMO, VIVO].sort(), "plano vivo, esboço e arquivado fora do origin seguem checados");
+  // plano vivo e arquivado ao mesmo tempo: o vivo vence
+  g("checkout", "-q", "main");
+  poe(`.agents/ciclo/teste/closed/${VIVO}/canonico.md`);
+  g("add", "-A");
+  g("commit", "-q", "-m", "cópia arquivada ao lado do vivo");
+  g("update-ref", "refs/remotes/origin/main", "HEAD");
+  assert.equal(cicloEncerrado(raiz, VIVO), false);
+  assert.equal(cicloEncerrado(raiz, ARQ), true);
+});
+
+test("id da era antiga (letras e número colados) passa o molde dos dois avisos; texto livre não", () => {
+  assert.equal(montarAvisoDePergunta({ ciclo: "L4-exames-e-laudos-por-familia", fase: "F6", silencioMin: 3 }).titulo, "Pergunta aberta: L4-exames-e-laudos-por-familia F6");
+  assert.match(montarAviso({ ciclo: "L4-exames-e-laudos-por-familia", fase: null, estado: "ci", silencioMin: 70, vezes: 1 }).titulo, /^Condução parada: L4-/);
+  for (const ruim of ["L4 exames", "l4-x", "L4-Exames", "4L-x", "LABS-23-editor de laudo", ""])
+    assert.throws(() => montarAvisoDePergunta({ ciclo: ruim, fase: null, silencioMin: 1 }), /ciclo fora do padrão/, ruim);
+  assert.throws(() => montarAvisoDePergunta({ ciclo: "LABS-23-x", fase: "F2 texto", silencioMin: 1 }), /fase fora do padrão/);
 });

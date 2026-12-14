@@ -7,16 +7,18 @@
  */
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { renderizar, reciboDeVega, cortar, TETO_CELULA, MAX_ITENS_NATIVO } from "../renderizar.mjs";
+import { renderizar, reciboDoAgente, cortar, TETO_CELULA, MAX_ITENS_NATIVO } from "../renderizar.mjs";
 import { ErroForma } from "../forma.mjs";
 import { carregar } from "../destinatarios.mjs";
+import { COORDENADAS_DE_TESTE } from "./dubles.mjs";
 
 const item = (over = {}) => ({
   titulo: "A recuperação depois de queda não tem como ser testada no servidor",
   contexto: "O teste precisa derrubar a rede, e o servidor de CI não deixa.",
-  opcoes: [{ texto: "testar na estação, à mão" }, { texto: "adiar o teste para a fase de portabilidade" }],
+  opcoes: [{ texto: "testar na estação, à mão", pro: "ganho", contra: "custo" }, { texto: "adiar o teste para a fase de portabilidade", pro: "ganho", contra: "custo" }],
   recomendada: "a",
   motivo: "a prova sai nesta fase",
+  coordenadas: COORDENADAS_DE_TESTE,
   ...over,
 });
 
@@ -48,7 +50,7 @@ describe("renderizar — forma do contrato", () => {
     assert.equal(linhas[0], "**Decisão de engenharia — teste de recuperação da condução**");
     assert.equal(linhas[1], "");
     assert.match(texto, /^D3\. A recuperação/m);
-    assert.match(texto, /^- \(a\) testar na estação, à mão$/m);
+    assert.match(texto, /^\| \(a\) testar na estação, à mão \| ganho \| custo \|$/m);
     assert.match(texto, /^→ Recomendo \(a\) — a prova sai nesta fase$/m);
     assert.match(texto, /^Diz D3 e a letra, ou texto livre, para eu seguir\.$/m);
     assert.equal(linhas.at(-1), "<!-- decisao D3 = ABC-12/F4/T29/3 · origem condutora -->");
@@ -70,12 +72,12 @@ describe("renderizar — forma do contrato", () => {
     assert.match(texto, /<!-- decisao D4 = -\/-\/-\/4 · origem avulsa -->/);
   });
 
-  test("tabela só no item com pró e contra, com linha em branco antes e depois", () => {
+  test("tabela em todo item fora do julgamento de tela, com linha em branco antes e depois", () => {
     const { texto } = renderizar(base({ itens: [item(), comTabela()] }));
     const linhas = texto.split("\n");
-    const cab = linhas.indexOf("| Opção | Pró | Contra |");
+    const cab = linhas.lastIndexOf("| Opção | Pró | Contra |");
     assert.ok(cab > 0);
-    assert.equal(linhas.filter((l) => l === "| Opção | Pró | Contra |").length, 1, "item sem pró/contra fica em lista");
+    assert.equal(linhas.filter((l) => l === "| Opção | Pró | Contra |").length, 2, "cada item leva a sua tabela");
     assert.equal(linhas[cab - 1], "");
     assert.equal(linhas[cab + 1], "|---|---|---|");
     assert.equal(linhas[cab + 2], "| (a) entregar sexta sem o teste de rede | prazo mantido | recuperação sem prova |");
@@ -161,12 +163,23 @@ describe("renderizar — forma do contrato", () => {
     }
   });
 
-  test("a decisão de Vega sai no recibo, nunca como bloco de pergunta", () => {
-    const linha = reciboDeVega({ titular: "Leo", regra: "ordem digitada de 18/11" });
-    assert.equal(linha, "Decidido por Vega, por delegação de Leo (ordem digitada de 18/11)");
+  test("a decisão do agente sai no recibo, nunca como bloco de pergunta", () => {
+    const linha = reciboDoAgente({ titular: "Leo", regra: "ordem digitada de 18/11" });
+    assert.equal(linha, "Decidido pelo agente, por delegação de Leo (ordem digitada de 18/11)");
     assert.ok(!linha.includes("\n") && !/Diz D\d/.test(linha));
-    assert.throws(() => reciboDeVega({ titular: "Leo", regra: "a\nb" }), ErroForma);
-    assert.throws(() => reciboDeVega({ titular: "", regra: "x" }), ErroForma);
+    assert.throws(() => reciboDoAgente({ titular: "Leo", regra: "a\nb" }), ErroForma);
+    assert.throws(() => reciboDoAgente({ titular: "", regra: "x" }), ErroForma);
+  });
+
+  test("o recibo nomeia o modelo do agente quando ele vem; vazio é o mesmo que ausente", () => {
+    assert.equal(
+      reciboDoAgente({ titular: "Leo", regra: "re-plano", modelo: "claude-opus-4-7" }),
+      "Decidido pelo agente claude-opus-4-7, por delegação de Leo (re-plano)",
+    );
+    assert.equal(reciboDoAgente({ titular: "Leo", regra: "re-plano", modelo: "  " }), "Decidido pelo agente, por delegação de Leo (re-plano)");
+    assert.equal(reciboDoAgente({ titular: "Leo", regra: "re-plano", modelo: null }), "Decidido pelo agente, por delegação de Leo (re-plano)");
+    assert.throws(() => reciboDoAgente({ titular: "Leo", regra: "x", modelo: "a\nb" }), ErroForma);
+    assert.throws(() => reciboDoAgente({ titular: "Leo", regra: "x", modelo: 7 }), ErroForma);
   });
 
   test("ponteiro e visual aparecem como referência, sem o dado", () => {
@@ -176,7 +189,7 @@ describe("renderizar — forma do contrato", () => {
   });
 
   test("recusa: pergunta fora da forma, origem fora do vocabulário, plano na conversa", () => {
-    assert.throws(() => renderizar(base({ itens: [item({ opcoes: [{ texto: "a" }, { texto: "outro caminho" }] })] })), ErroForma);
+    assert.throws(() => renderizar(base({ itens: [item({ opcoes: [{ texto: "a", pro: "ganho", contra: "custo" }, { texto: "outro caminho", pro: "ganho", contra: "custo" }] })] })), ErroForma);
     assert.throws(() => renderizar(base(), { chave: { origem: "qualquer" } }), ErroForma);
     assert.throws(() => renderizar(base(), { chave: { ciclo: "a/b" } }), ErroForma);
     assert.throws(() => renderizar(base(), { plano: { 3: {} } }), ErroForma);
@@ -206,14 +219,14 @@ describe("renderizar — degradação acima dos limites do host", () => {
   });
 
   test("5 opções num item: degrada", () => {
-    const opcoes = ["um", "dois", "três", "quatro", "cinco"].map((t) => ({ texto: `caminho ${t}` }));
+    const opcoes = ["um", "dois", "três", "quatro", "cinco"].map((t) => ({ texto: `caminho ${t}`, pro: "ganho", contra: "custo" }));
     const r = renderizar(base({ itens: [item({ opcoes })] }));
     assert.equal(r.degradado, true);
     assert.match(r.motivo, /D3: 5 opções > 4/);
   });
 
   test("4 itens de 4 opções cabem no nativo", () => {
-    const opcoes = ["um", "dois", "três", "quatro"].map((t) => ({ texto: `caminho ${t}` }));
+    const opcoes = ["um", "dois", "três", "quatro"].map((t) => ({ texto: `caminho ${t}`, pro: "ganho", contra: "custo" }));
     const r = renderizar(base({ itens: Array.from({ length: 4 }, (_, i) => item({ titulo: `Item ${i}`, opcoes })) }));
     assert.equal(r.degradado, false);
     assert.equal(r.nativo.questions.length, 4);

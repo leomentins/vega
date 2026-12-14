@@ -7,6 +7,12 @@
 // regras de achado e dívida e a lista do dono. A forma dos eventos é a que o comando grava; o dublê
 // não normaliza nada, para o teste ver o evento exatamente como saiu do comando.
 
+/**
+ * As coordenadas de um item de teste (VEGA-39 T4): a forma da v3 as exige em cada item. Uma parada
+ * comum da execução, que se desfaz no ramo do ciclo.
+ */
+export const COORDENADAS_DE_TESTE = Object.freeze({ estrago: "desfaz_no_git/ramo_do_ciclo", etapa: "execucao/task", quem_decide: "engenharia", o_que_toca: "harness" });
+
 /** Os destinos de achado do dublê: um subconjunto, o bastante para o comando escolher e conferir. */
 export const DESTINOS_DUBLE = Object.freeze(["corrigir-agora", "debito", "descartar"]);
 

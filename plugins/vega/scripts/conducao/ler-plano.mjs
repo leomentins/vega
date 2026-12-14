@@ -14,6 +14,7 @@
 import { TIERS, TIER_PADRAO, codigoDoAdaptador, codigoDoNucleo } from "./adaptador.mjs";
 import { git as gitExec } from "./git-exec.mjs";
 import { BOTOES } from "./botoes.mjs";
+import { conferirCoordenadas } from "../coordenadas/coordenadas.mjs";
 
 /** Erro de leitura do plano com código estável, para a ação `perguntar`. */
 export class ErroPlano extends Error {
@@ -75,6 +76,11 @@ function tasksEmInputs(inputs) {
 }
 
 /** Paths entre crases de um bullet (`**Outputs:**`). */
+/** Os tokens de 7 a 40 hex do texto, sem repetição, na ordem; o `trazer` resolve cada um no git. */
+export function pontasCitadas(valor) {
+  return [...new Set([...String(valor ?? "").matchAll(/(?<![0-9a-zA-Z])[0-9a-f]{7,40}(?![0-9a-zA-Z])/g)].map((m) => m[0]))];
+}
+
 function pathsEntreCrases(valor) {
   return [...valor.matchAll(/`([^`\n]+)`/g)].map((m) => m[1].trim()).filter((v) => !/\s/.test(v));
 }
@@ -106,11 +112,25 @@ function bulletSim(valor) {
   return typeof valor === "string" && /^sim\.?$/i.test(valor.replaceAll("`", "").trim());
 }
 
-/** Glob dos botões → RegExp: `**` qualquer profundidade, `*` um segmento. */
-export function globParaRegex(glob) {
+/**
+ * Glob dos botões → RegExp: `**` qualquer profundidade, `*` um segmento.
+ * Com `protegido` (VEGA-39 T11, §2.2#9), o modo das listas que negam
+ * (`casaProtegido`): sem diferenciar caixa — o checkout do Windows e do macOS
+ * não diferencia, e `.Husky/pre-commit` roda como `.husky/pre-commit` —, e
+ * `dir/**` no fim casa também o próprio `dir` — o diretório nu, que no git é
+ * link simbólico ou gitlink, ainda é o caminho que a lista protege. As listas
+ * que liberam ficam no modo exato: ali a caixa trocada ou a raiz do módulo
+ * casariam outro arquivo no Linux, e liberariam o que não foi citado (P21/P24
+ * do ATRM-51).
+ */
+export function globParaRegex(glob, { protegido = false } = {}) {
   let re = "";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
+    if (protegido && c === "/" && glob.slice(i + 1) === "**") {
+      re += "(?:/.*)?";
+      break;
+    }
     if (c === "*" && glob[i + 1] === "*") {
       // `**/` casa zero ou mais diretórios; `**` no fim casa o resto.
       if (glob[i + 2] === "/") {
@@ -123,11 +143,31 @@ export function globParaRegex(glob) {
     } else if (c === "*") re += "[^/]*";
     else re += c.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
   }
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${re}$`, protegido ? "iu" : "");
 }
 
-export function casaAlgum(caminho, globs) {
-  return globs.some((g) => globParaRegex(g).test(caminho));
+export function casaAlgum(caminho, globs, opcoes) {
+  return globs.some((g) => globParaRegex(g, opcoes).test(caminho));
+}
+
+/**
+ * O caminho na forma que o sistema de arquivos sem caixa enxerga: NFKC (o
+ * sinal de Kelvin vira `K`, o s longo vira `s`) e caixa baixa, para casar como
+ * o APFS e o NTFS abrem o arquivo.
+ */
+function formaSemCaixa(caminho) {
+  return String(caminho).normalize("NFKC").toLowerCase();
+}
+
+/**
+ * `casaAlgum` das listas que negam (o que segue perguntando, o que nunca
+ * repete, as instruções de sessão, o que define a parada, o que o carimbo não
+ * cobre): sem caixa, na forma normalizada, e com `dir/**` casando o próprio
+ * `dir` (VEGA-39 T11, §2.2#9).
+ */
+export function casaProtegido(caminho, globs) {
+  const opcoes = { protegido: true };
+  return casaAlgum(caminho, globs, opcoes) || casaAlgum(formaSemCaixa(caminho), globs, opcoes);
 }
 
 /**
@@ -162,6 +202,81 @@ export function declaraQueNaoPublica(declarada) {
 }
 
 /**
+ * A linha `**Publicação:**` põe a publicação no Pós-merge do fechamento do ciclo (`/close-cycle`),
+ * fora da condução: "o push sai no Pós-merge do `/close-cycle`", "…; esta task não publica". Devolve
+ * o texto declarado (o motivo que a conferência grava), ou null. A que publica "nesta task" não casa.
+ * Hotfix conducao-paradas-evitaveis (LABS-24, D35/D36/D38): a task seguia `publicacao-pendente` e a
+ * fase dela fora da herança pelo sim do ciclo, embora a publicação fosse do fechamento.
+ */
+export function publicacaoNoFechamento(declarada, verbos = []) {
+  if (typeof declarada !== "string") return null;
+  const d = declarada.trim();
+  if (!d || declaraQueNaoPublica(d)) return null;
+  // Sinal de publicação dentro da task veta (lado conservador: a dúvida pergunta).
+  if (PUBLICA_NA_TASK.test(d)) return null;
+  // Orações por `;` ou fim de frase. A que põe a publicação no fechamento é a afirmativa (sai/sobe no
+  // Pós-merge); todo verbo de publicação da linha tem de estar nela, salvo quando ela retoma o verbo
+  // pelo nome ("o push sai…", "o deploy sai…"): aí o verbo da oração anterior é o que ela adia.
+  const oracoes = d.split(/;|\.\s/);
+  const noFechamento = oracoes.filter((o) => SAI_NO_FECHAMENTO.test(o));
+  const fimSemVerbo = TASK_NAO_PUBLICA_NO_FIM.test(d);
+  if (!noFechamento.length && !fimSemVerbo) return null;
+  const retoma = noFechamento.some((o) => RETOMA_O_VERBO.test(o));
+  const comVerbo = oracoes.filter((o) => verbos.some((v) => o.includes(v)));
+  if (comVerbo.some((o) => !noFechamento.includes(o) && !retoma)) return null;
+  return d;
+}
+const PUBLICA_NA_TASK =
+  /\bn(?:esta|essa)\s+(?:task|tarefa)\b|\bna\s+(?:pr[óo]pria\s+)?(?:task|tarefa)\b|\besta\s+(?:task|tarefa)\s+publica\b|\bagora\b|\bhoje\b|\bna\s+[TF]\d|\bneste\s+commit\b|\bna\s+confer[êe]ncia\b|\bdurante\b|\bantes\s+do\s+p[óo]s-merge|\bn[ãa]o\s+espera|\bsem\s+esperar|\bpela\s+(?:maestra|condutora|operária|operaria)\b/i;
+const SAI_NO_FECHAMENTO = /\b(?:sai|saem|sobe|sobem|vai|v[ãa]o)\b[^;]*?\bno\s+p[óo]s-merge\s+do\s+`?\/?close-cycle\b/i;
+const RETOMA_O_VERBO = /^\s*(?:e\s+)?(?:o|a)\s+(?:push|deploy|publica[çc][ãa]o)\s+(?:sai|sobe|vai)\b/i;
+const TASK_NAO_PUBLICA_NO_FIM = /\besta\s+(?:task|tarefa)\s+n[ãa]o\s+publica\s*[.)]?\s*$/i;
+
+/**
+ * A linha `**Publicação:**` põe a publicação em OUTRA task do plano e fecha dizendo que esta não
+ * publica: "a m08 e a m08b sobem na T15 (…); a m08c, escrita na T29 e publicada no Pós-merge depois
+ * do `vercel --prod`; esta task não publica". Devolve o texto declarado (o motivo que a conferência
+ * grava), ou null. Hotfix conducao-paradas-fabricadas (ATRM-60, D37): o veto `na T<k>` de
+ * `publicacaoNoFechamento` derrubava a citação da task posterior, e a T14 parava em
+ * `publicacao-pendente` sem publicar nada. Lado conservador, todas as condições:
+ *   — a linha termina em "esta task não publica";
+ *   — nenhum sinal de publicação dentro da task (`PUBLICA_NA_TASK`, menos o `na T<k>`);
+ *   — toda task citada (`T<k>`) existe no plano (`ids`) e é outra, e há ao menos uma;
+ *   — nada da task nem relativo a uma task citada ("desta migration", "depois da T2", "antes da T2"):
+ *     a publicação tem de estar NA outra task, não em volta dela;
+ *   — toda oração com verbo de publicação põe a publicação na outra task (`na`/`pela T<k>`) ou no
+ *     Pós-merge.
+ */
+export function publicacaoEmOutraTask(declarada, verbos = [], id = null, ids = []) {
+  if (typeof declarada !== "string" || !id) return null;
+  const d = declarada.trim();
+  if (!d || declaraQueNaoPublica(d) || !TASK_NAO_PUBLICA_NO_FIM.test(d)) return null;
+  if (PUBLICA_NA_TASK_SALVO_OUTRA.test(d) || EM_VOLTA_DA_TASK.test(d)) return null;
+  // Id com sufixo (`T15a`) entra inteiro: fora de `ids`, a linha pergunta.
+  const citadas = [...d.matchAll(/\bT\d{1,3}[a-z]?\b/g)].map((m) => m[0]);
+  if (!citadas.length || citadas.some((c) => c === id || !ids.includes(c))) return null;
+  // Oração também em ", e"/", mas": o segundo verbo não pega carona no `na T<k>` do primeiro.
+  const comVerbo = d.split(/;|\.\s|,\s*(?:e|mas)\s/).filter((o) => verbos.some((v) => o.includes(v)));
+  if (comVerbo.some((o) => !NA_OUTRA_TASK.test(o) && !/\bp[óo]s-merge\b/i.test(o))) return null;
+  return d;
+}
+const EM_VOLTA_DA_TASK =
+  /\bdest[ae]s?\b|\b(?:depois|ap[óo]s|antes)\s+d[ao]s?\s+(?:T\d|commit|confer[êe]ncia|push|deploy)|\bp[óo]s-merge\s+d[ao]\s+(?:fase|task|tarefa)\b|\bem\s+seguida\b|\blogo\s+(?:ap[óo]s|depois)\b/i;
+const NA_OUTRA_TASK = /\b(?:na|pela)\s+T\d/i;
+// `PUBLICA_NA_TASK` sem o `na T<k>` (a task citada se confere à parte: outra, e no plano); `na F<n>` segue vetando.
+const PUBLICA_NA_TASK_SALVO_OUTRA = new RegExp(PUBLICA_NA_TASK.source.replace("|\\bna\\s+[TF]\\d|", "|\\bna\\s+F\\d|"), "i");
+if (PUBLICA_NA_TASK_SALVO_OUTRA.source === PUBLICA_NA_TASK.source) throw new Error("ler-plano: PUBLICA_NA_TASK sem o veto `na [TF]<n>` — conferir publicacaoEmOutraTask");
+
+/**
+ * A task publica DURANTE a condução: cita verbo de publicação e o plano não a põe no fechamento
+ * (`publicacaoNoFechamento`) nem em outra task (`publicacaoEmOutraTask`). É o que a conferência, o
+ * sim da publicação e a herança da fase leem; a classe e a sensibilidade seguem lendo `publicacao` inteira.
+ */
+export function publicaNaConducao(t) {
+  return Boolean(t && t.publicacao.length > 0 && !t.publicacaoNoFechamento && !t.publicacaoEmOutraTask);
+}
+
+/**
  * Por que a task pede o sim de novo, mesmo coberta pelo sim do ciclo:
  * `caminho-clinico` · `publicacao-que-altera` · null (o sim do ciclo a cobre).
  */
@@ -181,6 +296,25 @@ export function simProprio({ clinica, publicacao, protegida = [], declarada, tex
   if (PUBLICACAO_ADITIVA_DECLARADA.test(d)) return null;
   if (publicacao.length) return "publicacao-que-altera";
   return PUBLICACAO_QUE_ALTERA_NO_TEXTO.test(texto) ? "publicacao-que-altera" : null;
+}
+
+/**
+ * `**Coordenadas:**` da task (VEGA-39 T5): `estrago=… · etapa=… · quem_decide=… · o_que_toca=…`,
+ * com ` · ` ou `,` entre os pares e o valor sem crase. Devolve `{ escritas }` se há bullet, e os
+ * `motivos` da conferência do módulo das coordenadas; sem bullet, `null`.
+ */
+function coordenadasDaTask(bruto, especies) {
+  if (bruto === undefined) return null;
+  const limpo = String(bruto).trim().replace(/\.$/, "").replace(/`/g, "");
+  const escritas = {};
+  const motivos = [];
+  for (const par of limpo.split(/\s*(?:·|,|;)\s*/).filter(Boolean)) {
+    const m = /^([a-z_]+)\s*=\s*(\S+)$/.exec(par);
+    if (!m) motivos.push(`par ilegível: ${JSON.stringify(par)}`);
+    else escritas[m[1]] = m[2];
+  }
+  const r = conferirCoordenadas(escritas, { especies });
+  return r.ok ? { escritas, caminhos: r.caminhos, motivos } : { escritas, caminhos: null, motivos: [...motivos, ...r.motivos] };
 }
 
 /**
@@ -215,6 +349,10 @@ export function lerPlano(texto, codigo = codigoDoNucleo()) {
     // `**Publicação:** não` (T40, AC-VEGA20-20): a task que só cita o verbo não publica — a citação
     // não a marca sensível nem para a conferência; sem a linha, ou com `sim`, os verbos do texto.
     const publicacao = declaraQueNaoPublica(t.bullets.get("Publicação")) ? [] : codigo.publicacao.filter((p) => texto.includes(p));
+    // O verbo só na linha `**Publicação:**`: verbo nos Steps (ou em outro campo) diz que a task publica.
+    const soNaLinha =
+      publicacao.length > 0 &&
+      !codigo.publicacao.some((p) => [t.title, ...[...t.bullets].filter(([k]) => k !== "Publicação").map(([, v]) => v)].join("\n").includes(p));
     const task = {
       id: t.id,
       titulo: t.title,
@@ -235,6 +373,9 @@ export function lerPlano(texto, codigo = codigoDoNucleo()) {
       outputs,
       // Caminhos entre crases dos Steps: o `trazer` lê neles os segmentos de tela que a task muda (P21/P24).
       passos: pathsEntreCrases(t.bullets.get("Steps") ?? ""),
+      // Pontas de commit (7 a 40 hex) que os Steps e os Outputs citam, em qualquer lugar do texto: o
+      // `trazer` aceita, com `--aprovado`, a faixa que traz a ancestralidade de uma delas (D48a do ATRM-61).
+      pontas: pontasCitadas(`${t.bullets.get("Steps") ?? ""}\n${t.bullets.get("Outputs") ?? ""}`),
       verificacao: comandoDaVerificacao(t.bullets.get("Verificação") ?? ""),
       fechamento: FECHA_FASE_RE.test(t.satisfiesRaw),
       // Task de rodadas (`marcasDeRodadas` do adaptador): A · B · C, uma tentativa por rodada.
@@ -242,11 +383,21 @@ export function lerPlano(texto, codigo = codigoDoNucleo()) {
       // Marcas do `satisfies`: a conferência do operador (T14) casa por elas com o adaptador.
       marcas: marcasDo(t.satisfiesRaw),
       publicacao,
-      protegida: outputs.filter((o) => casaAlgum(o, codigo.caminhosProtegidos)),
+      // Publicação do Pós-merge do fechamento (texto declarado), ou null: a conferência fecha
+      // `nao-se-aplica` sem o sim do operador, com o motivo lido do plano.
+      // Só quando o verbo vem da própria linha: verbo de publicação nos Steps (ou em outro campo) diz
+      // que a task publica, e a linha que o põe no fechamento não a dispensa.
+      publicacaoNoFechamento: soNaLinha ? publicacaoNoFechamento(t.bullets.get("Publicação"), codigo.publicacao) : null,
+      // Publicação de outra task do plano (texto declarado), ou null: mesma regra do verbo fora da linha
+      // (hotfix conducao-paradas-fabricadas, ATRM-60 D37).
+      publicacaoEmOutraTask: soNaLinha
+        ? publicacaoEmOutraTask(t.bullets.get("Publicação"), codigo.publicacao, t.id, tasks.map((x) => x.id))
+        : null,
+      protegida: outputs.filter((o) => casaProtegido(o, codigo.caminhosProtegidos)),
       simProprio: simProprio({
-        clinica: outputs.filter((o) => casaAlgum(o, codigo.caminhosQuePerguntam ?? codigo.caminhosProtegidos)),
+        clinica: outputs.filter((o) => casaProtegido(o, codigo.caminhosQuePerguntam ?? codigo.caminhosProtegidos)),
         publicacao,
-        protegida: outputs.filter((o) => casaAlgum(o, codigo.caminhosProtegidos)),
+        protegida: outputs.filter((o) => casaProtegido(o, codigo.caminhosProtegidos)),
         declarada: t.bullets.get("Publicação"),
         texto,
       }),
@@ -255,6 +406,9 @@ export function lerPlano(texto, codigo = codigoDoNucleo()) {
     const tierDaTask = tierDeclarado(t.bullets.get("Tier"));
     if (tierDaTask && !TIERS.includes(tierDaTask)) invalidasDeTier.push({ campo: "Tier", valor: tierDaTask, task: t.id });
     else if (tierDaTask) task.tier = tierDaTask;
+    const coord = coordenadasDaTask(t.bullets.get("Coordenadas"), codigo.especies);
+    task.coordenadas = coord?.caminhos ?? null;
+    if (coord && !coord.caminhos) invalidasDeTier.push({ campo: "Coordenadas", valor: coord.motivos.join("; "), task: t.id });
     lista.push(task);
   }
   const rebaixadas = lista.filter(
@@ -268,6 +422,16 @@ export function lerPlano(texto, codigo = codigoDoNucleo()) {
   // torto segue dando `sem-saida` alto, como antes, em vez de nunca encerrar.
   for (const fase of new Set(rebaixadas.map((t) => t.fase)))
     if (!lista.some((t) => t.fase === fase && t.fechamento)) rebaixadas.findLast((t) => t.fase === fase).fechamento = true;
+  // A publicação posta em outra task precisa de dono: alguma task citada publica de fato (cita verbo e
+  // não a empurra para outra task). Citada que não publica (`**Publicação:** não`, sem verbo, ou que
+  // também diz "esta task não publica") deixaria a publicação sem dono: pergunta. A leitura é sobre a
+  // marcação anterior a esta passada, para dois planos que se apontam caírem os dois.
+  const porIdDaLista = new Map(lista.map((t) => [t.id, t]));
+  const empurram = new Set(lista.filter((t) => t.publicacaoEmOutraTask).map((t) => t.id));
+  const dono = (id) => (porIdDaLista.get(id)?.publicacao.length ?? 0) > 0 && !empurram.has(id);
+  for (const task of lista)
+    if (task.publicacaoEmOutraTask && ![...task.publicacaoEmOutraTask.matchAll(/\bT\d{1,3}[a-z]?\b/g)].some((m) => dono(m[0])))
+      task.publicacaoEmOutraTask = null;
   for (const task of lista) task.classe = classificar(task);
   const plano = {
     ciclo,

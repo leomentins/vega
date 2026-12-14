@@ -42,6 +42,7 @@ import {
   chamadasDeGetEvent,
   ehMensagemHumana,
   escolhasDaResposta,
+  escolhasDoTextoParaItens,
   eventoDoHubConfere,
   FORCA_DAS_ORIGENS,
   lerTranscript,
@@ -49,6 +50,7 @@ import {
   reciboDoTexto,
   resultadoDoGetEvent,
   SESSAO_DE_NUVEM,
+  textoDoEventoDoHub,
   textoHumanoDe,
 } from "./prova.mjs";
 
@@ -243,8 +245,11 @@ function mesmasEscolhas(a, b) {
   return chave(a) === chave(b);
 }
 
-function autoriaDe({ abertura, sessao, carimbo, origem_resposta, prova, recibo = null, ponteiro = null, motivo = null }) {
+function autoriaDe({ abertura, sessao, carimbo, origem_resposta, prova, recibo = null, ponteiro = null, motivo = null, escolhas = null }) {
   const humana = FORCA_DAS_ORIGENS.includes(origem_resposta) && abertura.mandato != null;
+  // As escolhas que esta prova carrega (VEGA-39 T19): com elas, a resposta provada que chega depois
+  // substitui a gravada sem prova na leitura (`origemEfetiva`), que as reconfere no texto do operador.
+  const comEscolhas = humana && Array.isArray(escolhas) && escolhas.length > 0 && escolhas.every((e) => Number.isInteger(e?.numero));
   return {
     evento: "autoria",
     pergunta_id: abertura.pergunta_id,
@@ -259,9 +264,30 @@ function autoriaDe({ abertura, sessao, carimbo, origem_resposta, prova, recibo =
     prova,
     ...(humana ? { quem: "pessoa", mandato: abertura.mandato } : {}),
     ...(recibo ? { recibo } : {}),
+    ...(comEscolhas ? { escolhas: escolhas.map(({ numero, letra }) => ({ numero, letra })) } : {}),
     ...(motivo ? { detalhe: { motivo } } : {}),
   };
 }
+
+/**
+ * O resultado do `get_event` sobre o recibo, em qualquer ponto do transcript (VEGA-39 T19): o
+ * operador responde duas perguntas num evento (`27a 28a`), a maestra manda dois repasses com o mesmo
+ * `Recibo:`, e a condutora chama o `get_event` uma vez — antes ou depois do segundo. O primeiro
+ * resultado sem erro vale; só com erro, o com erro (o motivo `erro-ferramenta`).
+ */
+function getEventDoRecibo(entradas, chamadas, recibo) {
+  let comErro = null;
+  for (const x of entradas) {
+    const achado = resultadoDoGetEvent(x, chamadas);
+    if (!achado || achado.chamada.sessao !== recibo.sessao || achado.chamada.evento !== recibo.evento) continue;
+    if (!achado.erro) return achado;
+    comErro ??= achado;
+  }
+  return comErro;
+}
+
+/** A 1a linha `RESPOSTA <p-…>` do repasse, sem letra nela, ou `null`. */
+const CABECALHO_DO_REPASSE_SEM_LETRA = /^\s*RESPOSTA\s+(p-[0-9a-f]{16})\s*$/;
 
 /** A `resposta` que o pareador grava quando o agente não chamou `responder`: só as letras ecoadas, nunca o texto. */
 function respostaDoPareador({ abertura, escolhas, sessao, carimbo }) {
@@ -324,7 +350,7 @@ export function parearTranscript(entradas, { sessao, transcript, desde = 0, aber
         if (!doTurno || emitidas.has(`${e.uuid}|${pid}`)) continue;
         emitidas.add(`${e.uuid}|${pid}`);
         const abertura = aberturas.get(pid);
-        eventos.push(autoriaDe({ abertura, sessao, carimbo: quando, origem_resposta: "digitado", prova: `transcript:${transcript}#${e.uuid}` }));
+        eventos.push(autoriaDe({ abertura, sessao, carimbo: quando, origem_resposta: "digitado", prova: `transcript:${transcript}#${e.uuid}`, escolhas }));
         registros.push({ evento: "autoria", uuid: e.uuid, pergunta_id: pid, origem_resposta: "digitado" });
         if (respostaFalta(pid)) {
           comResposta.add(pid);
@@ -335,12 +361,22 @@ export function parearTranscript(entradas, { sessao, transcript, desde = 0, aber
     }
     const msg = mensagemEntreSessoes(e);
     if (!msg) continue;
-    const pares = parearPorNumero(msg.texto, aberturas, quando, { citadas: true });
-    if (pares.size === 0) continue;
-    const nomeados = new Set(msg.texto.match(PERGUNTA_ID_NO_TEXTO) ?? []);
     const recibo = reciboDoTexto(msg.texto);
     const aceito = recibo !== null && recibo.sessao === msg.de;
     const reciboTexto = recibo ? `${recibo.sessao} ${recibo.evento}` : null;
+    let pares = parearPorNumero(msg.texto, aberturas, quando, { citadas: true });
+    // O repasse da maestra sem letra (`RESPOSTA <p-…>` + `Recibo:`, VEGA-39 T19): as escolhas vêm do
+    // texto do operador no evento que o `get_event` desta sessão devolveu, nunca do repasse. Sem o
+    // `get_event`, ou sem escolha da pergunta no evento, nada se pareia (e a origem segue sem prova).
+    if (pares.size === 0 && aceito) {
+      const pid = CABECALHO_DO_REPASSE_SEM_LETRA.exec(msg.texto.split("\n").find((l) => l.trim() !== "") ?? "")?.[1] ?? null;
+      const abertura = pid ? aberturas.get(pid) : null;
+      const r = abertura && Date.parse(abertura.carimbo) <= Date.parse(quando) ? getEventDoRecibo(entradas, chamadas, recibo) : null;
+      const doEvento = r && !r.erro ? escolhasDoTextoParaItens(textoDoEventoDoHub(r.evento), abertura.itens) : [];
+      if (doEvento.length > 0) pares = new Map([[pid, doEvento]]);
+    }
+    if (pares.size === 0) continue;
+    const nomeados = new Set(msg.texto.match(PERGUNTA_ID_NO_TEXTO) ?? []);
     for (const [pid, escolhas] of pares) {
       // Repasse que não nomeia a pergunta não resolve a linha dela: não grava (o relato também não).
       if (!nomeados.has(pid)) continue;
@@ -362,11 +398,7 @@ export function parearTranscript(entradas, { sessao, transcript, desde = 0, aber
       let origem_resposta = "repasse-hub";
       let prova = deRepasse;
       let motivo = "sem-chamada";
-      let r = null;
-      for (let k = i + 1; k < entradas.length && !r; k++) {
-        const achado = resultadoDoGetEvent(entradas[k], chamadas);
-        if (achado && achado.chamada.sessao === recibo.sessao && achado.chamada.evento === recibo.evento) r = achado;
-      }
+      const r = getEventDoRecibo(entradas, chamadas, recibo);
       if (r?.erro) motivo = "erro-ferramenta";
       else if (r && eventoDoHubConfere(r.evento, { escolhas, abertaEm: abertura.carimbo }) !== null) motivo = "nao-confere";
       else if (r) {
@@ -375,7 +407,7 @@ export function parearTranscript(entradas, { sessao, transcript, desde = 0, aber
         motivo = null;
       }
       const ponteiro = origem_resposta === "repasse-hub" ? `hub:${msg.de}#${pid}` : null;
-      eventos.push(autoriaDe({ abertura, sessao, carimbo: quando, origem_resposta, prova, recibo: reciboTexto, ponteiro, motivo }));
+      eventos.push(autoriaDe({ abertura, sessao, carimbo: quando, origem_resposta, prova, recibo: reciboTexto, ponteiro, motivo, escolhas }));
       registros.push({ evento: "autoria", uuid: e.uuid, pergunta_id: pid, origem_resposta, ...(motivo ? { motivo } : {}) });
       if (respostaFalta(pid)) {
         comResposta.add(pid);
@@ -513,6 +545,9 @@ export function gravarNoRegistro(pasta, eventos) {
  * à espera do Stop. Nada grava: só soma aos eventos lidos, e `origemEfetiva` reconfere a prova como
  * reconfere a gravada. O transcript é o da sessão da abertura; aberta com id de nuvem, o desta
  * sessão (`sessaoLocal`), e a prova exige o bloco nele. Sem par ⇒ `[]` (fail-closed).
+ * Abertura de OUTRA sessão local (3 níveis: a operária abriu, a condutora recebe o repasse da
+ * maestra; hotfix pareador-pergunta-de-operaria, 04/12/2026): o transcript desta sessão também entra,
+ * só pela autoria `get_event:`, e a prova pede o repasse amarrado nele. Paridade com o gancho da fonte.
  */
 export function autoriasDoTurno(pergunta_id, { eventos = [], achar = acharTranscript, lerEntradas = lerTranscript, sessaoLocal = process.env.CLAUDE_CODE_SESSION_ID } = {}) {
   const abertura = eventos.find((e) => e?.pergunta_id === pergunta_id && e.evento === "abertura");
@@ -520,16 +555,27 @@ export function autoriasDoTurno(pergunta_id, { eventos = [], achar = acharTransc
   const daNuvem = SESSAO_DE_NUVEM.test(abertura.sessao);
   const sessao = daNuvem ? sessaoLocal : abertura.sessao;
   if (typeof sessao !== "string" || !SESSAO_RE.test(sessao) || SESSAO_DE_NUVEM.test(sessao)) return [];
-  const arquivo = achar(sessao);
-  if (!arquivo) return [];
-  const entradas = lerEntradas(arquivo);
-  if (!Array.isArray(entradas) || entradas.length === 0) return [];
+  const local = typeof sessaoLocal === "string" && SESSAO_RE.test(sessaoLocal) && !SESSAO_DE_NUVEM.test(sessaoLocal) && sessaoLocal !== sessao ? sessaoLocal : null;
   const daPergunta = eventos.filter((e) => e?.pergunta_id === pergunta_id);
-  const aberturas = aberturasDoTurno(entradas, daPergunta, { sessao });
-  const respondidas = new Set(daPergunta.some((e) => e.evento === "resposta") ? [pergunta_id] : []);
-  const { eventos: doTranscript } = parearTranscript(entradas, { sessao, transcript: arquivo, desde: 0, aberturas, respondidas });
   const jaLidas = new Set(daPergunta.filter((e) => e.evento === "autoria").map((e) => e.prova));
-  return doTranscript.filter((e) => e.evento === "autoria" && e.pergunta_id === pergunta_id && !jaLidas.has(e.prova)).map((e) => ({ ...e, do_turno: true }));
+  const out = [];
+  for (const [s, soRecibo] of [[sessao, false], ...(local ? [[local, true]] : [])]) {
+    const arquivo = achar(s);
+    if (!arquivo) continue;
+    const entradas = lerEntradas(arquivo);
+    if (!Array.isArray(entradas) || entradas.length === 0) continue;
+    // Na sessão local, a abertura é de outra sessão: entra pelo registro, mesmo com o ciclo do ramo diferente.
+    const aberturas = soRecibo ? new Map([[pergunta_id, aberturaDoRegistro(abertura)]].filter(([, a]) => a)) : aberturasDoTurno(entradas, daPergunta, { sessao: s });
+    const respondidas = new Set(daPergunta.some((e) => e.evento === "resposta") ? [pergunta_id] : []);
+    const { eventos: doTranscript } = parearTranscript(entradas, { sessao: s, transcript: arquivo, desde: 0, aberturas, respondidas });
+    for (const e of doTranscript) {
+      if (e.evento !== "autoria" || e.pergunta_id !== pergunta_id || jaLidas.has(e.prova)) continue;
+      if (soRecibo && !String(e.prova ?? "").startsWith("get_event:")) continue;
+      jaLidas.add(e.prova);
+      out.push({ ...e, do_turno: true });
+    }
+  }
+  return out;
 }
 
 /** As escolhas da resposta gravada (reexportada para o gancho e os testes). */

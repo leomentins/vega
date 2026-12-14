@@ -537,3 +537,184 @@ test("--rodada carimbo recusa o que não é só carimbo do conserto, e a trazida
     assert.equal(a.proximo().motivo, "trazida-sem-conferencia", nome);
   }
 });
+
+// ── passada de máquina (`--rodada maquina`, D48a do LABS-24) ─────────────────
+//
+// O rito do gate (_Máquina primeiro_): passada de máquina que consertou fecha a
+// sessão com os consertos commitados e carimbados, SEM approval, e a seguinte
+// começa por outra passada. Antes deste verbo a operária só tinha
+// `T<k>-FALHA passada-de-maquina-consertou`, o `proximo` contava falha (1 de 2) e
+// reabria sem os consertos; trazida à mão, `--rodada nao` recusava
+// `approval-ausente` e o laço parava em `trazida-sem-conferencia`.
+
+const carimboCom = (sha, veredito) => `---\nsha: ${sha}\nreviewers: typescript-reviewer\nveredito: ${veredito}\n---\n`;
+
+/** O nonce do marcador da tentativa, lido na filha (o marcador mora na referência da tentativa). */
+const nonceDaFilha = (a, n = 1, tk = "T1") => a.f("log", "-1", "--format=%s", `--grep=^Conducao: abrir ${tk} tentativa ${n}`, "HEAD").split(" nonce ")[1];
+
+/** O passo 6b do contrato: a filha grava a referência de aviso com a linha (`{nonce}` vira o nonce da tentativa). */
+function avisar(a, n, linha, tk = "T1") {
+  const texto = linha.replace("{nonce}", nonceDaFilha(a, n, tk)).replace("{sha8}", a.f("rev-parse", "--short=8", "HEAD"));
+  const sha = a.f("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", texto);
+  a.f("push", "-q", "origin", `${sha}:refs/conducao-aviso/${CICLO}/${tk}/${n}`);
+  return texto;
+}
+
+/** A passada da filha: conserto de código e carimbo dele, sem approval, e o aviso (`null`: nenhum). */
+function passada(a, n, { veredito = "APPROVED", approvalJunto = false, aviso = "T1-PASSADA {sha8} {nonce}" } = {}) {
+  const shas = empurrarFilha(a, n, [
+    { "src/t1.mjs": `export const conserto = ${n};\n`, ...(approvalJunto ? { [APPROVAL]: approval("NEEDS_REWORK", 1) } : {}) },
+    ([c]) => ({ [carimboDoCiclo(c)]: carimboCom(c, veredito) }),
+  ]);
+  if (aviso) avisar(a, n, aviso);
+  return shas;
+}
+
+const proximoCom = (a, filhas) => {
+  const r = a.cli("proximo", "--entrada", JSON.stringify({ filhas }));
+  assert.equal(r.status, 0, r.stderr);
+  return r.saida;
+};
+
+test("aviso T1-PASSADA traz sem falha; --rodada maquina fecha a tentativa sem approval e a n+1 começa por outra passada", async (t) => {
+  const { lerAviso } = await import("../conducao.mjs");
+  const { passadaAnterior, anexarAoBrief } = await import("../git-conducao.mjs");
+  const { a } = deFoto(t, "aberta");
+  const [conserto] = passada(a, 1);
+  const nonce = nonceDaFilha(a);
+  const sha8 = a.f("rev-parse", "--short=8", "HEAD"); // a ponta, como o passo 6 manda
+
+  // O aviso novo é lido como passada, nunca como falha.
+  assert.deepEqual(lerAviso(`T1-PASSADA ${sha8} ${nonce}`), { task: "T1", tipo: "PASSADA", arg: sha8, nonce });
+  const p = proximoCom(a, [{ sessao: "filha-T1-1", task: "T1", tentativa: 1, nonce, estado: "IDLE", aviso: `T1-PASSADA ${sha8} ${nonce}` }]);
+  assert.equal(p.acao, "trazer", JSON.stringify(p));
+  assert.equal(p.sha, sha8);
+  assert.equal(p.passadaDeMaquina, true);
+  assert.equal(p.depois, "registrar-conferencia T1 --rodada maquina --sessao filha-T1-1");
+
+  a.ok("trazer", "T1", "--tentativa", "1", "--sha", sha8, "--sessao", "filha-T1-1");
+  // Contraprova: o caminho do não segue recusando sem approval.
+  a.recusa("approval-ausente", "registrar-conferencia", "T1", "--rodada", "nao");
+  const trazida = a.proximo();
+  assert.equal(trazida.motivo, "trazida-sem-conferencia");
+  assert.equal(trazida.passadaDeMaquina, "registrar-conferencia T1 --rodada maquina --sessao <id da operária>");
+
+  const s = a.ok("registrar-conferencia", "T1", "--rodada", "maquina");
+  assert.equal(s.acao, "rodada-registrada");
+  assert.equal(s.rodada, "maquina");
+  assert.equal(s.conserto, conserto);
+  assert.equal(s.carimbo, carimboDoCiclo(conserto));
+  assert.equal(s.rodadaDoApproval, null);
+  assert.equal(a.g("log", "-1", "--format=%s"), "Conducao: T1 tentativa 1 rodada");
+  assert.equal(a.g("log", "-1", "--format=%(trailers:key=Conducao-Rodada,valueonly=true)"), "maquina");
+  assert.equal(a.g("log", "-1", "--format=%(trailers:key=Conducao-Passada-Conserto,valueonly=true)"), conserto);
+  assert.equal(a.g("log", "-1", "--format=%(trailers:key=Conducao-Rodada-Approval,valueonly=true)"), "");
+  // Os consertos ficam no ramo; nenhuma falha gravada.
+  assert.match(a.g("show", "HEAD:src/t1.mjs"), /conserto = 1/);
+  assert.ok(!a.marcas().some((m) => /falhou$/.test(m)), a.marcas().join("\n"));
+
+  // A n+1 abre sem falha anterior, e o brief dela manda começar por outra passada.
+  const n2 = a.abrirPeloProximo("T1", 2);
+  assert.equal(n2.falhaAnterior, undefined);
+  const pa = passadaAnterior(a.maestra, "T1", 2, CICLO);
+  assert.deepEqual(pa, { task: "T1", conserto, carimbo: carimboDoCiclo(conserto) });
+  const brief = anexarAoBrief("brief\n", { passada: pa });
+  assert.match(brief, /## a passada de máquina da tentativa anterior/);
+  assert.match(brief, /T1-PASSADA <sha8> <nonce>/);
+  assert.equal(anexarAoBrief("brief\n", {}), "brief\n");
+  assert.equal(passadaAnterior(a.maestra, "T1", 1, CICLO), null);
+});
+
+test("a forma antiga T1-FALHA passada-de-maquina-consertou é a mesma passada: traz, não reabre nem conta falha", async (t) => {
+  const { lerAviso } = await import("../conducao.mjs");
+  const { a } = deFoto(t, "aberta");
+  passada(a, 1, { aviso: "T1-FALHA passada-de-maquina-consertou {nonce}" });
+  const nonce = nonceDaFilha(a);
+  const linha = `T1-FALHA passada-de-maquina-consertou ${nonce}`;
+  assert.deepEqual(lerAviso(linha), { task: "T1", tipo: "PASSADA", arg: null, nonce, antigo: true });
+  // Contraprova: outra FALHA segue falha, e o motivo antigo com mais um token também.
+  assert.equal(lerAviso(`T1-FALHA conflito ${nonce}`).tipo, "FALHA");
+  assert.equal(lerAviso(`T1-FALHA passada-de-maquina-consertou gate-quebrou ${nonce}`).tipo, "FALHA");
+  assert.equal(lerAviso(`T1-PASSADA ${nonce}`), null);
+  const p = proximoCom(a, [{ sessao: "filha-T1-1", task: "T1", tentativa: 1, nonce, estado: "IDLE", aviso: linha }]);
+  assert.equal(p.acao, "trazer", JSON.stringify(p));
+  assert.equal(p.sha, null);
+  assert.equal(p.passadaDeMaquina, true);
+  a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "filha-T1-1");
+  assert.equal(a.ok("registrar-conferencia", "T1", "--rodada", "maquina").rodada, "maquina");
+  assert.ok(!a.marcas().some((m) => /falhou$/.test(m)), a.marcas().join("\n"));
+});
+
+test("--rodada maquina recusa a tentativa cujo aviso não é a passada: OK comum, sem aviso, falha de verdade", (t) => {
+  for (const aviso of ["T1-OK {sha8} {nonce}", null, "T1-FALHA passada-de-maquina-consertou gate-quebrou {nonce}"]) {
+    const { a } = deFoto(t, "aberta");
+    passada(a, 1, { aviso });
+    a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "filha-T1-1");
+    a.recusa("rodada-maquina-sem-aviso", "registrar-conferencia", "T1", "--rodada", "maquina");
+    assert.ok(!a.marcas().some((m) => /rodada$/.test(m)), a.marcas().join("\n"));
+  }
+});
+
+test("PASSADA só traz na task com caso por arquivo; nas outras não há rodada de máquina", async () => {
+  const { lerAviso } = await import("../conducao.mjs");
+  const { regraTrazer } = await import("../regras.mjs");
+  const { casoDeConferencia } = await import("../verbos.mjs");
+  const ctx = (marcas, conferencia) => ({
+    acao: (acao, _k, _n, campos) => ({ acao, ...campos }),
+    lerAviso,
+    casoDeConferencia,
+    conferencia,
+    consentimentos: [],
+    fase: { id: "F1" },
+    voo: [{ t: { id: "T2", marcas, publicacao: [] }, r: { nonce: "n0000001", tentativa: 1, ref: "r" } }],
+    filhas: [{ nonce: "n0000001", sessao: "s", aviso: "T2-PASSADA abcd1234 n0000001" }],
+  });
+  assert.equal(regraTrazer(ctx([], [])), null);
+  const caso = { marca: "gate-de-ux", arquivo: "gate-de-ux-approval.md", sim: ["SHIP"], nao: ["NEEDS_REWORK"] };
+  const p = regraTrazer(ctx(["gate-de-ux"], [caso]));
+  assert.equal(p.acao, "trazer");
+  assert.equal(p.passadaDeMaquina, true);
+});
+
+test("--rodada maquina recusa sem carimbo, com carimbo que não aprova, sem conserto e com approval escrito na faixa", (t) => {
+  {
+    const { a } = deFoto(t, "aberta");
+    empurrarFilha(a, 1, [{ "src/t1.mjs": "export const conserto = 1;\n" }]);
+    avisar(a, 1, "T1-PASSADA {sha8} {nonce}");
+    a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "filha-T1-1");
+    a.recusa("rodada-maquina-sem-carimbo", "registrar-conferencia", "T1", "--rodada", "maquina");
+  }
+  {
+    const { a } = deFoto(t, "aberta");
+    passada(a, 1, { veredito: "REJECTED" });
+    a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "filha-T1-1");
+    a.recusa("rodada-maquina-carimbo-nao-aprova", "registrar-conferencia", "T1", "--rodada", "maquina");
+  }
+  {
+    const { a } = deFoto(t, "aberta");
+    empurrarFilha(a, 1, [{ [carimboDoCiclo(SHA_QUALQUER)]: carimboCom(SHA_QUALQUER, "APPROVED") }]);
+    avisar(a, 1, "T1-PASSADA {sha8} {nonce}");
+    a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "filha-T1-1");
+    a.recusa("rodada-maquina-sem-conserto", "registrar-conferencia", "T1", "--rodada", "maquina");
+  }
+  {
+    const { a } = deFoto(t, "aberta");
+    passada(a, 1, { approvalJunto: true });
+    a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "filha-T1-1");
+    a.recusa("rodada-maquina-com-approval", "registrar-conferencia", "T1", "--rodada", "maquina");
+    // A trazida segue pendente, sem marca.
+    assert.ok(!a.marcas().some((m) => /rodada$/.test(m)), a.marcas().join("\n"));
+  }
+});
+
+test("--rodada maquina depois de uma rodada do operador guarda o número do approval intocado", (t) => {
+  const { a } = deFoto(t, "rodadaA");
+  a.ok("registrar-conferencia", "T1", "--rodada", "needs-rework");
+  a.abrirPeloProximo("T1", 2);
+  passada(a, 2);
+  a.ok("trazer", "T1", "--tentativa", "2", "--sessao", "filha-T1-2");
+  const s = a.ok("registrar-conferencia", "T1", "--rodada", "maquina");
+  assert.equal(s.rodadaDoApproval, 1);
+  assert.equal(a.g("log", "-1", "--format=%(trailers:key=Conducao-Rodada-Approval,valueonly=true)"), "1");
+  a.abrirPeloProximo("T1", 3);
+});

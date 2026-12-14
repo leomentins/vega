@@ -263,22 +263,28 @@ test("autorizar-ciclo: publicação só de acréscimo em fase herdada sai cobert
   assert.deepEqual(ab.cobertasPeloCiclo?.tasks, ["T4"], JSON.stringify(ab));
 });
 
-test("autorizar-ciclo: task de fase herdada que publica alterando o existente segue pedindo o sim por task", (t) => {
+test("autorizar-ciclo: task de fase herdada que publica alterando o existente abre sem pergunta, com o caso gravado e o aviso (hotfix de 28/11/2026)", (t) => {
   const r = novoRepo(t, PADRAO({ t4: PUBLICA_ALTERA }));
   ok(r, "autorizar-ciclo", "F1", "--sim", "sim, pode tocar o ciclo inteiro", "--pergunta", "p-00000000000000a1");
   fecharF1(r);
+  // A entrada na F2 pelo sim do ciclo traz o caso da T4 e o diz no aviso.
   const h = r.proximo();
   assert.equal(h.acao, "herdar-autorizacao", JSON.stringify(h));
+  assert.deepEqual(
+    (h.consentimentos ?? []).map((c) => [c.caso, c.task, c.origem]),
+    [["publicacao-que-altera-na-abertura", "T4", h.autorizacao]],
+  );
+  assert.match(h.aviso, /abrem sem pergunta \(abrir não publica\): T4/);
   ok(r, "herdar-autorizacao", "F2", "--nonce", h.nonce);
-  const p = r.proximo();
-  assert.equal(p.acao, "perguntar", JSON.stringify(p));
-  assert.equal(p.motivo, "task-sensivel");
-  assert.equal(p.task, "T4");
-  assert.equal(p.porque, "publicacao-que-altera");
-  // O sim de Rita àquela pergunta (task + nonce, num turno dele) abre a T4.
-  const ab = r.proximo({ aprovacoes: [{ task: "T4", nonce: p.nonce }] });
+  assert.match(r.g("log", "--format=%s", "-6"), /Conducao: F2 consentimento publicacao-que-altera-na-abertura/);
+  // Abrir não publica: a T4 abre sob o sim do ciclo, e o operador recebe uma linha.
+  const ab = r.proximo();
   assert.equal(ab.acao, "abrir", JSON.stringify(ab));
-  assert.equal(ab.cobertasPelaFase, undefined, "a fase herdada pelo ciclo não cobre a task sensível");
+  assert.ok(ab.tarefas.some((x) => x.task === "T4"), JSON.stringify(ab.tarefas));
+  assert.equal(ab.cobertasPelaFase, undefined, "a fase herdada pelo ciclo não vira sim da fase");
+  assert.ok((ab.avisoOperador ?? []).some((l) => /^T4 abre sem pergunta pelo sim do ciclo/.test(l)), JSON.stringify(ab.avisoOperador));
+  // O caso não se grava duas vezes: a herança seguinte da fase não o pede de novo.
+  assert.equal(r.proximo().consentimentos, undefined);
 });
 
 test("autorizar-ciclo: task que muda de classe depois do sim do ciclo herda pela pré-autorização, sem pedir o sim do ciclo de novo", (t) => {

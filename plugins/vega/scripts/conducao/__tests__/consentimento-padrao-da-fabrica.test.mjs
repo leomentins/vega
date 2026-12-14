@@ -193,7 +193,7 @@ function porDecisao(caminhos, texto) {
   const d = decidirNoTrazer({ caminhos, canonico: CANONICO, outputs: caminhos, codigo: CODIGO });
   assert.deepEqual(d.motivos, [], "o workflow não pergunta mais no trazer");
   const motivos = [{ motivo: "superficie-de-instrucao", caminhos }];
-  const p = c.consentidoPorDecisaoDaTask({ motivos, canonico: texto, task: TASK });
+  const p = c.consentidoPorDecisaoDaTask({ motivos, canonico: texto, task: TASK, instrucoes: [] });
   const r = registros({ consentidos: [...d.consentidos, ...p.consentidos], texto });
   return { motivos: c.devolverAosMotivos(p.motivos, r.voltam), registros: r.registros };
 }

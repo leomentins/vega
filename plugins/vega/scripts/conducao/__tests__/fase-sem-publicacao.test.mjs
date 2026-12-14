@@ -23,7 +23,7 @@ const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
 const CICLO = "TESTE-1-conducao";
 const CAMINHO = `.agents/ciclo/teste/${CICLO}/canonico.md`;
 
-function task(id, { steps = "faz", fase = "F1" } = {}) {
+function task(id, { steps = "faz", fase = "F1", publicacao } = {}) {
   return [
     `#### ${id} — tarefa ${id}`,
     "",
@@ -33,6 +33,7 @@ function task(id, { steps = "faz", fase = "F1" } = {}) {
     `- **Outputs:** \`src/${id.toLowerCase()}.mjs\` (create)`,
     "- **Estação:** servidor",
     "- **Independente:** sim",
+    ...(publicacao === undefined ? [] : [`- **Publicação:** ${publicacao}`]),
     `- **Steps:** ${steps}`,
     `- **Verificação:** \`echo verificacao-${id}\`.`,
     "- **Esperado:** exit 0.",
@@ -177,4 +178,15 @@ test("fase sem publicação com task que mudou de classe desde o sim do ciclo se
   assert.equal(p.acao, "perguntar", JSON.stringify(p));
   assert.equal(p.motivo, "autorizar-ciclo");
   assert.equal(p.fase, "F2");
+});
+
+// Hotfix conducao-paradas-evitaveis (LABS-24, D35): a F3 voltou a pedir o `autorizar-ciclo` só porque
+// a T16 citava `vercel --prod`, com a linha `**Publicação:**` pondo o push no Pós-merge do `/close-cycle`.
+// A publicação do fechamento não é da fase: ela herda pelo sim do ciclo, como a fase sem publicação.
+test("fase cuja publicação o plano põe no Pós-merge do fechamento herda pelo sim do ciclo", (t) => {
+  const publicacao = "sim, altera a função; o push sai no Pós-merge do `/close-cycle`, depois do `vercel --prod`";
+  const r = novoRepo(t, canonico([F1, { id: "F2", tasks: [task("T4", { fase: "F2", steps: "faz a função", publicacao }), task("T5", { fase: "F2" })] }]));
+  const sim = r.percursoDaF1();
+  const { h } = r.herdar("F2", "ciclo");
+  assert.equal(h.autorizacao, sim);
 });

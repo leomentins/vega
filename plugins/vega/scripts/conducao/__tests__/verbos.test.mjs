@@ -9,6 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ErroPlano } from "../ler-plano.mjs";
 import * as v from "../verbos.mjs";
+import { coordenadasDoMotivo } from "../pergunta.mjs";
 
 const nunca = (nome) => () => assert.fail(`${nome} não devia ser chamado`);
 const BASE = { ciclo: "X-1", task: "T3", tentativa: 1, nonce: "abcd1234", marcador: "m".repeat(40) };
@@ -55,6 +56,47 @@ test("conferirFaixa: commit de fora, merge alheio e marca da condução pergunta
   const doMainCorpo = { ...comum, faixa: ["m1"], caminho: new Set(), noMain: new Set(["m1"]), doMain: "M", comMarca: () => new Set(["m1"]) };
   assert.equal(v.conferirFaixa({ ...doMainCorpo, subjectDe: () => "fix: algo" }), null);
   assert.equal(v.conferirFaixa({ ...doMainCorpo, subjectDe: () => "Conducao: T1 conferida" }).motivo, "faixa-com-marca-da-conducao");
+});
+
+test("conferirFaixa com ponta alheia aprovada (D48a do ATRM-61): o que vem dela passa; o resto segue perguntando", () => {
+  const comum = { base: BASE, noMain: new Set(), doMain: null, erroMain: null, paiNoMain: () => false, subjectDe: () => "x" };
+  const alheia = { contem: (c) => ["a1", "a2", "A"].includes(c) };
+  // Faixa: o merge da filha (mg, no caminho) cujo segundo pai é a ponta alheia A; a1/a2 vêm de A, a2 com marca do outro ciclo.
+  const faixa = { ...comum, faixa: ["a1", "a2", "A", "mg"], caminho: new Set(["mg"]), merges: ["mg"], paisDoMerge: () => ["A"], comMarca: () => new Set(["a2"]) };
+  assert.equal(v.conferirFaixa({ ...faixa, alheia }), null);
+  // Sem a ponta aprovada, a mesma faixa pergunta como antes.
+  assert.equal(v.conferirFaixa(faixa).motivo, "faixa-fora-do-marcador");
+  // Commit de fora que não vem da ponta nomeada segue recusado.
+  const outro = v.conferirFaixa({ ...faixa, faixa: ["a1", "x", "A", "mg"], alheia });
+  assert.equal(outro.motivo, "faixa-fora-do-marcador");
+  assert.deepEqual(outro.fora, ["x"]);
+  // Merge com pai que não é da ponta nem do main segue recusado.
+  assert.equal(v.conferirFaixa({ ...faixa, paisDoMerge: () => ["B"], alheia }).motivo, "faixa-com-merge");
+  // Marca da condução em commit da própria filha segue recusada.
+  assert.equal(v.conferirFaixa({ ...faixa, comMarca: () => new Set(["mg"]), alheia }).motivo, "faixa-com-marca-da-conducao");
+});
+
+test("pontasAlheiasAprovadas: só com --aprovado, sha citado que resolve, fora do marcador e na ponta", () => {
+  const resolver = (c) => ({ abc1234: "a".repeat(40), def5678: "d".repeat(40) })[c] ?? null;
+  const noMarcador = (s) => s === "d".repeat(40);
+  const naPonta = () => true;
+  const citadas = ["abc1234", "def5678", "2026121101", "abc1234"];
+  const doMarcador = () => false;
+  assert.deepEqual(v.pontasAlheiasAprovadas({ citadas, aprovou: true, resolver, noMarcador, doMarcador, naPonta }), ["a".repeat(40)]);
+  // Commit da própria faixa (descende do marcador) não vale como ponta alheia; sem a leitura, também não.
+  assert.deepEqual(v.pontasAlheiasAprovadas({ citadas, aprovou: true, resolver, noMarcador, doMarcador: () => true, naPonta }), []);
+  assert.deepEqual(v.pontasAlheiasAprovadas({ citadas, aprovou: true, resolver, noMarcador, naPonta }), []);
+  assert.deepEqual(v.pontasAlheiasAprovadas({ citadas, aprovou: false, resolver, noMarcador, naPonta }), []);
+  assert.deepEqual(v.pontasAlheiasAprovadas({ citadas, aprovou: true, resolver, noMarcador, naPonta: () => false }), []);
+  // Ancestralidade que não se lê (null) não aceita.
+  assert.deepEqual(v.pontasAlheiasAprovadas({ citadas, aprovou: true, resolver, noMarcador: () => null, naPonta }), []);
+});
+
+test("caminhosDoDiff: o caminho que só a ponta alheia mudou sai; o que o main também mudou fica", () => {
+  const blobs = { "bc:a.txt": "1", "M:a.txt": "1", "A:a.txt": "2", "P:a.txt": "2", "bc:b.txt": "1", "M:b.txt": "3", "A:b.txt": "2", "P:b.txt": "2" };
+  const blob = (rev, p) => blobs[`${rev}:${p}`] ?? null;
+  const d = v.caminhosDoDiff({ cru: ["a.txt", "b.txt"], merges: ["mg"], marcador: "M", ponta: "P", doMain: null, baseComum: () => "bc", blob, alheias: [{ ponta: "A", baseComum: () => "bc" }] });
+  assert.deepEqual(d, ["b.txt"]);
 });
 
 test("conferirBase: base fora do ramo e merge sem fast-forward perguntam", () => {
@@ -137,7 +179,7 @@ test("aprovadoConfere e exigirAprovacao: SHA inteiro, prefixo resolvido, e o por
 });
 
 test("perguntar: acao e motivo do chamador nunca mascaram a pergunta", () => {
-  assert.deepEqual(v.perguntar("m", { acao: "trazida", motivo: "x", a: 1 }), { a: 1, acao: "perguntar", motivo: "m" });
+  assert.deepEqual(v.perguntar("m", { acao: "trazida", motivo: "x", a: 1 }), { a: 1, acao: "perguntar", motivo: "m", coordenadas: coordenadasDoMotivo("m") });
 });
 
 // ── conferir-carimbo ─────────────────────────────────────────────────────────

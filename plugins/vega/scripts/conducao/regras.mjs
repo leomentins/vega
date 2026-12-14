@@ -13,7 +13,7 @@
  *   acao(tipo, alvo, tentativa, campos) — monta a ação com o nonce do HEAD;
  *   nonce, lerAviso e os auxiliares do plano (`diferencaDoPlano`,
  *     `mudancasQuePerguntam`, `mudancasDeAlcance`, `rulingDoReplano`,
- *     `replanoSozinho`, `reciboDeVega`, `nomeDoOperador`,
+ *     `replanoSozinho`, `reciboDoAgente`, `nomeDoOperador`,
  *     `tasksQueMudaramDeClasse`, `textoDaProximaSessao`, `textoDoFechamento`,
  *     `fechamentoDoCiclo`)
  *     — os de conducao.mjs e ler-plano.mjs, injetados para o núcleo não
@@ -22,10 +22,11 @@
  */
 
 import { CASOS, RESTRICAO_PERGUNTA, linhaDeConsentimentos, pedidoDeCaso, sensivelAditivaNaOrdem, simDaPublicacaoDoCiclo } from "./consentimento.mjs";
-import { casaAlgum } from "./ler-plano.mjs";
+import { casaAlgum, publicaNaConducao } from "./ler-plano.mjs";
 import { TABELA_DE_DESTINATARIOS } from "./pergunta.mjs";
 import { camposDaPergunta, destinatarioDaPerguntaDaFilha } from "../pergunta/destinatarios.mjs";
 import { blocoDaTask } from "./verbos.mjs";
+import { tickerDoCiclo } from "./ticker.mjs";
 
 /**
  * Motivo da espera depois do encerramento do ciclo (HN-29 T39): o comando de
@@ -76,7 +77,8 @@ export function regraArquivar(ctx) {
  * primeira publicação do ciclo pede o sim; as seguintes, não (D-VEGA37-52).
  */
 function pedeSimParaPublicar(ctx, t) {
-  return t.publicacao.length > 0 && !simDaPublicacaoDoCiclo({ consentimentos: ctx.consentimentos ?? [], ciclo: ctx.ciclo });
+  // A publicação que o plano põe no Pós-merge do fechamento não sai na condução: não pede sim aqui.
+  return publicaNaConducao(t) && !simDaPublicacaoDoCiclo({ consentimentos: ctx.consentimentos ?? [], ciclo: ctx.ciclo });
 }
 
 /**
@@ -85,16 +87,25 @@ function pedeSimParaPublicar(ctx, t) {
  *
  * Lê: `fase`, `voo` (`[{ t, r }]` — task do plano e tentativa em voo), `filhas`, `consentimentos`.
  */
+/** A task tem caso de conferência por arquivo (o gate de UX): a única com passada de máquina. */
+function temCasoPorArquivo(ctx, t) {
+  return Boolean(ctx.casoDeConferencia?.(t, ctx.conferencia ?? [])?.arquivo);
+}
+
 export function regraTrazer(ctx) {
   const { acao, lerAviso, fase, voo, filhas, emEspera = new Set() } = ctx;
   for (const { t, r } of voo) {
     // Parada numa pergunta aberta ao operador: nada dela se aplica (já trazida, ou esperando a resposta).
     if (!r.nonce || emEspera.has(t.id)) continue;
+    // A passada de máquina que consertou (`T<k>-PASSADA`, ou a forma antiga em FALHA) traz como o OK,
+    // só na task com caso por arquivo (a única que fecha por `--rodada maquina`); nas outras é FALHA (`regraVigia`).
+    const temPassada = temCasoPorArquivo(ctx, t);
     const ok = filhas
       .filter((f) => f.nonce === r.nonce)
       .map((f) => ({ f, a: lerAviso(f.aviso) }))
-      .find(({ a }) => a && a.task === t.id && a.nonce === r.nonce && a.tipo === "OK");
+      .find(({ a }) => a && a.task === t.id && a.nonce === r.nonce && (a.tipo === "OK" || (a.tipo === "PASSADA" && temPassada)));
     if (!ok) continue;
+    const passada = ok.a.tipo === "PASSADA";
     return acao("trazer", t.id, r.tentativa, {
       fase: fase.id,
       task: t.id,
@@ -107,6 +118,14 @@ export function regraTrazer(ctx) {
       // ciclo pede o sim, e o caso `publicacao-do-ciclo` cobre as seguintes (D-VEGA37-52).
       publicacao: t.publicacao,
       simParaPublicar: pedeSimParaPublicar(ctx, t),
+      // Passada de máquina: depois do trazer, nada de Verificação nem conferência — a rodada de máquina,
+      // fora do teto de falhas, e a n+1 começa por outra passada (rito do gate por arquivo).
+      ...(passada
+        ? {
+            passadaDeMaquina: true,
+            depois: `registrar-conferencia ${t.id} --rodada maquina --sessao ${ok.f.sessao ?? "<id da operária>"}`,
+          }
+        : {}),
     });
   }
   return null;
@@ -155,7 +174,9 @@ export function modeloDaTask(t, modeloDaFase, tiers = {}) {
  * Task sensível sai coberta pelo sim em vigor na fase (o dela ou o do ciclo,
  * herdado); só a que pede o sim de novo (`simProprio`: caminho clínico ou
  * publicação que altera, D18a) pergunta, uma vez por task, fora do sim dado à
- * fase — a aprovação vale para a task em toda tentativa.
+ * fase — a aprovação vale para a task em toda tentativa. A que só publica
+ * alterando o existente, com o caso `publicacao-que-altera-na-abertura` gravado
+ * na entrada da fase, abre sem pergunta e avisa (`pedeSimParaAbrir`).
  *
  * Lê: `plano` (`fases`, `porId`, `largura`), `fase`, `servidor`, `vooAtivo`,
  * `reabrir` (Map task → tentativa que caiu), `maxTent` (Map task → última
@@ -205,10 +226,17 @@ export function regraAbrir(ctx) {
   const avisoOperador = tarefas
     .filter((x) => x.falhaAnterior?.coberta === "sim")
     .map((x) => `${x.task} tentativa ${x.falhaAnterior.tentativa} caiu no reinício da ponte; reaberta como ${x.tentativa}, sem contar falha`)
-    .concat(semMapa.map((t) => `${t.id} declara o tier ${t.tier}, que a declaração não mapeia; abre com o modelo da fase`));
+    .concat(semMapa.map((t) => `${t.id} declara o tier ${t.tier}, que a declaração não mapeia; abre com o modelo da fase`))
+    .concat(
+      cobertaPelaFase
+        ? []
+        : tarefas
+            .filter((x) => x.tentativa === 1 && !aprovacoes.some((a) => a.task === x.task) && plano.porId.get(x.task)?.simProprio === SIM_DA_PUBLICACAO_QUE_ALTERA && abreSemPergunta(ctx, x.task))
+            .map((x) => avisoDeAbertura(x.task)),
+    );
   const pendente = cobertaPelaFase
     ? null
-    : tarefas.find((x) => x.classe === "sensivel" && pedeSimDeNovo(plano.porId.get(x.task), aprovacoes));
+    : tarefas.find((x) => x.classe === "sensivel" && pedeSimParaAbrir(ctx, plano.porId.get(x.task), aprovacoes));
   if (pendente) return perguntaSensivelDaFase(ctx, plano.porId.get(pendente.task), pendente.tentativa);
   const alvo = tarefas.map((x) => x.task).join("+");
   const sensiveis = tarefas.filter((x) => x.classe === "sensivel").map((x) => x.task);
@@ -232,7 +260,7 @@ function perguntaSensivelDaFase(ctx, t, tentativa) {
   const { acao, plano, fase, aprovacoes, feita } = ctx;
   const outras = (fase.tasks ?? [])
     .map((id) => plano.porId.get(id))
-    .filter((x) => x && x.id !== t.id && !(typeof feita === "function" && feita(x.id)) && pedeSimDeNovo(x, aprovacoes));
+    .filter((x) => x && x.id !== t.id && !(typeof feita === "function" && feita(x.id)) && pedeSimParaAbrir(ctx, x, aprovacoes));
   const tasks = [t, ...outras].map((x) => ({ task: x.id, porque: x.simProprio, publicacao: x.publicacao, caminhosProtegidos: x.protegida }));
   // O nonce é o da tentativa da primeira (o `abrir` sai com ele); o sim dado nele vale para as listadas.
   return acao("perguntar", t.id, tentativa, {
@@ -248,16 +276,69 @@ function perguntaSensivelDaFase(ctx, t, tentativa) {
 }
 
 /**
- * As tasks da fase `f` (do plano `p`) que pedem o sim próprio ao entrar por herança (`simProprio`):
- * vão pelo nome no sim e no aviso da fase, nunca caladas.
+ * As tasks da fase `f` (do plano `p`) que pedem o sim próprio ao entrar por herança: as de caminho
+ * clínico (`simProprio`). Vão pelo nome no sim e no aviso da fase, nunca caladas. A que só publica
+ * alterando o existente abre sem pergunta pelo caso `publicacao-que-altera-na-abertura`
+ * (`alteramNaFase`).
  */
 function sensiveisDaFase(p, f) {
-  return (p?.fases.find((x) => x.id === f.id)?.tasks ?? []).filter((id) => p.porId.get(id)?.simProprio);
+  return (p?.fases.find((x) => x.id === f.id)?.tasks ?? []).filter((id) => {
+    const s = p.porId.get(id)?.simProprio;
+    return s && s !== SIM_DA_PUBLICACAO_QUE_ALTERA;
+  });
+}
+
+/** O `simProprio` de quem publica alterando o existente (`ler-plano.mjs`). */
+const SIM_DA_PUBLICACAO_QUE_ALTERA = "publicacao-que-altera";
+
+/**
+ * As tasks da fase `f` (do plano `p`) cujo sim próprio é só publicar alterando o existente
+ * (hotfix vega-task-sensivel-publicacao-sem-pergunta, 28/11/2026, resposta do operador "nao precisava
+ * ter pedido"): sob o sim do ciclo, abrir a task não publica nada, e a publicação de verdade pergunta
+ * no trazer (a primeira do ciclo, `simParaPublicar`) e no gate do projeto. O caminho clínico segue
+ * perguntando (`sensiveisDaFase`).
+ */
+function alteramNaFase(p, f) {
+  return (p?.fases.find((x) => x.id === f.id)?.tasks ?? []).filter((id) => p.porId.get(id)?.simProprio === SIM_DA_PUBLICACAO_QUE_ALTERA);
+}
+
+/** A task `id` já tem gravado, neste ciclo e na fase `faseId`, o caso `publicacao-que-altera-na-abertura`. */
+function abreSemPergunta(ctx, id, faseId = ctx.fase?.id) {
+  return (ctx.consentimentos ?? []).some(
+    (c) => c.caso === CASOS.publicacaoQueAlteraNaAbertura && c.task === id && Boolean(ctx.ciclo) && c.ciclo === ctx.ciclo && Boolean(faseId) && c.fase === faseId,
+  );
+}
+
+/**
+ * Os pedidos do caso `publicacao-que-altera-na-abertura` que a entrada na fase `f` grava, um por task
+ * de `alteramNaFase` ainda sem o caso, e a linha que vai no aviso da herança. Só sob o sim do ciclo
+ * (`autorizacaoDoCiclo`), que é a origem do caso: o sim dado só a uma fase não o grava.
+ */
+function casosDeAbertura(ctx, p, f) {
+  const origem = ctx.autorizacaoDoCiclo?.sha ?? null;
+  const ids = origem ? alteramNaFase(p, f).filter((id) => !abreSemPergunta(ctx, id, f.id)) : [];
+  return {
+    pedidos: ids.map((id) => pedidoDeCaso({ caso: CASOS.publicacaoQueAlteraNaAbertura, fase: f.id, origem, task: id })),
+    aviso: ids.length ? `; publicam alterando o existente e abrem sem pergunta (abrir não publica): ${ids.join(", ")}` : "",
+  };
+}
+
+/** A linha ao operador da task que abre sem pergunta pelo caso de abertura. */
+function avisoDeAbertura(id) {
+  return `${id} abre sem pergunta pelo sim do ciclo: publica alterando o existente, e abrir não publica (a publicação passa pelas perguntas dela e pelo gate do projeto)`;
+}
+
+/** Junta os pedidos de abertura aos `consentimentos` de uma ação de herança. */
+function comAbertura(consentimentos, abertura) {
+  const todos = [...(consentimentos ?? []), ...abertura.pedidos];
+  return todos.length ? { consentimentos: todos } : {};
 }
 
 /** Alguma task da fase `f` no plano `p` tem verbo de publicação (`publicacao` não vazio). */
+// Publicação do Pós-merge do fechamento não é da fase (hotfix conducao-paradas-evitaveis: a F3 do
+// LABS-24 voltou a pedir o `autorizar-ciclo`, D35, só pela T16 com o push declarado no `/close-cycle`).
 function faseTemPublicacao(p, f) {
-  return (p?.fases.find((x) => x.id === f.id)?.tasks ?? []).some((id) => (p.porId.get(id)?.publicacao ?? []).length > 0);
+  return (p?.fases.find((x) => x.id === f.id)?.tasks ?? []).some((id) => publicaNaConducao(p.porId.get(id)));
 }
 
 /**
@@ -267,6 +348,15 @@ function faseTemPublicacao(p, f) {
  */
 function pedeSimDeNovo(t, aprovacoes) {
   return Boolean(t?.simProprio) && !aprovacoes.some((a) => a.task === t.id);
+}
+
+/**
+ * A task pede o sim dela para abrir (ou para a condutora fazer): `pedeSimDeNovo`, menos a que só
+ * publica alterando o existente e já tem o caso `publicacao-que-altera-na-abertura` gravado.
+ */
+function pedeSimParaAbrir(ctx, t, aprovacoes) {
+  if (!pedeSimDeNovo(t, aprovacoes)) return false;
+  return !(t.simProprio === SIM_DA_PUBLICACAO_QUE_ALTERA && abreSemPergunta(ctx, t.id));
 }
 
 // ── o contexto ──────────────────────────────────────────────────────────────
@@ -510,14 +600,14 @@ function respostaQueReplanejou(ctx) {
  * O re-plano que segue sozinho e só avisa (T43, D-VEGA19-53), para a fase `f` — a em curso ou a
  * reaberta: com todo commit do re-plano levando o trailer `Replano-Motivo` e a regra cumprida
  * (`replanoSozinho` de `verbos.mjs`, injetada), a autorização da fase é herdada (origem `sozinho`),
- * com o aviso ao operador, o `replano:<sha8>` e a linha de recibo de Vega, e o caso
- * `replano-sozinho` registrado como decisão de Vega por delegação; o motivo que se repete no ciclo
+ * com o aviso ao operador, o `replano:<sha8>` e a linha de recibo do agente, e o caso
+ * `replano-sozinho` registrado como decisão do agente por delegação; o motivo que se repete no ciclo
  * pergunta `replano-repetido` (consertar o molde ao lado de seguir). Sem o trailer, ou fora da
  * regra, null: a pergunta (ou a herança) de hoje.
  */
 function replanoQueSegueSozinho(ctx, f, campos = {}) {
   const { acao, ciclo, plano, planoHead, planoHeadBlob, planoBlob, replanos, anteriores, reconhecer, autorizacoes, trazidas, planoHeadTexto } = ctx;
-  const { replanoSozinho, diferencaDoPlano, mudancasQuePerguntam, mudancasDeAlcance, reciboDeVega, nomeDoOperador } = ctx;
+  const { replanoSozinho, diferencaDoPlano, mudancasQuePerguntam, mudancasDeAlcance, reciboDoAgente, nomeDoOperador } = ctx;
   if (typeof replanoSozinho !== "function" || !Array.isArray(replanos) || !replanos.length || !replanos.every((c) => c.motivo)) return null;
   const restricao = linhaDeConsentimentos(planoHeadTexto ?? "");
   const restrita =
@@ -560,7 +650,8 @@ function replanoQueSegueSozinho(ctx, f, campos = {}) {
   const tasksMudadas = diferencaDoPlano(plano, planoHead);
   const aditivas = mudancasQuePerguntam(plano, planoHead).filter((m) => sensivelAditivaNaOrdem({ de: plano, para: planoHead, faseId: f.id, mudanca: m }));
   const titular = typeof nomeDoOperador === "function" ? nomeDoOperador() : "o operador";
-  const recibo = typeof reciboDeVega === "function" ? reciboDeVega({ titular, regra: "re-plano dentro da fase, D-VEGA19-53" }) : null;
+  const recibo = typeof reciboDoAgente === "function" ? reciboDoAgente({ titular, regra: "re-plano dentro da fase, D-VEGA19-53" }) : null;
+  const abertura = casosDeAbertura(ctx, planoHead, f);
   return acao("herdar-autorizacao", `herdar:${f.id}`, 0, {
     fase: f.id,
     origem: "sozinho",
@@ -571,12 +662,10 @@ function replanoQueSegueSozinho(ctx, f, campos = {}) {
     replanos: replanos.map((c) => ({ sha: c.sha, ruling: ctx.rulingDoReplano(c.subject, ciclo, reconhecer) })),
     replanoMotivo: r.motivo,
     ponteiro: `replano:${sha8}`,
-    aviso: `${f.id} segue pelo re-plano ${replanos.map((c) => c.sha.slice(0, 8)).join(", ")} sem perguntar (motivo ${r.motivo}, replano:${sha8})${recibo ? ` — ${recibo}` : ""}`,
+    aviso: `${f.id} segue pelo re-plano ${replanos.map((c) => c.sha.slice(0, 8)).join(", ")} sem perguntar (motivo ${r.motivo}, replano:${sha8})${abertura.aviso}${recibo ? ` — ${recibo}` : ""}`,
     ...(recibo ? { recibo } : {}),
     consentimento: pedidoDeCaso({ caso: CASOS.replanoSozinho, fase: f.id, origem: autorizacao }),
-    ...(aditivas.length
-      ? { consentimentos: aditivas.map((m) => pedidoDeCaso({ caso: CASOS.sensivelAditivaNaOrdem, fase: f.id, origem: autorizacao, task: m.task })) }
-      : {}),
+    ...comAbertura(aditivas.map((m) => pedidoDeCaso({ caso: CASOS.sensivelAditivaNaOrdem, fase: f.id, origem: autorizacao, task: m.task })), abertura),
     ...campos,
   });
 }
@@ -610,6 +699,7 @@ function replanoPreautorizado(ctx, f, autorizacao, campos = {}) {
   const tasksMudadas = diferencaDoPlano(plano, planoHead);
   const mudaram = tasksQueMudaramDeClasse(plano, planoHead);
   const sensiveis = sensiveisDaFase(planoHead, f);
+  const abertura = casosDeAbertura(ctx, planoHead, f);
   return acao("herdar-autorizacao", `herdar:${f.id}`, 0, {
     fase: f.id,
     origem: "preautorizado",
@@ -622,9 +712,10 @@ function replanoPreautorizado(ctx, f, autorizacao, campos = {}) {
     ponteiro: `replano:${sha8}`,
     aviso: `${f.id} reautorizada pelo re-plano ${replanos.map((c) => c.sha.slice(0, 8)).join(", ")} pela pré-autorização do operador (ruling de 23/11/2026, replano:${sha8}): ${tasksMudadas.length} task(s) mudada(s)${
       mudaram.length ? `, ${mudaram.length} de classe` : ""
-    }${sensiveis.length ? `; com sim próprio, que seguem pedindo o delas: ${sensiveis.join(", ")}` : ""}`,
+    }${sensiveis.length ? `; com sim próprio, que seguem pedindo o delas: ${sensiveis.join(", ")}` : ""}${abertura.aviso}`,
     ...(sensiveis.length ? { sensiveis } : {}),
     consentimento: pedidoDeCaso({ caso: CASOS.replanoPreautorizado, fase: f.id, origem: autorizacao }),
+    ...comAbertura([], abertura),
     ...campos,
   });
 }
@@ -991,7 +1082,8 @@ export function regraPassarNaFronteira(ctx) {
  * `<ciclo> · <fase> · <task> · <contador>`).
  */
 export function nomeDaCondutora(ciclo, fase, ordinal = 1) {
-  return ordinal > 1 ? `${ciclo} · ${fase} · h${ordinal}` : `${ciclo} · ${fase}`;
+  const t = tickerDoCiclo(ciclo);
+  return ordinal > 1 ? `${t} · ${fase} · h${ordinal}` : `${t} · ${fase}`;
 }
 
 /**
@@ -1000,7 +1092,7 @@ export function nomeDaCondutora(ciclo, fase, ordinal = 1) {
  * fase (task fora do plano lido), a casa cai: `<ciclo> · T<k> · t<n>`.
  */
 export function nomeDaOperaria(ciclo, fase, task, tentativa) {
-  return [ciclo, fase, task, `t${tentativa}`].filter(Boolean).join(" · ");
+  return [tickerDoCiclo(ciclo), fase, task, `t${tentativa}`].filter(Boolean).join(" · ");
 }
 
 /**
@@ -1019,6 +1111,7 @@ export function regraAutorizarFase(ctx) {
   const { acao, plano, planoHead, planoHeadBlob, planoBlob, diffPlano, entrada, autorizadas, fase, cicloCobre, replanoSoDeRuling, semMudarAlcance, autorizacaoDoCiclo, tasksQueMudaramDeClasse, mudancasQuePerguntam } = ctx;
   if (!fase || autorizadas.has(fase.id)) return null;
   const sensiveis = sensiveisDaFase(planoHead ?? plano, fase);
+  const abertura = casosDeAbertura(ctx, planoHead ?? plano, fase);
   if (cicloCobre && (replanoSoDeRuling || semMudarAlcance))
     return acao("herdar-autorizacao", `herdar:${fase.id}`, 0, {
       fase: fase.id,
@@ -1030,10 +1123,11 @@ export function regraAutorizarFase(ctx) {
       replanos: [],
       aviso: `${fase.id} autorizada pelo sim do ciclo de ${autorizacaoDoCiclo.sha.slice(0, 8)} (ruling de 27/10/2026)${
         sensiveis.length ? `; tasks sensíveis desta fase, que pedem um sim só, na primeira: ${sensiveis.join(", ")}` : ""
-      }`,
+      }${abertura.aviso}`,
       ...(sensiveis.length ? { sensiveis } : {}),
       // VEGA-37 T19: o caso já coberto passa a ficar registrado (`consentimento.mjs`).
       consentimento: pedidoDeCaso({ caso: CASOS.herancaEntreFases, fase: fase.id, origem: autorizacaoDoCiclo.sha }),
+      ...comAbertura([], abertura),
     });
   // Ruling de 23/11/2026: com o sim do ciclo dado, o re-plano commitado desde a última autorização
   // reautoriza a fase nova sozinho; sem sim do ciclo nenhum, a pergunta `autorizar-ciclo` segue.
@@ -1062,9 +1156,10 @@ export function regraAutorizarFase(ctx) {
         divergencias.length ? `; divergem do plano do sim, em fase anterior: ${divergencias.map((m) => m.task).join(", ")}` : ""
       }${
         sensiveis.length ? `; tasks com sim próprio, que seguem pedindo o delas: ${sensiveis.join(", ")}` : ""
-      }`,
+      }${abertura.aviso}`,
       ...(sensiveis.length ? { sensiveis } : {}),
       consentimento: pedidoDeCaso({ caso: CASOS.herancaEntreFases, fase: fase.id, origem: autorizacaoDoCiclo.sha }),
+      ...comAbertura([], abertura),
     });
   const mudaram = planoHead ? tasksQueMudaramDeClasse(plano, planoHead) : [];
   return acao("perguntar", fase.id, 0, {
@@ -1123,6 +1218,7 @@ export function regraReplano(ctx) {
   // muda o canonico) também herda, desde que não mude classe nem sensibilidade.
   const porRuling = rulings.length > 0 && rulings.every(Boolean);
   const peloCiclo = daFase && cicloCobre && Array.isArray(replanos) && replanos.length > 0 && semMudarAlcance;
+  const abertura = casosDeAbertura(ctx, planoHead, fase);
   if ((porRuling || peloCiclo) && !mudou.length && !pergunta.trazidas.length)
     return acao("herdar-autorizacao", `herdar:${fase.id}`, 0, {
       fase: fase.id,
@@ -1134,20 +1230,19 @@ export function regraReplano(ctx) {
       replanos: replanos.map((c, i) => ({ sha: c.sha, ruling: rulings[i] ?? null })),
       aviso: `autorização de ${fase.id} herdada pelo re-plano ${replanos.map((c) => c.sha.slice(0, 8)).join(", ")} (${
         porRuling ? [...new Set(rulings)].join(", ") : `sim do ciclo de ${autorizacaoDoCiclo.sha.slice(0, 8)}`
-      })`,
+      })${abertura.aviso}`,
       // VEGA-37 T19: um registro por caso — o re-plano sem mudança de classe e cada task sensível aditiva.
       consentimento: pedidoDeCaso({
         caso: CASOS.replanoSemMudancaDeClasse,
         fase: fase.id,
         origem: ultimaAutorizacao.herdada ?? ultimaAutorizacao.sha,
       }),
-      ...(aditivas.length
-        ? {
-            consentimentos: aditivas.map((m) =>
-              pedidoDeCaso({ caso: CASOS.sensivelAditivaNaOrdem, fase: fase.id, origem: ultimaAutorizacao.herdada ?? ultimaAutorizacao.sha, task: m.task }),
-            ),
-          }
-        : {}),
+      ...comAbertura(
+        aditivas.map((m) =>
+          pedidoDeCaso({ caso: CASOS.sensivelAditivaNaOrdem, fase: fase.id, origem: ultimaAutorizacao.herdada ?? ultimaAutorizacao.sha, task: m.task }),
+        ),
+        abertura,
+      ),
     });
   // Ruling de 23/11/2026: o re-plano commitado que ainda perguntaria reautoriza sozinho e só avisa.
   if (pergunta.acao === "perguntar") {
@@ -1216,6 +1311,8 @@ export function regraTrazidaSemConferencia(ctx) {
     // rodada por `registrar-conferencia T<k> --rodada nao`, não pela conferência.
     // `liveUxGate` é o nome antigo, mantido no caso por arquivo.
     ...(caso ? { conferenciaDoOperador: caso.marca, liveUxGate: true } : {}),
+    // A trazida que foi passada de máquina (consertou, sem approval) fecha pela rodada de máquina.
+    ...(caso?.arquivo ? { passadaDeMaquina: `registrar-conferencia ${trazida.id} --rodada maquina --sessao <id da operária>` } : {}),
   });
 }
 
@@ -1322,7 +1419,8 @@ export function regraVigia(ctx) {
       perguntasDaVigia.push(["pergunta-da-filha", t, r, { sessao: pergunta.f.sessao ?? null, nonceTentativa: r.nonce, aviso, classe, trabalho, destinatario }]);
       continue;
     }
-    if (avisos.some(({ a }) => a.tipo === "FALHA")) {
+    // PASSADA fora do caso por arquivo não tem rodada de máquina que a feche: é falha.
+    if (avisos.some(({ a }) => a.tipo === "FALHA" || (a.tipo === "PASSADA" && !temCasoPorArquivo(ctx, t)))) {
       if (falhasDe(t.id) >= 1) perguntasDaVigia.push(["segunda-falha", t, r, registrar(t, r)]);
       else reabrir.set(t.id, { tentativa: r.tentativa, coberta: "nao", motivo: "falha-avisada" });
       continue;
@@ -1424,13 +1522,15 @@ export function regraFazerCondutora(ctx) {
   if (!emCurso(ctx) || !daCondutora.length) return null;
   const t = daCondutora[0];
   const sensivel = t.publicacao.length > 0 || t.protegida.length > 0;
-  if (sensivel && !cobertaPelaFase && pedeSimDeNovo(t, aprovacoes)) return perguntaSensivelDaFase(ctx, t, 0);
+  if (sensivel && !cobertaPelaFase && pedeSimParaAbrir(ctx, t, aprovacoes)) return perguntaSensivelDaFase(ctx, t, 0);
+  const semPergunta = sensivel && !cobertaPelaFase && pedeSimDeNovo(t, aprovacoes);
   return acao("fazer-condutora", t.id, 0, {
     fase: fase.id,
     task: t.id,
     posMerge: t.posMerge,
     publicacao: t.publicacao,
     simParaPublicar: pedeSimParaPublicar(ctx, t),
+    ...(semPergunta ? { avisoOperador: [avisoDeAbertura(t.id)] } : {}),
   });
 }
 

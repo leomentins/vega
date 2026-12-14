@@ -21,7 +21,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { abrir } from "../comando.mjs";
 import { carregar as carregarDestinatarios } from "../destinatarios.mjs";
 import { chaveDaApi, letraDoToken, prever, sombrear, TETO_MS, vetorDoItem } from "../sombra.mjs";
-import { pecasDuble, registroBancoDuble } from "./dubles.mjs";
+import { COORDENADAS_DE_TESTE, pecasDuble, registroBancoDuble } from "./dubles.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
@@ -108,9 +108,10 @@ function entrada({ sessao = "zz-test-sombra", numero = 7, paciente = false } = {
         {
           titulo: "qual teto de espera da previsao",
           contexto: "a medida da maquina deu 2,4 s no p95 com 350 tokens",
-          opcoes: [{ texto: "2 s" }, { texto: "manter o prompt curto" }, { texto: "5 s, esperando" }],
+          opcoes: [{ texto: "2 s", pro: "ganho", contra: "custo" }, { texto: "manter o prompt curto", pro: "ganho", contra: "custo" }, { texto: "5 s, esperando", pro: "ganho", contra: "custo" }],
           recomendada: "c",
           motivo: "cabe o bloco real",
+          coordenadas: COORDENADAS_DE_TESTE,
         },
       ],
     },
@@ -220,7 +221,7 @@ describe("a previsão em sombra (AC-VEGA19-6)", () => {
     ]) {
       const f = await servidorFalso({ status });
       try {
-        const r = await prever({ titulo: "t", itens: [{ numero: 1, opcoes: [{ letra: "a", texto: "x" }, { letra: "b", texto: "y" }] }] }, { endereco: f.endereco, naGpu: gpuSim });
+        const r = await prever({ titulo: "t", itens: [{ numero: 1, opcoes: [{ letra: "a", texto: "x", pro: "ganho", contra: "custo" }, { letra: "b", texto: "y", pro: "ganho", contra: "custo" }] }] }, { endereco: f.endereco, naGpu: gpuSim });
         assert.equal(r.motivo, motivo, `status ${status}`);
         assert.deepEqual(r.vetor, []);
       } finally {
@@ -232,7 +233,7 @@ describe("a previsão em sombra (AC-VEGA19-6)", () => {
   test("GPU que não deu para medir ⇒ erro, sem afirmar onde rodou e sem chamar", async () => {
     const f = await servidorFalso();
     try {
-      const r = await prever({ titulo: "t", itens: [{ numero: 1, opcoes: [{ letra: "a", texto: "x" }, { letra: "b", texto: "y" }] }] }, { endereco: f.endereco, naGpu: async () => null });
+      const r = await prever({ titulo: "t", itens: [{ numero: 1, opcoes: [{ letra: "a", texto: "x", pro: "ganho", contra: "custo" }, { letra: "b", texto: "y", pro: "ganho", contra: "custo" }] }] }, { endereco: f.endereco, naGpu: async () => null });
       assert.equal(r.motivo, "erro");
       assert.equal(r.onde, null);
       assert.equal(f.pedidos.length, 0);
@@ -245,7 +246,7 @@ describe("a previsão em sombra (AC-VEGA19-6)", () => {
     const f = await servidorFalso();
     try {
       const r = await prever(
-        { titulo: "t", itens: [{ numero: 1, opcoes: [{ letra: "a", texto: "x" }, { letra: "a", texto: "x de novo" }, { letra: "c", texto: "z" }] }] },
+        { titulo: "t", itens: [{ numero: 1, opcoes: [{ letra: "a", texto: "x", pro: "ganho", contra: "custo" }, { letra: "a", texto: "x de novo", pro: "ganho", contra: "custo" }, { letra: "c", texto: "z", pro: "ganho", contra: "custo" }] }] },
         { endereco: f.endereco, naGpu: gpuSim },
       );
       assert.equal(r.motivo, null);

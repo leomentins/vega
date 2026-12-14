@@ -1,20 +1,21 @@
 
 # Contrato de condução
 
-> **O que é.** O contrato do laço da condução em qualquer projeto: quem faz o quê, o que pede o "sim" do operador, onde uma sessão termina e quais botões o regulam. O procedimento de quem conduz é a skill `skills/conducao/SKILL.md`; o da operária, `references/brief-operaria.md`; o plano que o laço aceita, `references/conduzivel.md`.
+> **O que é.** O contrato do laço da condução em qualquer projeto: quem faz o quê, o que pede o "sim" do operador, onde uma sessão termina e quais botões o regulam. O procedimento de quem conduz é a skill `skills/conducao/SKILL.md`.
 >
-> **Onde mora cada coisa.** O valor de cada botão mora num lugar só, `scripts/conducao/botoes.mjs`, e este texto o cita, nunca o redefine. O que é de um projeto — operador, caminhos sensíveis, verbos de publicação, conferências declaradas — vem da declaração (`conducao` em `.vega/declaracao.json`) e do código dele, e a página do projeto o explica (o campo `pagina` da declaração).
+> **Onde mora cada coisa.** O que é de um projeto — operador, caminhos sensíveis, verbos de publicação, conferências declaradas — vem da declaração (`conducao` em `.vega/declaracao.json`) e do código dele, e a página do projeto (o campo `pagina`) o explica.
 
 ## Papéis
 
-- **Condutora** — uma viva por ciclo e uma por fase (shaping, planejamento, cada fase de execução, fechamento), criada pelo operador ou, na passagem, pela condutora anterior. Aperta o botão, e quem decide é o script: chama `conducao.mjs proximo`, executa exatamente a ação emitida, citando o nonce, e registra o que observou. Abre, avisa e arquiva as operárias, faz as tasks de estação `condutora`, traz trabalho para o ramo do ciclo e publica; empurra o ramo, se inscreve na proposta (em 3 níveis, a maestra) e lê CI, só da árvore dona da posse. Leva a pergunta ao operador na própria sessão. Na fronteira, grava a nota de passagem e cria a herdeira. Nunca roda git em árvore de operária.
+- **Condutora** — uma viva por ciclo e uma por fase (shaping, planejamento, cada fase de execução, fechamento), criada pelo operador ou, na passagem, pela condutora anterior. Aperta o botão, e quem decide é o script: chama `conducao.mjs proximo`, executa exatamente a ação emitida, citando o nonce, e registra o que observou. Abre, avisa e arquiva as operárias, faz as tasks de estação `condutora` e traz trabalho para o ramo do ciclo. Publica em 2 níveis; em 3 níveis manda à maestra a ponta e as migrations (`PUBLICAR`) e confere o `PUBLICADA` dela. Empurra o ramo, se inscreve na proposta (em 3 níveis, a maestra) e lê CI, só da árvore dona da posse. Leva a pergunta ao operador na própria sessão. Na fronteira, grava a nota de passagem e cria a herdeira. Nunca roda git em árvore de operária.
 - **Operária** (a filha) — uma sessão por tentativa de task, nascida no ambiente de quem a cria: mesmo usuário, mesmas capacidades e guards. Faz a task, roda a Verificação, carimba o parecer e empurra só para a referência de tentativa. O aviso é a primeira linha da resposta final, repetida por mensagem e pela referência de aviso. Não publica, não empurra o ramo do ciclo, não se arquiva e não usa `--no-verify`.
+- **Maestra (3 níveis), e o sim aprendido** — ao ouvir "não me pergunte mais" ou "sempre me pergunte isto", mostra o alcance por extenso, abre a pergunta de confirmação e anota por `estado.mjs sim anotar --pergunta <p-…>` só com ela respondida por quem prova; lista e revoga por `estado.mjs sim listar|revogar`. O que é do médico nunca entra, e o que não volta só segue pelo nome do caso (`references/maestra.md` §O sim aprendido).
 - **Operador** — o papel que a declaração do adaptador nomeia em `operadores`. Dá o "sim" numa pergunta registrada, de origem `digitado`, `digitado-no-hub-conferido` ou `repasse-hub` (§A resposta que chega por outra sessão); `agente` nunca autoriza. O que ele já decidiu não volta como pergunta: os casos consentidos moram em `consentimento.mjs`, publicação nunca entre eles. Faz à mão a task `workstation`, a menos que entregue o passo a quem conduz.
 
 ## O que pede o "sim" do operador
 
-1. **Ciclo e fase** — um "sim" na fase de partida, gravado pelo `autorizar-ciclo --pergunta`, vale para as fases seguintes e para o re-plano commitado depois dele (§Re-plano dentro da fase); fora disso, o re-plano pergunta (`plano-mudou`, `reaberta`). O que cita em `Replano-Pergunta` a resposta que o pediu vale como o sim. Herança só com origem humana nessa pergunta, aberta com `ponteiro` `autorizar-ciclo:F<n>` (ou a parada citada), um item, `--sim` = texto da opção escolhida, uso único.
-2. **Task sensível** — publica ou toca caminho sensível do adaptador: o sim do ciclo a cobre em toda fase e tentativa. Fora do sim da própria fase, pergunta de novo (`task-sensivel`, uma vez por fase, com as pendentes pelo nome) só a de dado de paciente ou caminho clínico, ou a que publica alterando o existente — só a anotação `**Publicação:**` aditiva a dispensa.
+1. **Ciclo e fase** — um "sim" na fase de partida, gravado pelo `autorizar-ciclo --pergunta`, vale para as fases seguintes e para o re-plano commitado depois dele (§Re-plano dentro da fase); fora disso, o re-plano pergunta (`plano-mudou`, `reaberta`). O que cita em `Replano-Pergunta` a resposta que o pediu vale como o sim. Herança só com origem humana nessa pergunta, aberta com `ponteiro` `autorizar-ciclo:F<n>` (ou a parada citada), um item com as quatro coordenadas ([[conceito/coordenadas]]), `--sim` = texto da opção escolhida, uso único.
+2. **Task sensível** — publica ou toca caminho sensível do adaptador: o sim do ciclo a cobre em toda fase e tentativa. Fora do sim da própria fase, pergunta de novo (`task-sensivel`, uma vez por fase, com as pendentes pelo nome) só a de dado de paciente ou caminho clínico; a que publica alterando o existente abre e avisa (`publicacao-que-altera-na-abertura`).
 3. **Trazer com alcance** — o trazer não pergunta por arquivo da faixa, dentro ou fora dos Outputs; cada arquivo de fora vira linha do relato e fica no registro `trazida`, com o canonico à parte. Pede o "sim" só o caminho clínico fora dos Outputs, o que define a parada de publicação, mesmo declarado (`define-a-parada`), e a integridade da faixa e da ponta.
 4. **Conferência que só menciona publicação** — o `registrar-conferencia` recusa com `publicacao-pendente`, e o "sim" libera `nao-se-aplica`.
 5. **Conferência do operador** — task que a declara pede o sim ou o não dele ao resultado, por pergunta ou pelo arquivo que o caso declara; o não abre a rodada seguinte, sem contar falha.
@@ -29,6 +30,10 @@ Parada calibrada (`calibracao.mjs`) segue sozinha: `aposentar --nonce`, a opçã
 O trazer grava cada caso abaixo com o texto da linha, byte a byte. A linha `**Consentimentos:**` do canonico só restringe: `` `<caso>` → pergunta `` devolve o caso; `` `<caso>` → D-… `` grava aquela decisão. Seção ausente ou repetida: os casos perguntam.
 
 **Padrão da fábrica:** Em todo ciclo, o trazer não pergunta ao operador por `tela-dos-steps` nem por arquivo da faixa que não seja caminho clínico fora dos Outputs ou o que define a parada de publicação.
+
+**Conserto de migration do ciclo:** Só avisa o conserto, sob carimbo aprovado sem crítico, de migration que o ciclo criou antes e não publicou.
+
+**Migration renumerada:** Só avisa a migration dos Outputs criada com o mesmo nome e timestamp maior.
 
 Caminho que uma decisão do canonico cita junto com a task, na mesma oração e sem negação, segue sem pergunta (`decisao-registrada-da-task`), gravando o corpo dela.
 

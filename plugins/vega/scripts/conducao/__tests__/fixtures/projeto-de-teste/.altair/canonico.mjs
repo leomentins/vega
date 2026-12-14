@@ -100,6 +100,8 @@ export default Object.freeze({
     raiz: ".agents/ciclo",
     /** O plano vivo do ciclo; o arquivado (`closed/`) nunca. */
     casa: (caminho, ciclo) => caminho.endsWith(`/${ciclo}/canonico.md`) && !caminho.includes("/closed/"),
+    /** O canonico arquivado do ciclo (`<track>/closed/<id>/`): a vigia de fora o lê como ciclo encerrado. */
+    arquivado: (caminho, ciclo) => caminho.endsWith(`/closed/${ciclo}/canonico.md`),
     ler(texto) {
       const parsed = parseHeadings(texto);
       const { phases, tasks } = parseTasks(parsed);
@@ -119,6 +121,9 @@ export default Object.freeze({
     "db/migrations/**",
     "db/funcoes/**",
   ]),
+
+  /** As migrations: o conserto, sob carimbo, da que o ciclo criou e não publicou segue com aviso. */
+  migracoes: Object.freeze(["db/migrations/**"]),
 
   /** O que define a parada de publicação no projeto, somado ao que o motor guarda (`.vega/**`, `.altair/**`). */
   definemAParada: Object.freeze(["**/hooks/gate-de-publicacao.js", "**/liberacao-da-publicacao.mjs", "db/scripts/**"]),

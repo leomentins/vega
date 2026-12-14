@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { lerAdaptador } from "../adaptador.mjs";
 import { arquivoDoLog, lerLog, validarLinha } from "../log-eventos.mjs";
 import { PONTEIRO_DO_AUTORIZAR } from "../consentimento.mjs";
-import { DESTINATARIOS_DA_CONDUCAO, ErroPergunta, EVENTO, PONTEIRO_DA_PARADA, comPergunta, decisaoDe, foiConstruida, formaDe, gravar, perguntar, ponteiroDa } from "../pergunta.mjs";
+import { DESTINATARIOS_DA_CONDUCAO, ErroPergunta, EVENTO, PONTEIRO_DA_PARADA, comPergunta, coordenadasDoMotivo, decisaoDe, foiConstruida, formaDe, gravar, perguntar, ponteiroDa } from "../pergunta.mjs";
 import { criarPergunta } from "../../pergunta/forma.mjs";
 import * as verbos from "../verbos.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
@@ -61,7 +61,8 @@ const FALSO = {
 describe("construtor único", () => {
   test("a forma que a maestra lê não muda: acao perguntar, motivo e os campos do chamador", () => {
     const p = perguntar({ acao: "trazida", motivo: "conflito", ciclo: CICLO, task: "T1", tentativa: 2 });
-    assert.deepEqual(p, { acao: "perguntar", motivo: "conflito", ciclo: CICLO, task: "T1", tentativa: 2 });
+    // Desde a T4 do VEGA-39 a saída leva também as coordenadas do motivo; os campos de antes não mudam.
+    assert.deepEqual(p, { acao: "perguntar", motivo: "conflito", ciclo: CICLO, task: "T1", tentativa: 2, coordenadas: coordenadasDoMotivo("conflito") });
     assert.ok(foiConstruida(p));
     assert.ok(!foiConstruida({ ...p }), "cópia à mão não conta como construída");
   });
@@ -362,7 +363,7 @@ describe("ponteiro da parada registrada", () => {
   });
 
   test("a forma da pergunta aceita o ponteiro como vem, inclusive com o motivo mais longo", () => {
-    const p = perguntar({ motivo: `${"m".repeat(199)}+`, ciclo: CICLO, numero: 4, opcoes: [{ id: "a", texto: "x" }, { id: "b", texto: "y" }], recomendada: "a" });
+    const p = perguntar({ motivo: `${"m".repeat(199)}+`, ciclo: CICLO, numero: 4, opcoes: [{ id: "a", texto: "x", pro: "ganho", contra: "custo" }, { id: "b", texto: "y", pro: "ganho", contra: "custo" }], recomendada: "a" });
     const forma = formaDe(p, { sessao: "s-teste", has_patient_data: false });
     const opcoes = { destinatarios: DESTINATARIOS_DA_CONDUCAO, Erro: ErroPergunta };
     assert.doesNotThrow(() => criarPergunta({ ...forma, ponteiro: ponteiroDa(p) }, opcoes));

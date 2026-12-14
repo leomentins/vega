@@ -10,7 +10,7 @@
  *   cabeçalho `**Decisão de engenharia — <assunto>**` (o mandato da rota `para`:
  *   engenharia · societária · clínico-regulatória) (plural com mais de um
  *   item, nunca contagem), itens `Dk.`, opções em lista — tabela
- *   `Opção | Pró | Contra` só no item cujas opções levam pró e contra —,
+ *   `Opção | Pró | Contra` em todo item fora do julgamento de tela (pró e contra obrigatórios; a pergunta de esquema antigo, sem eles, sai em lista) —,
  *   `→ Recomendo (x) — motivo`, `_Decide:_ <titular>` no item que foge do papel do
  *   cabeçalho, fecho `Diz Dk[-…-Dn] e a letra, ou texto livre, para eu
  *   seguir.` e uma chave escondida por item
@@ -59,15 +59,19 @@ export const ROTULOS_PADRAO = Object.freeze({
 });
 
 /**
- * O recibo da decisão de Vega (D-VEGA19-55): Vega nunca pergunta ao operador o que decide por
+ * O recibo da decisão do agente (D-VEGA19-55): o agente nunca pergunta ao operador o que decide por
  * delegação; a decisão sai numa linha, não num bloco. `titular` é quem delegou (nome ou handle),
- * `regra` a regra que cobre o caso.
+ * `regra` a regra que cobre o caso, `modelo` o id do modelo que decidiu (opcional: ausente ou vazio,
+ * o recibo diz só "o agente").
  */
-export function reciboDeVega({ titular, regra }) {
+export function reciboDoAgente({ titular, regra, modelo = null }) {
   for (const [campo, v] of [["titular", titular], ["regra", regra]]) {
     if (typeof v !== "string" || !v.trim() || /[\r\n]/.test(v)) throw new ErroForma(`recibo.${campo}: esperado texto de uma linha`);
   }
-  return `Decidido por Vega, por delegação de ${titular.trim()} (${regra.trim()})`;
+  const semModelo = modelo === null || modelo === undefined || (typeof modelo === "string" && !modelo.trim());
+  if (!semModelo && (typeof modelo !== "string" || /[\r\n]/.test(modelo))) throw new ErroForma("recibo.modelo: esperado texto de uma linha");
+  const agente = semModelo ? "agente" : `agente ${modelo.trim()}`;
+  return `Decidido pelo ${agente}, por delegação de ${titular.trim()} (${regra.trim()})`;
 }
 
 /**
@@ -142,7 +146,8 @@ function renderizarItem(item, papel, { superficie, teto, tabela, plano }) {
     if (extra.length) linhas.push(...extra, "");
   }
   if (item.contexto) linhas.push(item.contexto);
-  const comTabela = item.opcoes.some((o) => o.pro !== null);
+  // Pró e contra obrigatórios fora do julgamento de tela (VEGA-39 T18): a tabela é a forma padrão.
+  const comTabela = !item.julgamentoDeTela && item.opcoes.some((o) => o.pro !== null);
   if (comTabela) {
     if (item.contexto) linhas.push("");
     linhas.push("| Opção | Pró | Contra |", "|---|---|---|");
@@ -203,12 +208,14 @@ function nativoDe(pergunta, teto) {
  * - `rotulos` · `destinatarios` · `tabela` — a camada da empresa (cabeçalhos por mandato, papéis, titulares); sem `tabela`, o `_Decide:_` cai no id do papel (a camada não é importada aqui: ciclo com a forma);
  * - `achado` — pergunta sobre achado: o bloco leva `LINHA_DE_ACHADO` antes do fecho.
  */
-export function renderizar(entrada, { superficie = "conversa", chave = null, plano = null, teto = TETO_CELULA, rotulos = ROTULOS_PADRAO, destinatarios, tabela = null, achado = false } = {}) {
+export function renderizar(entrada, { superficie = "conversa", chave = null, plano = null, teto = TETO_CELULA, rotulos = ROTULOS_PADRAO, destinatarios, tabela = null, achado = false, especies = null } = {}) {
   if (!SUPERFICIES.has(superficie)) throw new ErroForma(`superficie: esperado ${[...SUPERFICIES].join(" | ")}`);
   if (typeof achado !== "boolean") throw new ErroForma("achado: esperado booleano");
   if (plano && superficie !== "plano") throw new ErroForma("plano: só na superfície plano");
   if (!(Number.isInteger(teto) && teto >= 8)) throw new ErroForma("teto: esperado inteiro >= 8");
-  const pergunta = criarPergunta(entrada, destinatarios ? { destinatarios } : undefined);
+  // As espécies do projeto (VEGA-39 T4) seguem com a pergunta: sem elas, a coordenada com espécie
+  // própria (`tela/C4`) que o `abrir` aceitou recusaria aqui, na releitura da forma.
+  const pergunta = criarPergunta(entrada, { ...(destinatarios ? { destinatarios } : {}), ...(especies ? { especies } : {}) });
   const r = rotuloDe(pergunta.rota.para.mandato, rotulos);
   const cab = `**${pergunta.itens.length === 1 ? r.singular : r.plural} — ${pergunta.assunto}**`;
   const linhas = [cab, ""];

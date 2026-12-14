@@ -252,17 +252,17 @@ test("re-plano pré-autorizado: o que herda e o que segue perguntando, por tabel
   }
 });
 
-test("depois da pré-autorização a task com sim próprio pede o dela (D18a), também depois de herança de ruling gravada em cima", (t) => {
+test("depois da pré-autorização a task que publica alterando o existente abre sem pergunta pelo caso gravado, também depois de herança de ruling gravada em cima", (t) => {
   const r = novoRepo(t, canonico([{ id: "F1", tasks: [task("T1"), task("T2")] }]));
   r.autorizarCiclo("F1");
   const sha = r.replanejar(...T1_PUBLICA, `${CICLO}-F1/T1 — ajusta a T1`);
   herdarPreautorizado(r, "F1", sha);
-  // A herança pré-autorizada cobre como o sim do ciclo, não como o da fase: a task com sim próprio
-  // (publicação que altera) segue pedindo o dela, uma vez por task.
+  // A herança pré-autorizada cobre como o sim do ciclo, não como o da fase; a task que só publica
+  // alterando o existente abre sem pergunta pelo caso `publicacao-que-altera-na-abertura` que a
+  // herança gravou (hotfix de 28/11/2026): abrir não publica, e a publicação pergunta no trazer.
   const p = r.proximo();
-  assert.equal(p.acao, "perguntar", JSON.stringify(p));
-  assert.equal(p.motivo, "task-sensivel");
-  assert.equal(p.porque, "publicacao-que-altera");
+  assert.equal(p.acao, "abrir", JSON.stringify(p));
+  assert.ok((p.avisoOperador ?? []).some((l) => /^T1 abre sem pergunta/.test(l)), JSON.stringify(p));
   // Re-plano de ruling que não muda classe: herda pelo ruling, apontando o mesmo sim do ciclo.
   r.replanejar("- **Inputs:** `README.md`\n- **Outputs:** `src/t2.mjs`", "- **Inputs:** T1\n- **Outputs:** `src/t2.mjs`", `${CICLO}-F1/D-TESTE1-7 — re-plano de T2: depende da T1`);
   const h = r.proximo();
@@ -270,8 +270,9 @@ test("depois da pré-autorização a task com sim próprio pede o dela (D18a), t
   assert.equal(h.origem, "replano", "a segunda herança é a do ruling, apontando o mesmo sim");
   const v = r.cli("herdar-autorizacao", "F1", "--nonce", h.nonce);
   assert.equal(v.status, 0, v.stderr);
-  // A herança de ruling gravada depois da pré-autorizada não devolve a cobertura da fase.
+  // A herança de ruling gravada depois da pré-autorizada não devolve a cobertura da fase, e o caso
+  // gravado na primeira herança segue valendo para a T1.
   const q = r.proximo();
-  assert.equal(q.acao, "perguntar", JSON.stringify(q));
-  assert.equal(q.motivo, "task-sensivel", "a T1 de sim próprio, nascida no re-plano pré-autorizado, segue pedindo o dela");
+  assert.equal(q.acao, "abrir", JSON.stringify(q));
+  assert.equal(q.cobertasPelaFase, undefined);
 });

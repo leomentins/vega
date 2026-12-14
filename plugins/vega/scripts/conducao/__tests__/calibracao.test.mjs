@@ -24,10 +24,11 @@ import {
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 /** O que define a parada no adaptador de fixture: o histórico o carrega, como `carregarHistorico`. */
 const DEFINEM_DA_FIXTURE = Object.freeze(["**/hooks/gate-de-publicacao.js", "**/liberacao-da-publicacao.mjs", "db/scripts/**"]);
-const historicoDe = (h) => historicoPuro({ definemAParada: DEFINEM_DA_FIXTURE, ...h });
+// O adaptador de fixture declara as instruções de sessão: nenhuma além das do núcleo (VEGA-39 T11).
+const historicoDe = (h) => historicoPuro({ definemAParada: DEFINEM_DA_FIXTURE, instrucoes: [], ...h });
 
 const CANONICO = ".agents/ciclo/vega/VEGA-20-dieta-da-fabrica/canonico.md";
-const LIMPA = Object.freeze({ publicacao: [], protegida: [], simProprio: null, caminhos: [".claude/skills/vega/scripts/conducao/regras.mjs"], tipo: "trazer", estacao: "servidor" });
+const LIMPA = Object.freeze({ publicacao: [], protegida: [], simProprio: null, caminhos: ["src/regras.mjs"], tipo: "trazer", estacao: "servidor" });
 
 let relogio = Date.parse("2026-11-01T12:00:00Z");
 let contador = 0;

@@ -30,6 +30,8 @@ const phiDoProjeto = (entrada) => (DOCUMENTO.test(entrada.corpo ?? "") ? { recus
 const CODIGO = { caminhosProtegidos: [], telasProtegidasDosSteps: [], foraDasTelasDosSteps: [], alcanceDosHooks: [], definemAParada: ["**/hooks/gate-de-publicacao.js", "**/liberacao-da-publicacao.mjs", "db/scripts/**"] };
 const alcance = (caminhos, globs) => caminhos.filter((x) => casaAlgum(x, globs));
 const MOTOR = ".claude/skills/vega/scripts/conducao";
+// Módulo comum, fora do motor da condução, que segue perguntando desde a D37c (VEGA-39 T11).
+const COMUM = ".claude/skills/x/scripts/modulo";
 const CANONICO = ".agents/ciclo/vega/X-1/canonico.md";
 const trazer = (caminhos, outputs, extra = {}) => decidirNoTrazer({ caminhos, canonico: CANONICO, outputs, alcance, codigo: CODIGO, ...extra });
 
@@ -59,7 +61,7 @@ test("pergunta repetida do mesmo tipo segue sem perguntar e registra", () => {
     assert.equal(lidos[0].sim, "sim, pode trazer");
     // D-VEGA20-26: o trazer não para pelo hook, e não há o que repetir nele; a regra da repetição segue
     assert.deepEqual(trazer([HOOK_COMUM], [], { codigo: HOOKS, consentimentos: lidos, ciclo: "X-1", fase: "F3" }).motivos, []);
-    const repete = (consentimentos, fase) => c.seguePorRepeticao({ consentimentos, ciclo: "X-1", fase, tipo: "trazer", motivo: "alcance-dos-hooks", caminhos: [HOOK_COMUM] });
+    const repete = (consentimentos, fase) => c.seguePorRepeticao({ instrucoes: [], consentimentos, ciclo: "X-1", fase, tipo: "trazer", motivo: "alcance-dos-hooks", caminhos: [HOOK_COMUM] });
     // tipo novo na fase: sobe uma vez
     assert.equal(repete([], "F3"), null);
     // mesmo tipo e motivo já respondido: segue e registra o caso com o sim de origem
@@ -86,9 +88,9 @@ test("pergunta repetida do mesmo tipo segue sem perguntar e registra", () => {
 test("pergunta repetida com caminho que sempre pergunta segue perguntando", () => {
   const motivo = "alcance-dos-hooks";
   const respondida = { ...RESPOSTA, sha: "b".repeat(40), motivo };
-  const pergunta = (caminhos) => c.seguePorRepeticao({ consentimentos: [respondida], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo, caminhos });
+  const pergunta = (caminhos) => c.seguePorRepeticao({ instrucoes: [], consentimentos: [respondida], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo, caminhos });
   // controle: caminho comum, mesmo tipo e motivo já respondidos ⇒ segue
-  assert.equal(pergunta([`${MOTOR}/verbos.mjs`])?.sha, respondida.sha);
+  assert.equal(pergunta([`${COMUM}/verbos.mjs`])?.sha, respondida.sha);
   for (const caminho of [
     ".claude/settings.json",
     ".claude/settings.local.json",
@@ -102,7 +104,7 @@ test("pergunta repetida com caminho que sempre pergunta segue perguntando", () =
     ".claude/scripts/estacao/linux/instalar-vigia-de-fora.sh",
     ".claude/skills/vega/hooks/lib/sessao-operaria.js",
   ]) {
-    assert.equal(pergunta([`${MOTOR}/verbos.mjs`, caminho]), null, caminho);
+    assert.equal(pergunta([`${COMUM}/verbos.mjs`, caminho]), null, caminho);
   }
   // pelo `trazer` (D-VEGA20-26): settings que não registra o gate não para, nem por repetição; vai ao relato
   const hooks = { ...CODIGO, alcanceDosHooks: [".claude/**"] };
@@ -117,11 +119,11 @@ test("repetição sem caminhos pergunta", () => {
   const respondida = { ...RESPOSTA, sha: "c".repeat(40), motivo };
   const base = { consentimentos: [respondida], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo };
   // controle: com a lista (mesmo vazia), o mesmo tipo e motivo já respondidos seguem
-  assert.equal(c.seguePorRepeticao({ ...base, caminhos: [`${MOTOR}/verbos.mjs`] })?.sha, respondida.sha);
-  assert.equal(c.seguePorRepeticao({ ...base, caminhos: [] })?.sha, respondida.sha);
+  assert.equal(c.seguePorRepeticao({ instrucoes: [], ...base, caminhos: [`${COMUM}/verbos.mjs`] })?.sha, respondida.sha);
+  assert.equal(c.seguePorRepeticao({ instrucoes: [], ...base, caminhos: [] })?.sha, respondida.sha);
   // sem a lista, ou com não-lista: pergunta, nunca repete sem conferir
   for (const caminhos of [undefined, null, "x.mjs", { 0: "x.mjs" }]) {
-    assert.equal(c.seguePorRepeticao({ ...base, caminhos }), null, String(caminhos));
+    assert.equal(c.seguePorRepeticao({ instrucoes: [], ...base, caminhos }), null, String(caminhos));
   }
   assert.equal(c.seguePorRepeticao(base), null, "caminhos ausente");
 });
@@ -129,12 +131,12 @@ test("repetição sem caminhos pergunta", () => {
 test("motivo de integridade nunca segue por repetição", () => {
   for (const motivo of c.MOTIVOS_DE_INTEGRIDADE) {
     const respondida = { ...RESPOSTA, sha: "a".repeat(40), motivo };
-    assert.equal(c.seguePorRepeticao({ consentimentos: [respondida], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo }), null, motivo);
+    assert.equal(c.seguePorRepeticao({ instrucoes: [], consentimentos: [respondida], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo }), null, motivo);
   }
   // publicação também nunca entra
   const pub = { ...RESPOSTA, tipo: "publicacao", motivo: "publicar" };
-  assert.equal(c.seguePorRepeticao({ consentimentos: [pub], ciclo: "X-1", fase: "F3", tipo: "publicacao", motivo: "publicar" }), null);
-  assert.equal(c.seguePorRepeticao({ consentimentos: [{ ...RESPOSTA, tipo: "task-sensivel" }], ciclo: "X-1", fase: "F3", tipo: "task-sensivel", motivo: RESPOSTA.motivo }), null);
+  assert.equal(c.seguePorRepeticao({ instrucoes: [], consentimentos: [pub], ciclo: "X-1", fase: "F3", tipo: "publicacao", motivo: "publicar" }), null);
+  assert.equal(c.seguePorRepeticao({ instrucoes: [], consentimentos: [{ ...RESPOSTA, tipo: "task-sensivel" }], ciclo: "X-1", fase: "F3", tipo: "task-sensivel", motivo: RESPOSTA.motivo }), null);
 });
 
 test("publicação do ciclo vale só no ciclo em que foi gravada", () => {
@@ -147,7 +149,7 @@ test("publicação do ciclo vale só no ciclo em que foi gravada", () => {
   assert.equal(c.simDaPublicacaoDoCiclo({ consentimentos: [resposta], ciclo: "X-1" }), null);
   assert.equal(c.simDaPublicacaoDoCiclo({ ciclo: "X-1" }), null);
   // A publicação segue fora da repetição: o caso próprio não vira pergunta repetida.
-  assert.equal(c.seguePorRepeticao({ consentimentos: [primeira], ciclo: "X-1", fase: "F3", tipo: "publicacao", motivo: "publicar", caminhos: [] }), null);
+  assert.equal(c.seguePorRepeticao({ instrucoes: [], consentimentos: [primeira], ciclo: "X-1", fase: "F3", tipo: "publicacao", motivo: "publicar", caminhos: [] }), null);
 
   // O gate só aceita o sim que está no corpo da conferência publicada, no git.
   const gate = c.gateDaConferenciaPublicada("Publicada com o sim do operador: pode publicar\n\nConferida pelo operador: sim");
@@ -175,7 +177,7 @@ test("settings declarado em Outputs ainda pergunta", () => {
     const r = trazer([p], [p]);
     assert.deepEqual([r.motivos, r.consentidos], [[], []], p);
     const respondida = { ...RESPOSTA, sha: "d".repeat(40) };
-    assert.equal(c.seguePorRepeticao({ consentimentos: [respondida], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo: RESPOSTA.motivo, caminhos: [p] }), null, p);
+    assert.equal(c.seguePorRepeticao({ instrucoes: [], consentimentos: [respondida], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo: RESPOSTA.motivo, caminhos: [p] }), null, p);
   }
   for (const p of [".claude/settings.json", ".claude/settings.local.json"])
     assert.deepEqual(trazer([p], [p], { registraAParada: () => true }).motivos, [{ motivo: "define-a-parada", caminhos: [p] }], p);
@@ -196,7 +198,7 @@ function seguePerguntando(p) {
   assert.deepEqual(r.consentidos, [], `${p} não devia virar consentimento`);
   const motivo = esperado[0]?.motivo ?? "alcance-dos-hooks";
   const respondida = { ...RESPOSTA, sha: "d".repeat(40), motivo };
-  assert.equal(c.seguePorRepeticao({ consentimentos: [respondida], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo, caminhos: [p] }), null, `${p} não devia repetir`);
+  assert.equal(c.seguePorRepeticao({ instrucoes: [], consentimentos: [respondida], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo, caminhos: [p] }), null, `${p} não devia repetir`);
   const rep = trazer([p], [p], { consentimentos: [respondida], ciclo: "X-1", fase: "F3" });
   assert.deepEqual(rep.motivos, esperado, `${p} de novo no trazer`);
   assert.ok(!rep.consentidos.some((x) => x.caso === c.CASOS.perguntaRepetida), `${p} virou pergunta repetida`);
@@ -343,7 +345,11 @@ test("todo registro de hook e todo despachante de guard seguem perguntando", (t)
   }
   // o corpo de guard registrado segue com quem conduz (16a)
   if (naFonte) assert.ok(unicos.has(".claude/hooks/publicacao-gate.js"), "publicacao-gate.js devia estar registrado como guard único");
-  for (const g of unicos) assert.ok(!casaAlgum(g, c.SEGUEM_PERGUNTANDO), `${g} é corpo de guard e não devia seguir perguntando`);
+  // — salvo as quatro peças do freio da D37c (T11 do VEGA-39), que perguntam sempre
+  for (const g of unicos) {
+    if (casaAlgum(g, c.FREIO_DA_D37C)) { seguePerguntando(g); continue; }
+    assert.ok(!casaAlgum(g, c.SEGUEM_PERGUNTANDO), `${g} é corpo de guard e não devia seguir perguntando`);
+  }
 });
 
 test("caminhos que desligam gate de segredo, revisão ou dono seguem perguntando", () => {
@@ -366,8 +372,11 @@ test("caminhos que desligam gate de segredo, revisão ou dono seguem perguntando
     const r = trazer([p], []);
     assert.deepEqual([r.motivos, r.foraDosOutputs], [[], [p]], p);
   }
-  // controle: o motor de consentimento é corpo e fica com quem conduz (16a)
-  for (const p of [`${MOTOR}/consentimento.mjs`, `${MOTOR}/verbos.mjs`, ".github/scripts-x/y.mjs"]) {
+  // D37c do VEGA-20 (VEGA-39 T11): o motor da condução governa o freio e segue perguntando; o
+  // teste dele não (acompanha o código)
+  for (const p of [`${MOTOR}/consentimento.mjs`, `${MOTOR}/verbos.mjs`]) seguePerguntando(p);
+  // controle: o que só parece com a lista não entra
+  for (const p of [".github/scripts-x/y.mjs", `${MOTOR}/__tests__/verbos.test.mjs`]) {
     assert.ok(!casaAlgum(p, c.SEGUEM_PERGUNTANDO), `${p} não devia seguir perguntando`);
   }
 });
@@ -413,7 +422,9 @@ test("configuração e registro de hook de cada host seguem perguntando", () => 
     assert.deepEqual([r.motivos, r.foraDosOutputs], [[], [p]], p);
   }
   // controle: globs neutros de host — a configuração de produto e o json comum de hooks não entram
-  for (const p of ["supabase/config.toml", "app/servico/supabase/config.toml", ".codex/hooks/lib/x.json", "apps/x/hooks/y.json", "x/.codex/config.toml"]) {
+  // (`.<host>/hooks/<sub>/*.json` entrou na T11 do VEGA-39: registro de hook numa subpasta, T38/3 do VEGA-37)
+  seguePerguntando(".codex/hooks/lib/x.json");
+  for (const p of ["supabase/config.toml", "app/servico/supabase/config.toml", "apps/x/hooks/y.json", "x/.codex/config.toml"]) {
     assert.ok(!casaAlgum(p, c.SEGUEM_PERGUNTANDO), `${p} não devia seguir perguntando`);
   }
 });
@@ -429,7 +440,7 @@ test("instrução de sessão declarada em Outputs segue perguntando", () => {
     assert.deepEqual([r.motivos, r.consentidos], [[], []], p);
     const respondida = { ...RESPOSTA, sha: "c".repeat(40), motivo: "superficie-de-instrucao" };
     assert.equal(
-      c.seguePorRepeticao({ consentimentos: [respondida], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo: "superficie-de-instrucao", caminhos: [p], instrucoes }),
+      c.seguePorRepeticao({ instrucoes: [], consentimentos: [respondida], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo: "superficie-de-instrucao", caminhos: [p], instrucoes }),
       null,
       `${p} não devia repetir`,
     );
@@ -441,11 +452,15 @@ test("instrução de sessão declarada em Outputs segue perguntando", () => {
 });
 
 test("pergunta repetida não vale para caminho clínico nem canonico do ciclo", () => {
-  const motivos = ["canonico-do-ciclo", "caminho-clinico-fora-dos-outputs", "define-a-parada"];
+  // `define-a-parada` saiu da lista (D-VEGA39-33): repete pelo motivo; o caminho que segue perguntando ainda barra.
+  const motivos = ["canonico-do-ciclo", "caminho-clinico-fora-dos-outputs", "link-simbolico"];
   assert.deepEqual([...c.MOTIVOS_QUE_NUNCA_REPETEM], motivos);
+  const daParada = { ...RESPOSTA, sha: "7".repeat(40), motivo: "define-a-parada" };
+  assert.equal(c.seguePorRepeticao({ instrucoes: [], consentimentos: [daParada], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo: "define-a-parada", caminhos: ["db/scripts/x.mjs"] })?.sha, daParada.sha);
+  assert.equal(c.seguePorRepeticao({ instrucoes: [], consentimentos: [daParada], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo: "define-a-parada", caminhos: [".vega/x.mjs"] }), null);
   for (const motivo of motivos) {
     const respondida = { ...RESPOSTA, sha: "e".repeat(40), motivo };
-    assert.equal(c.seguePorRepeticao({ consentimentos: [respondida], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo, caminhos: [] }), null, motivo);
+    assert.equal(c.seguePorRepeticao({ instrucoes: [], consentimentos: [respondida], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo, caminhos: [] }), null, motivo);
   }
   // pelo trazer (D-VEGA20-26): o canonico não pergunta mais; vai ao relato à parte, sem repetição
   const canonico = { ...RESPOSTA, sha: "f".repeat(40), motivo: "canonico-do-ciclo" };
@@ -460,13 +475,13 @@ test("pergunta repetida não vale para caminho clínico nem canonico do ciclo", 
   assert.ok(!doClinico.consentidos.some((x) => x.caso === c.CASOS.perguntaRepetida));
   // controle: motivo que repete, com a mesma resposta na fase, segue
   const hook = { ...RESPOSTA, sha: "8".repeat(40), motivo: "alcance-dos-hooks" };
-  assert.equal(c.seguePorRepeticao({ consentimentos: [hook], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo: "alcance-dos-hooks", caminhos: [HOOK_COMUM] })?.sha, hook.sha);
+  assert.equal(c.seguePorRepeticao({ instrucoes: [], consentimentos: [hook], ciclo: "X-1", fase: "F3", tipo: "trazer", motivo: "alcance-dos-hooks", caminhos: [HOOK_COMUM] })?.sha, hook.sha);
 });
 
 test("teste fora dos Outputs que acompanha o código do plano segue sem perguntar", () => {
-  const codigo = `${MOTOR}/regras.mjs`;
-  const teste = `${MOTOR}/__tests__/regras.test.mjs`;
-  const contrato = `${MOTOR}/contrato-atual.md`;
+  const codigo = `${COMUM}/regras.mjs`;
+  const teste = `${COMUM}/__tests__/regras.test.mjs`;
+  const contrato = `${COMUM}/contrato-atual.md`;
   // D-VEGA20-26: o trazer não pergunta e não grava caso; o teste e o contrato vão ao relato
   const r = trazer([codigo, teste, contrato], [codigo]);
   assert.deepEqual([r.motivos, r.consentidos], [[], []]);

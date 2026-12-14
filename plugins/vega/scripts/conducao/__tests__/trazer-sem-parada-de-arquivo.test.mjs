@@ -311,6 +311,28 @@ const CASOS = [
     },
   },
   {
+    // Hotfix conducao-paradas-evitaveis (LABS-24, D43/D44): a condutora que precisa dos arquivos da
+    // tentativa para o re-plano os lê pelo verbo, que só lê — o marcador local fica, nenhuma busca
+    // sobra, e o clínico fora dos Outputs vem em `protegidosForaDosOutputs` para o re-plano declarar.
+    nome: "arquivos-da-tentativa lista o clinico fora dos Outputs sem tocar a referencia local",
+    rodar: (a) => {
+      const local = `refs/conducao-local/${CICLO}/T44/1`;
+      const antes = a.g("rev-parse", local);
+      const ponta = a.filhaTrabalha("T44", { "src/t44.mjs": "x\n", [CLINICO]: "select 1;\n", "docs/nota.md": "n\n" });
+      const s = a.ok("arquivos-da-tentativa", "T44", "--tentativa", "1");
+      assert.equal(s.acao, "arquivos-da-tentativa", JSON.stringify(s));
+      assert.equal(s.marcador, antes);
+      assert.equal(s.ponta, ponta);
+      assert.deepEqual([...s.caminhos].sort(), [CLINICO, "docs/nota.md", "src/t44.mjs"].sort());
+      assert.deepEqual([...s.foraDosOutputs].sort(), [CLINICO, "docs/nota.md"].sort());
+      assert.deepEqual(s.protegidosForaDosOutputs, [CLINICO]);
+      assert.equal(a.g("rev-parse", local), antes, "o marcador local não muda");
+      assert.equal(a.g("for-each-ref", "--format=%(refname)", `refs/conducao-busca/${CICLO}/`), "", "a busca temporária não sobra");
+      // O trazer segue lendo o marcador: a pergunta de sempre, nunca `marcador-invalido`.
+      assert.deepEqual(a.pergunta("trazer-exige-aprovacao", "trazer", "T44", "--tentativa", "1").motivos, [{ motivo: "caminho-clinico-fora-dos-outputs", caminhos: [CLINICO] }]);
+    },
+  },
+  {
     nome: "o que define a parada de publicacao segue em trazer-exige-aprovacao, mesmo declarado",
     rodar: (a) => {
       a.abrir("T42");

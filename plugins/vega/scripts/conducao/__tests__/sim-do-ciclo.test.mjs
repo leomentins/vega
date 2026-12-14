@@ -158,6 +158,7 @@ test("o sim do ciclo atravessa duas fases sem novo pedido e a task que muda de c
   assert.equal(h3.origem, "preautorizado");
   assert.equal(h3.fase, "F3");
   assert.deepEqual(h3.mudaramDeClasse.map((m) => m.task), ["T3"]);
+  assert.deepEqual((h3.consentimentos ?? []).map((c) => [c.caso, c.task]), [["publicacao-que-altera-na-abertura", "T3"]]);
   r.ok("herdar-autorizacao", "F3", "--nonce", h3.nonce);
 
   // O sim por fase não é a saída: o verbo recusa e não grava nada.
@@ -167,13 +168,12 @@ test("o sim do ciclo atravessa duas fases sem novo pedido e a task que muda de c
   assert.match(velho.stderr, /autorizar-fase foi aposentado/);
   assert.equal(r.g("rev-parse", "HEAD"), antes);
 
-  // A T3 publica alterando o existente (sem a declaração aditiva): a pré-autorização não a cobre, e ela
-  // pede o sim próprio dela, uma vez (D18a).
+  // A T3 publica alterando o existente (sem a declaração aditiva): abre sem pergunta pelo caso que a
+  // herança gravou, com o aviso; a publicação dela pergunta no trazer (hotfix de 28/11/2026).
   const a3 = r.proximo();
-  assert.equal(a3.acao, "perguntar", JSON.stringify(a3));
-  assert.equal(a3.motivo, "task-sensivel");
-  assert.equal(a3.task, "T3");
-  assert.equal(a3.porque, "publicacao-que-altera");
+  assert.equal(a3.acao, "abrir", JSON.stringify(a3));
+  assert.deepEqual(a3.tarefas.map((x) => x.task), ["T3"]);
+  assert.ok((a3.avisoOperador ?? []).some((l) => /^T3 abre sem pergunta/.test(l)), JSON.stringify(a3));
 });
 
 test("contraprova: o mesmo re-plano sem mudar classe nem sensibilidade segue sob o sim do ciclo", (t) => {

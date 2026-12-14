@@ -13,6 +13,7 @@
  *
  * NOMES DE TESTE SAO CONTRATO: conferidos por `assert-test-names.mjs --file/--name`.
  */
+import { tickerDoCiclo } from "../ticker.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -97,7 +98,7 @@ test("a ordem completa da troca segue o esboço, na fronteira e no meio da fase"
   // 2. Destacada e sem herdeira: cria a herdeira, a primeira condutora da F2 (D-VEGA37-18).
   const criar = passo({ posse: DONA1, anexado: false }, { sessaoMaestra: "session_anterior" });
   assert.equal(criar.acao, "criar-condutora");
-  assert.equal(criar.nome, `${CICLO} · F2`);
+  assert.equal(criar.nome, `${tickerDoCiclo(CICLO)} · F2`);
   assert.deepEqual([criar.fase, criar.faseDaPassagem, criar.ordinal, criar.modelo, criar.tentativa], ["F2", "F1", 1, "sonnet", 1]);
   assert.equal(criar.prazoMin, PRAZO);
   assert.deepEqual(criar.trazer, { ramo: RAMO, passagem: MARCA.sha, tentativa: 1, nonce: nonce(CICLO, `herdeira:${MARCA.sha}`, 1, MARCA.sha) });
@@ -150,7 +151,7 @@ test("a ordem completa da troca segue o esboço, na fronteira e no meio da fase"
   // No meio da fase: a herdeira leva o ordinal dentro dela, nunca a época.
   const meio = regraPassagem(ctxDe({ passagem: { ...base, aberta: { ...MARCA, fase: "F2" }, posse: DONA1, anexado: false, noMeio: new Map([["F2", 1]]) }, encerradas: ["F1"] }));
   assert.deepEqual([meio.acao, meio.nome, meio.ordinal, meio.fase], ["criar-condutora", nomeDaCondutora(CICLO, "F2", 3), 3, "F2"]);
-  assert.equal(meio.nome, `${CICLO} · F2 · h3`);
+  assert.equal(meio.nome, `${tickerDoCiclo(CICLO)} · F2 · h3`);
 
   // Sem época legível a ordem não anda: pergunta.
   assert.equal(passo({ posse: { estado: "nao-li", motivo: "banco fora" }, anexado: false }, {}).motivo, "passagem-sem-posse");
@@ -281,7 +282,7 @@ test("sem confirmação e época parada a anterior segue dona", (t) => {
   // A anterior cria a herdeira, que traz o ramo e não chega a tomar a posse.
   const criar = a.px(a.anterior, { sessaoMaestra: "session_anterior" });
   assert.equal(criar.acao, "criar-condutora", JSON.stringify(criar));
-  assert.equal(criar.nome, `${CICLO} · F1 · h2`);
+  assert.equal(criar.nome, `${tickerDoCiclo(CICLO)} · F1 · h2`);
   recusa(() => trazerRamo({ repo: a.herdeira, ciclo: CICLO, ...criar.trazer, nonce: "0".repeat(16) }), "trazer-ramo-recusado");
   const trazido = trazerRamo({ repo: a.herdeira, ciclo: CICLO, ...criar.trazer });
   assert.equal(trazido.ponta, em.sha, "a herdeira confere a árvore na ponta do ramo");

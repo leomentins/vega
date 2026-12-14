@@ -173,6 +173,27 @@ export const BOTOES = Object.freeze({
    */
   tetoAvisosPorDia: 2,
 
+  /**
+   * Minutos entre o aviso de uma pergunta aberta ao operador e o primeiro
+   * lembrete dela; cada lembrete seguinte espera o anterior vezes
+   * `dobraDoAviso` (4 h, 8 h, 16 h…). A pergunta nova avisa na hora.
+   * Origem: hotfix vigia-de-fora-avisa-pergunta (D65a do LABS-23, 28/11/2026):
+   * um aviso por pergunta, e a que fica aberta meio expediente lembra uma vez.
+   * Muda quando: o operador disser que o lembrete chega cedo ou tarde demais.
+   */
+  lembretePerguntaMin: 240,
+
+  /**
+   * Teto de avisos de pergunta aberta por dia `America/Sao_Paulo`, POR CICLO
+   * (pergunta em laço num ciclo não cala a de outro) — próprio, fora de `tetoAvisosPorDia`: a pergunta é o
+   * que o operador mais precisa ver, e queda que gastou o teto do dia não a
+   * cala; nem o aviso de pergunta gasta o teto das quedas. O teto só barra
+   * laço (pergunta que troca de id a cada checagem), não o dia normal.
+   * Origem: hotfix vigia-de-fora-avisa-pergunta (D65a do LABS-23, 28/11/2026).
+   * Muda quando: um dia real de condução bater o teto com perguntas legítimas.
+   */
+  tetoAvisosPerguntaPorDia: 8,
+
   // Publicação, caminhos clínicos e telas dos Steps são do projeto: vêm do
   // código do adaptador (`publicacao`, `caminhosProtegidos`,
   // `telasProtegidasDosSteps`, `foraDasTelasDosSteps`; T20).

@@ -117,9 +117,9 @@ function ambiente(t, { antes = null, conferidas = ["T1", "T2"] } = {}) {
       `Conducao-Task: ${id}\nConducao-Sha-Filha: 0000000\nConducao-Sessao-Filha: s\nConducao-Nonce: n-${id}\nConducao-Verificacao: verde\nConducao-Publicacao: nao-se-aplica`,
     );
   const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8" });
-  const proximo = (entrada) => {
+  const proximo = (entrada, ...extra) => {
     g("push", "-q", "origin", "HEAD:refs/heads/ciclo-teste");
-    const r = cli("proximo", "--entrada", JSON.stringify({ inscrita: true, ...(entrada ?? {}) }));
+    const r = cli("proximo", "--entrada", JSON.stringify({ inscrita: true, ...(entrada ?? {}) }), ...extra);
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout.trim());
   };
@@ -224,7 +224,7 @@ test("replanoSozinho — cada condição da D-VEGA19-53", () => {
   assert.equal(sozinho(NOVA()).motivo, "ci:lint-vermelho");
 });
 
-test("a resposta do caso replano-sozinho é de Vega; os outros casos seguem sem quem", () => {
+test("a resposta do caso replano-sozinho é do agente; os outros casos seguem sem quem", () => {
   const r = { ciclo: CICLO, fase: "F1", caso: CASOS.replanoSozinho, quando: "2026-11-18T20:00:00.000Z", sim: "sim" };
   const [, resp] = eventosDoConsentimento(r, { pergunta_id: "p-00000000000000aa", origem_resposta: "agente", ponteiro: null });
   assert.equal(resp.quem, "vega");
@@ -247,7 +247,7 @@ test("fase reaberta por CI com 1 task e fechamento novo herda com aviso, grava o
   assert.equal(h.ponteiro, `replano:${replano.slice(0, 8)}`);
   assert.match(h.aviso, /motivo ci:lint-vermelho/);
   assert.match(h.aviso, new RegExp(`replano:${replano.slice(0, 8)}`));
-  assert.match(h.recibo, /^Decidido por Vega, por delegação de /);
+  assert.match(h.recibo, /^Decidido pelo agente, por delegação de /);
   assert.equal(h.consentimento.caso, CASOS.replanoSozinho);
   // Sem a fase reaberta seguir sozinha, sairia `plano-mudou` com `reaberta: true`.
   assert.notEqual(h.motivo, "plano-mudou");
@@ -270,6 +270,14 @@ test("fase reaberta por CI com 1 task e fechamento novo herda com aviso, grava o
   const ab = a.proximo(a.verde(91));
   assert.equal(ab.acao, "abrir", JSON.stringify(ab));
   assert.deepEqual(ab.tarefas.map((x) => x.task), ["T5"]);
+});
+
+test("o recibo da fase que segue sozinha nomeia o modelo que o proximo recebe em --modelo", (t) => {
+  const a = ambiente(t);
+  a.replanejar(ANTES_DA_F2, T5 + T6 + ANTES_DA_F2, RULING(9, "T5-T6"), "ci:lint-vermelho");
+  const h = a.proximo(a.verde(90), "--modelo", "claude-opus-4-7");
+  assert.equal(h.acao, "herdar-autorizacao", JSON.stringify(h));
+  assert.match(h.recibo, /^Decidido pelo agente claude-opus-4-7, por delegação de .+ \(re-plano dentro da fase, D-VEGA19-53\)$/);
 });
 
 test("re-plano fora da regra do sozinho: a herança de antes, a pré-autorização, a restrição e o motivo repetido, por tabela de casos", (t) => {

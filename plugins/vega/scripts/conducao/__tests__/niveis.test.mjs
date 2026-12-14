@@ -12,6 +12,7 @@
  * pergunta dos níveis antes de começar, e o pedido de herdeira ida e volta pelo
  * origin, idempotente no mesmo nonce.
  */
+import { tickerDoCiclo } from "../ticker.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -20,7 +21,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { BOTOES } from "../botoes.mjs";
 import { escolhaDaHerdeira, lerNiveis, maestra, nonce, proximo, textoDaHerdeira } from "../conducao.mjs";
-import { gravarAtendido, gravarPedido, lerAtendido, lerPedido, registrarNiveis, trocarLeitorDaPosse } from "../git-conducao.mjs";
+import { gravarAtendido, gravarPedido, lerAtendido, lerCompactou, lerPedido, lerRegistroDaMaestra, marcarCompactou, registrarNiveis, trocarLeitorDaPosse } from "../git-conducao.mjs";
 import { lerMarcas, niveisDasMarcas } from "../marcas.mjs";
 import {
   comNiveis,
@@ -153,8 +154,13 @@ test("maestra: passada do corte com cadeia livre, pergunta a herdeira ao operado
   const p = maestraCom(corte);
   assert.equal(p.acao, "perguntar");
   assert.equal(p.motivo, "herdeira-da-maestra");
-  assert.deepEqual(p.opcoes.map((o) => o.id), ["a", "b", "c"]);
-  assert.match(p.opcoes[0].texto, /maestra 4 /);
+  assert.deepEqual(p.opcoes.map((o) => o.id), ["a", "b", "c", "d", "e"]);
+  // Compactar e limpar vêm antes da herdeira (ruling do operador, 10/12/2026), e compactar é a recomendada.
+  assert.match(p.opcoes[0].texto, /\/compact/);
+  assert.match(p.opcoes[1].texto, /\/clear/);
+  assert.match(p.opcoes[2].texto, /maestra 4 /);
+  assert.equal(p.recomendada, "a");
+  assert.match(p.recomendacao, /conserva o id/);
   assert.equal(maestraCom({ ...corte, herdeira: { pergunta: "p-0000000000000001", escolha: null, aviso: "registro fora" } }).motivo, "herdeira-da-maestra");
   const nao = maestraCom({ ...corte, herdeira: { pergunta: "p-0000000000000001", escolha: "nao" } });
   assert.equal(nao.acao, "criar-condutora");
@@ -164,7 +170,7 @@ test("maestra: passada do corte com cadeia livre, pergunta a herdeira ao operado
   const r = maestraCom({ ...corte, herdeira: { pergunta: "p-0000000000000001", escolha: "sim" } });
   assert.doesNotMatch(r.texto, /--herdeira/);
   assert.equal(r.acao, "passar-maestra");
-  assert.equal(r.nome, `${CICLO} · maestra · h4`);
+  assert.equal(r.nome, `${tickerDoCiclo(CICLO)} · maestra · h4`);
   assert.match(r.texto, new RegExp(`--ordinal 4 --nonce ${"3".repeat(16)} --anterior session_maestra`));
   assert.match(r.texto, /archive_session da maestra anterior session_maestra/);
   assert.match(r.texto, /session_c1/);
@@ -175,6 +181,43 @@ test("maestra: passada do corte sem lugar para outra maestra, segue como a últi
   assert.equal(r.acao, "criar-condutora");
   assert.equal(r.ultimaMaestra, true);
   assert.match(r.aviso, /não comporta outra maestra/);
+  // A última maestra não tem herdeira: o aviso oferece compactar ou limpar, com a retomada.
+  assert.match(r.aviso, /\/compact/);
+  assert.match(r.retomada, /maestra-retomar --ciclo TESTE-90-niveis/);
+});
+
+test("maestra: compactar ou limpar cria a condutora pedida e entrega a retomada; a mesma resposta não compacta duas vezes", () => {
+  const corte = { linhagem: { depth: 2, limit: 8 }, contexto: { usados: 410_000, max: 1_000_000 }, ordinal: 3 };
+  const c = maestraCom({ ...corte, herdeira: { pergunta: "p-00000000000000c1", escolha: "compactar" } });
+  assert.equal(c.acao, "criar-condutora");
+  assert.equal(c.responder.para, "session_condutora");
+  assert.equal(c.compactar.comando, "/compact");
+  assert.match(c.compactar.retomada, /a mesma sessão session_maestra depois do \/compact/);
+  assert.match(c.compactar.retomada, /maestra-retomar --ciclo TESTE-90-niveis/);
+  assert.match(c.compactar.retomada, /comando\.mjs ler --abertas/);
+  assert.match(c.compactar.retomada, /--ordinal 3 --compactou/);
+  assert.match(c.compactar.retomada, /não se inscrever de novo/);
+  const l = maestraCom({ ...corte, herdeira: { pergunta: "p-00000000000000c2", escolha: "limpar" } });
+  assert.equal(l.compactar.comando, "/clear");
+  // A pergunta já usada (gasta, a marca no origin) não compacta de novo: pergunta outra vez.
+  const de_novo = maestraCom({ ...corte, compactou: true, gasta: true, herdeira: { pergunta: "p-00000000000000c1", escolha: "compactar" } });
+  assert.equal(de_novo.motivo, "herdeira-da-maestra");
+  // Uma pergunta nova respondida (a) depois de uma compactação compacta de novo: a opção não morre.
+  assert.equal(maestraCom({ ...corte, compactou: true, herdeira: { pergunta: "p-00000000000000c4", escolha: "compactar" } }).compactar.comando, "/compact");
+  // Abaixo do corte, a resposta de compactar não pede comando nenhum.
+  assert.equal(maestraCom({ ...corte, contexto: { usados: 100_000, max: 1_000_000 }, herdeira: { escolha: "compactar" } }).compactar, undefined);
+});
+
+test("maestra: já compactada neste ciclo, ou no teto da janela, a recomendação passa à herdeira", () => {
+  const corte = { linhagem: { depth: 2, limit: 8 }, contexto: { usados: 410_000, max: 1_000_000 }, ordinal: 3 };
+  const ja = maestraCom({ ...corte, compactou: true });
+  assert.equal(ja.recomendada, "c");
+  assert.match(ja.recomendacao, /já compactou/);
+  const teto = maestraCom({ ...corte, contexto: { usados: 500_000, max: 1_000_000 } });
+  assert.equal(teto.recomendada, "c");
+  assert.match(teto.recomendacao, /teto/);
+  // A herdeira segue escolhível depois de compactar: sim passa o comando.
+  assert.equal(maestraCom({ ...corte, compactou: true, herdeira: { pergunta: "p-00000000000000c3", escolha: "sim" } }).acao, "passar-maestra");
 });
 
 test("maestra: no teto da cadeia, e sem linhagem, pergunta", () => {
@@ -339,7 +382,7 @@ test("o verbo maestra: só em 3 níveis; a primeira condutora pela fase do ramo;
   registrarNiveis({ repo, ciclo: CICLO, niveis: 3, sim: "três" });
   const primeira = maestra(args);
   assert.equal(primeira.acao, "criar-condutora");
-  assert.deepEqual([primeira.fase, primeira.nome, primeira.modelo, primeira.responder, primeira.atender], ["F1", `${CICLO} · F1`, "opus", null, null]);
+  assert.deepEqual([primeira.fase, primeira.nome, primeira.modelo, primeira.responder, primeira.atender], ["F1", `${tickerDoCiclo(CICLO)} · F1`, "opus", null, null]);
   assert.match(primeira.texto, /Conduzir TESTE-90-niveis — F1/);
   assert.throws(() => maestra({ ...args, ordinal: Number.NaN }), /--ordinal/);
   // O pedido de uma herdeira, gravado pela condutora, atendido uma vez.
@@ -365,6 +408,58 @@ test("o verbo maestra: só em 3 níveis; a primeira condutora pela fase do ramo;
   assert.equal(maestra({ ...args, nonce: m }).acao, "responder-de-novo");
 });
 
+test("maestra-retomar: do origin, as condutoras atendidas e os pedidos pendentes, sem a conversa", (t) => {
+  const { repo, g } = novoRepo(t);
+  g("branch", "-m", `ciclo-${CICLO}`);
+  assert.deepEqual(lerRegistroDaMaestra({ repo, ciclo: CICLO }), { acao: "registro-da-maestra", ciclo: CICLO, condutoras: [], pendentes: [] });
+  const [n1, n2] = ["b".repeat(16), "c".repeat(16)];
+  gravarPedido({ repo, ciclo: CICLO, nonce: n1, pedido: PEDIDO });
+  gravarAtendido({ repo, ciclo: CICLO, nonce: n1, sessao: "session_f2" });
+  gravarPedido({ repo, ciclo: CICLO, nonce: n2, pedido: { ...PEDIDO, fase: "F3", de: "session_f2" } });
+  const r = lerRegistroDaMaestra({ repo, ciclo: CICLO });
+  assert.deepEqual(r.condutoras, [{ sessao: "session_f2", fase: "F2", nonce: n1 }]);
+  assert.deepEqual(r.pendentes, [{ nonce: n2, fase: "F3", de: "session_f2", reservado: false }]);
+  // Atendimento sem pedido entra marcado, nunca some.
+  const n3 = "e".repeat(16);
+  gravarPedido({ repo, ciclo: CICLO, nonce: n3, pedido: PEDIDO });
+  gravarAtendido({ repo, ciclo: CICLO, nonce: n3, sessao: "session_orfa" });
+  g("push", "-q", "origin", "--delete", `refs/conducao-brief/${CICLO}/pedido/${n3}`);
+  assert.deepEqual(lerRegistroDaMaestra({ repo, ciclo: CICLO }).condutoras.find((c) => c.nonce === n3), { sessao: "session_orfa", fase: null, nonce: n3, ilegivel: "atendido-sem-pedido" });
+  // A marca da compactação: por sessão e pergunta, fora do registro das condutoras.
+  assert.deepEqual(lerCompactou({ repo, ciclo: CICLO, sessao: "session_maestra" }), []);
+  const base = g("rev-parse", "HEAD").trim();
+  assert.equal(marcarCompactou({ repo, ciclo: CICLO, sessao: "session_maestra", pergunta: "p-00000000000000c1", base }).marcada, true);
+  assert.deepEqual(lerCompactou({ repo, ciclo: CICLO, sessao: "session_maestra" }), ["p-00000000000000c1"]);
+  assert.deepEqual(lerCompactou({ repo, ciclo: CICLO, sessao: "session_outra" }), []);
+  assert.equal(lerRegistroDaMaestra({ repo, ciclo: CICLO }).ignoradas, undefined);
+  // Outro ciclo não entra.
+  gravarPedido({ repo, ciclo: "OUTRO-1-x", nonce: "d".repeat(16), pedido: PEDIDO });
+  assert.equal(lerRegistroDaMaestra({ repo, ciclo: CICLO }).pendentes.length, 1);
+  g("remote", "set-url", "origin", "/caminho/que/nao/existe.git");
+  assert.throws(() => lerRegistroDaMaestra({ repo, ciclo: CICLO }), (e) => e.codigo === "pedido-inalcancavel");
+});
+
+test("o verbo maestra: a resposta de compactar grava a marca no origin, e a mesma pergunta não compacta de novo", (t) => {
+  const { repo, g } = novoRepo(t);
+  g("branch", "-m", `ciclo-${CICLO}`);
+  registrarNiveis({ repo, ciclo: CICLO, niveis: 3, sim: "três" });
+  const P = "p-00000000000000f1";
+  const opcoes = opcoesDaHerdeira(1).map((o) => ({ letra: o.id, texto: o.texto }));
+  const lerPergunta = () => ({ origem: "digitado", abertura: { pergunta_id: P, ciclo: CICLO, ponteiro: PONTEIRO_DA_HERDEIRA, itens: [{ numero: 1, opcoes }] }, escolhas: [{ numero: 1, letra: "a" }] });
+  const args = { repo, ciclo: CICLO, sessao: "session_maestra", linhagem: "0/8", contexto: "410000/1000000", herdeira: P, lerPergunta };
+  const [n1, n2] = ["1".repeat(16), "2".repeat(16)];
+  gravarPedido({ repo, ciclo: CICLO, nonce: n1, pedido: PEDIDO });
+  const c = maestra({ ...args, nonce: n1 });
+  assert.equal(c.acao, "criar-condutora");
+  assert.equal(c.compactar.comando, "/compact");
+  assert.deepEqual(lerCompactou({ repo, ciclo: CICLO, sessao: "session_maestra" }), [P]);
+  // O pedido seguinte com a mesma --herdeira, sem --compactou: pergunta de novo, e já recomenda a herdeira.
+  gravarPedido({ repo, ciclo: CICLO, nonce: n2, pedido: PEDIDO });
+  const p = maestra({ ...args, nonce: n2 });
+  assert.equal(p.motivo, "herdeira-da-maestra");
+  assert.equal(p.recomendada, "c");
+});
+
 test("origin inalcançável não se lê como pedido ausente", (t) => {
   const { repo, g } = novoRepo(t);
   g("remote", "set-url", "origin", "/caminho/que/nao/existe.git");
@@ -379,10 +474,12 @@ test("escolhaDaHerdeira: só o sim lido no registro passa; fora do ar, sem prova
   const ler = (r) => () => r;
   const com = (r, ordinal = 3) => escolhaDaHerdeira({ repo: RAIZ, ciclo: CICLO, pergunta_id: P, ordinal, ler: ler(r) });
   const humana = { origem: "digitado", abertura: ab() };
-  assert.equal(com({ ...humana, escolhas: [{ numero: 1, letra: "a" }] }).escolha, "sim");
-  assert.equal(com({ ...humana, escolhas: [{ numero: 1, letra: "a" }] }, 4).escolha, null);
-  assert.equal(com({ ...humana, escolhas: [{ numero: 1, letra: "b" }] }, 9).escolha, "sempre");
-  assert.equal(com({ ...humana, escolhas: [{ numero: 1, letra: "c" }] }).escolha, "nao");
+  assert.equal(com({ ...humana, escolhas: [{ numero: 1, letra: "a" }] }).escolha, "compactar");
+  assert.equal(com({ ...humana, escolhas: [{ numero: 1, letra: "b" }] }).escolha, "limpar");
+  assert.equal(com({ ...humana, escolhas: [{ numero: 1, letra: "c" }] }).escolha, "sim");
+  assert.equal(com({ ...humana, escolhas: [{ numero: 1, letra: "c" }] }, 4).escolha, null);
+  assert.equal(com({ ...humana, escolhas: [{ numero: 1, letra: "d" }] }, 9).escolha, "sempre");
+  assert.equal(com({ ...humana, escolhas: [{ numero: 1, letra: "e" }] }).escolha, "nao");
   // Outra pergunta do ciclo respondida "b" (o "não, espera" de um autorizar) nunca vira "não pergunte mais".
   const autorizar = ab([{ letra: "a", texto: "sim, pode tocar" }, { letra: "b", texto: "não, espera" }], { ponteiro: "autorizar-ciclo:F1" });
   assert.equal(com({ origem: "digitado", abertura: autorizar, escolhas: [{ numero: 1, letra: "b" }] }).escolha, null);

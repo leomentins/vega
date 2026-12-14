@@ -155,6 +155,71 @@ test("regraAbrir — a coberta pelo sim do ciclo sai com cobertasPeloCiclo; a pe
   assert.equal(p.porque, "caminho-clinico");
 });
 
+// Hotfix vega-task-sensivel-publicacao-sem-pergunta (28/11/2026, "nao precisava ter pedido"): com o
+// caso `publicacao-que-altera-na-abertura` gravado pela herança, abrir a task que só publica alterando
+// o existente não pergunta; o caminho clínico e a publicação de verdade seguem perguntando.
+const casoDeAbertura = (id) => ({ caso: "publicacao-que-altera-na-abertura", ciclo: CICLO, fase: "F1", task: id });
+
+test("regraAbrir — publicação que altera, com o caso de abertura gravado, abre sem pergunta e avisa em uma linha", () => {
+  const antes = regraAbrir(abrirCtx({ tasks: [sensivel] }));
+  assert.equal(`${antes.acao}:${antes.motivo}`, "perguntar:task-sensivel", "sem o caso gravado, a pergunta de antes");
+  const r = regraAbrir({ ...abrirCtx({ tasks: [sensivel] }), consentimentos: [casoDeAbertura("T1")] });
+  assert.equal(r.acao, "abrir", JSON.stringify(r));
+  assert.equal(r.avisoOperador.length, 1);
+  assert.match(r.avisoOperador[0], /^T1 abre sem pergunta pelo sim do ciclo: publica alterando o existente, e abrir não publica/);
+  // Segunda tentativa: o aviso já foi dado.
+  const r2 = regraAbrir({ ...abrirCtx({ tasks: [sensivel], maxTent: new Map([["T1", 1]]) }), consentimentos: [casoDeAbertura("T1")] });
+  assert.equal(r2.acao, "abrir");
+  assert.equal(r2.avisoOperador, undefined);
+  // Caso de outro ciclo não vale.
+  const outro = regraAbrir({ ...abrirCtx({ tasks: [sensivel] }), consentimentos: [{ ...casoDeAbertura("T1"), ciclo: "OUTRO-1" }] });
+  assert.equal(outro.acao, "perguntar");
+  // Caso gravado em outra fase não vale (a task mudou de fase depois do caso).
+  const outraFase = regraAbrir({ ...abrirCtx({ tasks: [sensivel] }), consentimentos: [{ ...casoDeAbertura("T1"), fase: "F2" }] });
+  assert.equal(outraFase.acao, "perguntar");
+});
+
+test("regraAbrir — caminho clínico segue perguntando mesmo com caso de abertura gravado para a task", () => {
+  const r = regraAbrir({ ...abrirCtx({ tasks: [clinica] }), consentimentos: [casoDeAbertura("T1")] });
+  assert.equal(`${r.acao}:${r.motivo}`, "perguntar:task-sensivel", JSON.stringify(r));
+  assert.equal(r.porque, "caminho-clinico");
+});
+
+test("regraAbrir — a pergunta de caminho clínico não lista a task de publicação que altera já com o caso", () => {
+  const t1 = task("T1", { classe: "sensivel", protegida: ["apps/x/labs/a.tsx"], simProprio: "caminho-clinico" });
+  const t3 = task("T3", { classe: "sensivel", publicacao: ["db push"], simProprio: "publicacao-que-altera" });
+  const p = regraAbrir({ ...abrirCtx({ tasks: [t1, t3], servidor: [t1] }), fase: { id: "F1", tasks: ["T1", "T3"] }, feita: () => false, consentimentos: [casoDeAbertura("T3")] });
+  assert.deepEqual(p.tasks.map((x) => x.task), ["T1"]);
+});
+
+test("regraTrazer — o caso de abertura não cobre a publicação: a primeira do ciclo segue pedindo o sim", () => {
+  const r = regraTrazer({ ...base, fase: { id: "F1" }, voo: voo([T1, 1]), filhas: [filha("T1", 1, ok("T1", 1))], consentimentos: [casoDeAbertura("T1")] });
+  assert.equal(r.simParaPublicar, true);
+});
+
+test("regraFazerCondutora — publicação que altera com o caso de abertura faz sem pergunta; a publicação segue pedindo o sim", () => {
+  const t = task("T1", { estacao: "condutora", classe: "condutora", publicacao: ["db push"], simProprio: "publicacao-que-altera" });
+  const ctx = (consentimentos) => ({
+    ...base,
+    plano: plano([t]),
+    fase: { id: "F1", tasks: ["T1"] },
+    daCondutora: [t],
+    cobertaPelaFase: false,
+    aprovacoes: [],
+    consentimentos,
+    autorizadas: new Set(["F1"]),
+    estado: { emVoo: new Map(), feitas: new Set() },
+    tasks: [t],
+    feita: () => false,
+  });
+  const antes = regras.regraFazerCondutora(ctx([]));
+  assert.equal(antes?.motivo, "task-sensivel", JSON.stringify(antes));
+  const r = regras.regraFazerCondutora(ctx([casoDeAbertura("T1")]));
+  assert.equal(r?.acao, "fazer-condutora", JSON.stringify(r));
+  assert.equal(r.simParaPublicar, true);
+  assert.match(r.avisoOperador?.[0] ?? "", /^T1 abre sem pergunta/);
+});
+
 test("regraAbrir — task-sensivel uma vez por fase: a pergunta lista pelo nome todas as sensíveis pendentes, e o sim cobre todas", () => {
   const t1 = task("T1", { classe: "sensivel", protegida: ["apps/x/labs/a.tsx"], simProprio: "caminho-clinico" });
   const t2 = task("T2");

@@ -26,6 +26,7 @@
 import path from "node:path";
 import * as adaptador from "./adaptador.mjs";
 import { ErroPlano } from "./ler-plano.mjs";
+import { tickerDoCiclo } from "./ticker.mjs";
 
 /** O comando da pergunta registrada, que a etapa usa no gate humano. */
 const COMANDO_DA_PERGUNTA = path.join(adaptador.RAIZ_DO_PLUGIN, "scripts", "pergunta", "comando.mjs");
@@ -79,7 +80,7 @@ export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo }) {
     "",
     "Contrato de retorno (a sessão que te criou é @parent; fale com ela por send_message):",
     `- Ao terminar, a primeira linha da mensagem é \`${aviso}\`: a saída da etapa (\`${e.saida}\` libera a seguinte) e o sha8 do commit que a grava no ramo do ciclo.`,
-    `- Gate humano: abra a pergunta pelo \`node ${comando} abrir\`, mande a @parent \`PERGUNTA <p-…>\` com o bloco devolvido, verbatim, e pare. A resposta do operador volta por send_message com \`Recibo:\`: confira-a por \`get_event\` e grave-a por \`node ${comando} responder --recibo\` antes de seguir.`,
+    `- Gate humano: abra a pergunta pelo \`node ${comando} abrir\`, com as quatro coordenadas em cada item (estrago, etapa, quem_decide, o_que_toca; sem elas a abertura sai recusada; quando a pergunta nasce de uma ação da condução, vêm do campo \`coordenadas\` dela), mande a @parent \`PERGUNTA <p-…>\` com o bloco devolvido, verbatim, e pare. A resposta do operador volta por send_message com \`Recibo:\`: confira-a por \`get_event\` e grave-a por \`node ${comando} responder --recibo\` antes de seguir.`,
     "- Não se arquive: quem arquiva é a sessão que te criou.",
   ].join("\n");
   const arvoreLinhas = [
@@ -99,7 +100,7 @@ export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo }) {
     etapa: e.id,
     comando: e.comando,
     ...(n === null ? {} : { rodada: n, teto: e.rodadas }),
-    nome: `${ciclo} · plano · ${e.id}${n === null || n < 2 ? "" : ` · r${n}`}`,
+    nome: `${tickerDoCiclo(ciclo)} · plano · ${e.id}${n === null || n < 2 ? "" : ` · r${n}`}`,
     tier: e.tier,
     modelo,
     ...(e.tier !== "inherit" && !mapeado ? { aviso: `a declaração não mapeia o tier ${e.tier}; a etapa nasce com o modelo de quem a cria` } : {}),

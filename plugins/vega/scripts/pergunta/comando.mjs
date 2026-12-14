@@ -33,6 +33,8 @@
  *   ciclo, da mesma sessão) já usou recusa `numero-ja-usado`, as duas citando o id existente, salvo
  *   com `supersedes` (`--supersedes <p-id>`), que tem de existir no registro. A abertura grava
  *   `conteudo` e `supersedes`; a reabertura igual de pergunta gravada na v1 mantém o id dela.
+ *   Desde a v3 do esquema (VEGA-39 T4) cada item leva as quatro coordenadas: sem elas, recusa
+ *   `pergunta fora da forma`; as espécies próprias do projeto vêm de `pecas.especies` (opcional).
  * - `responder` — `--pergunta <id> --literal <texto>`; exige o literal do operador, interpreta-o
  *   (`interpretarResposta`: `D6a`, `6a`, letra única do bloco de um item, opção com comentário,
  *   alternativa livre), grava `resposta` com `origem_resposta` `agente` — quem sobe a origem é o
@@ -54,6 +56,13 @@
  * - `destino` (T12) — `--pergunta <id> --ponteiro <p>`; grava a linha `destino` (o ponteiro de que o
  *   destino aconteceu) da pergunta ja respondida com destino. Ate ela, a pergunta segue na lista do
  *   dono como `destino-sem-ponteiro` (AC-VEGA19-4).
+ * - `bloco` (VEGA-39 T19) — `--pergunta <id>`; o bloco da pergunta já aberta, com a marca, montado da
+ *   abertura gravada: a maestra mostra ao operador sem depender do transcript da condutora. Nada grava.
+ * - `recibo` (VEGA-39 T19) — `--eventos <arquivo|->`, a saída do `list_events` da sessão da maestra;
+ *   devolve o uuid e o texto da última mensagem do operador (o `Recibo: <sessão> <evento>` do repasse).
+ *
+ * `supersedes` sobre pergunta de conteúdo idêntico já respondida abre com id próprio (`idDaPergunta`
+ * com a superada na conta), sem mudar o assunto (VEGA-39 T19).
  *
  * Achado e divida (T12; AC-VEGA19-3, AC-VEGA19-4; D-VEGA19-6, D-VEGA19-23): `abrir` com `achado: true`
  * so aceita opcoes que nomeiam destinos de `.agents/decisao/destino-de-achado.md`; a resposta dela
@@ -78,10 +87,10 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { conferirPor, conteudoDaPergunta, criarPergunta, ESQUEMAS_ACEITOS, estadoComLigacoes, idDaPergunta, ligacoesDasPerguntas, MANDATOS, mandatoDoPapel, mesmoEscopo, numerosDoItem } from "./forma.mjs";
+import { conferirPor, conteudoDaPergunta, criarPergunta, ESQUEMA_VERSAO, ESQUEMAS_ACEITOS, estadoComLigacoes, idDaPergunta, ligacoesDasPerguntas, MANDATOS, mandatoDoPapel, mesmoEscopo, numerosDoItem } from "./forma.mjs";
 import { SESSAO_DO_CONSENTIMENTO } from "../conducao/consentimento.mjs";
 import { carregar as carregarDestinatarios } from "./destinatarios.mjs";
-import { origemEfetiva as origemDaProva, SESSAO_DE_NUVEM } from "./prova.mjs";
+import { eventosDoTextoDoListEvents, origemEfetiva as origemDaProva, SESSAO_DE_NUVEM, ultimaMensagemDoOperador } from "./prova.mjs";
 import { renderizar } from "./renderizar.mjs";
 import { chaveDoRamo, ramoAtual } from "./chave.mjs";
 import { chaveDoLog, sessaoDaArvore } from "./chave-do-log.mjs";
@@ -330,7 +339,9 @@ export function interpretarResposta(literal, itens) {
     usados.push(t);
   }
   let resto = texto;
-  for (const t of [...usados].reverse()) resto = `${resto.slice(0, t.ini)} ${resto.slice(t.fim)}`;
+  // A faixa (`D91-…-D105 (a)`) dá vários tokens no mesmo trecho: o trecho sai uma vez só.
+  const trechos = [...new Map(usados.map((t) => [t.ini, t])).values()].sort((a, b) => a.ini - b.ini);
+  for (const t of trechos.reverse()) resto = `${resto.slice(0, t.ini)} ${resto.slice(t.fim)}`;
   if (foraDoBloco.length > 0) {
     return { tipo: A_CONFIRMAR, escolhas: [], ecoada: [], comentario: null, alternativa_livre: false, livres: [], leitura: [...new Set(foraDoBloco)].join("; ") };
   }
@@ -396,9 +407,12 @@ export function eventoDeAbertura(p, { sessao, ciclo = null, carimbo = agora(), a
       numero: it.numero,
       titulo: it.titulo,
       contexto: it.contexto,
-      opcoes: it.opcoes.map((o) => ({ letra: o.letra, texto: o.texto })),
+      // Pró e contra (VEGA-39 T18): vão com a opção, quando a pergunta os leva (o julgamento de tela, não).
+      opcoes: it.opcoes.map((o) => ({ letra: o.letra, texto: o.texto, ...(o.pro !== null && o.contra !== null ? { pro: o.pro, contra: o.contra } : {}) })),
       recomendada: it.recomendada,
       motivo: it.motivo,
+      // As coordenadas de quem emite (VEGA-39 T4): vocabulário fechado, nunca texto.
+      ...(it.coordenadas ? { coordenadas: { ...it.coordenadas } } : {}),
     })),
   };
 }
@@ -471,7 +485,15 @@ async function conferirReaberturaNoRegistro(registro, { p, bruta, sessao, ciclo,
     // pergunta, que so vale enquanto ela esta aberta (sem resposta). Respondida, a recusa de antes.
     const l = await registro.ler({ pergunta_id: p.id });
     const aberta = l.eventos.some((e) => e.pergunta_id === p.id && e.evento === "abertura") && !l.eventos.some((e) => e.pergunta_id === p.id && e.evento === "resposta");
-    if (!aberta) throw new ErroComando("supersedes: a pergunta nao supera a si mesma");
+    if (!aberta) {
+      // VEGA-39 T19 (defeito (b) do ATRM-60): a reabertura de conteúdo idêntico de pergunta já
+      // respondida ganha id próprio, com a superada na conta (`idDaPergunta`), sem mudar o assunto.
+      // Id dado na entrada não se troca: segue a recusa de antes.
+      if (bruta?.id != null) throw new ErroComando("supersedes: a pergunta nao supera a si mesma");
+      const id = idDaPergunta({ sessao: bruta.sessao ?? sessao, numero: p.numero, assunto: p.assunto, tentativa: bruta.tentativa ?? null, conteudo: p.conteudo, versao: p.versao, supersedes });
+      const nova = criarPergunta({ ...bruta, id }, opcoes);
+      return conferirReaberturaNoRegistro(registro, { p: nova, bruta: { ...bruta, id }, sessao, ciclo, supersedes, opcoes });
+    }
     supersedes = null;
   }
   if (supersedes !== null) {
@@ -622,6 +644,46 @@ export function sessaoDoAbrir(daEntrada, env = process.env) {
   return daEntrada;
 }
 
+/** Os ponteiros das perguntas que só se conferem no ciclo delas (`autorizar-ciclo`, paradas da condução). */
+const PONTEIROS_DE_CICLO = Object.freeze(["autorizar-ciclo:", "conducao:"]);
+
+/**
+ * O ciclo gravado na abertura (hotfix vega-pergunta-ciclo-replano, 10/12/2026: a D60 do ATRM-60
+ * saiu com a chave `ATRM-60-papeis-e-salas/F3/T28/60` e o registro sem ciclo, e o `autorizar-ciclo`
+ * a recusou depois da resposta). O da entrada (`ciclo`, `--ciclo`) e, sem ele, o da chave completa
+ * — a dada, o log da condução ou o ramo da árvore. Os dois ditos e diferentes recusam
+ * `ciclo-divergente`; o dado na chave fora da forma do registro recusa também: a pergunta nunca grava
+ * sem o ciclo que lhe disseram. O deduzido (log, ramo) fora da forma não é ciclo do registro e cai
+ * calado, como na chave; a pergunta da condução sem ciclo recusa depois, no `abrir`. O slug de um ramo `hotfix/*` ou `docs/*` ocupa a posição do ciclo na
+ * chave e não é ciclo: vindo só do ramo (`daChaveDada` sem ciclo), não entra. Exportada para teste.
+ */
+export function cicloDaAbertura(cicloDado, chave, { ramo = null, daChaveDada = null } = {}) {
+  const doRamo = chaveDoRamo(ramo);
+  const soDoRamoForaDeCiclo =
+    (doRamo.origem === "hotfix" || doRamo.origem === "docs") && chave?.ciclo === doRamo.ciclo && !(typeof daChaveDada === "string" && daChaveDada === chave?.ciclo);
+  const daChave = chave && typeof chave.ciclo === "string" && chave.ciclo !== "" && chave.ciclo !== "-" && !soDoRamoForaDeCiclo ? chave.ciclo : null;
+  if (cicloDado !== null && daChave !== null && daChave !== cicloDado)
+    throw new ErroComando(`abrir: ciclo-divergente: a entrada diz ${cicloDado} e a chave diz ${daChave}; uma pergunta e de um ciclo so`);
+  if (cicloDado !== null) return cicloDado;
+  if (daChave === null || CICLO.test(daChave)) return daChave;
+  if (typeof daChaveDada === "string" && daChaveDada === daChave) throw new ErroComando("abrir: ciclo da chave fora da forma do registro ([A-Za-z][A-Za-z0-9._-])");
+  return null;
+}
+
+/**
+ * As espécies próprias do projeto nas peças (VEGA-39 T4): `{ <coordenada>: { <gênero>: [espécie, …] } }`.
+ * Ausentes ⇒ `null` (só o vocabulário do corpo). Presentes e fora dessa forma ⇒ recusa apontando o
+ * adaptador, nunca "sem espécies" calado que jogaria a culpa em quem emitiu a pergunta.
+ */
+function especiesDasPecas(pecas) {
+  const e = pecas?.especies;
+  if (e === undefined || e === null) return null;
+  const objetoPuro = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+  const ok = objetoPuro(e) && Object.values(e).every((g) => objetoPuro(g) && Object.values(g).every((l) => Array.isArray(l) && l.every((s) => typeof s === "string" && s.length > 0)));
+  if (!ok) throw new ErroComando("peças da pergunta: especies fora da forma ({ <coordenada>: { <gênero>: [espécie, …] } }); confira o adaptador do projeto");
+  return e;
+}
+
 /**
  * Abre a pergunta: valida pela forma, grava a abertura e só então devolve o bloco.
  * Devolve `{ pergunta_id, texto, nativo, sem_registro, motivo, gravados, ja_existiam, fila }`.
@@ -629,22 +691,34 @@ export function sessaoDoAbrir(daEntrada, env = process.env) {
 export async function abrir(entrada, { registro, destinatarios = carregarDestinatarios(), carimbo, sombra = null, env = process.env, ramo = null, conducao = null } = {}) {
   if (!entrada || typeof entrada !== "object" || Array.isArray(entrada)) throw new ErroComando("abrir: esperado objeto { sessao?, ciclo?, chave?, pergunta }");
   for (const k of Object.keys(entrada)) if (!CAMPOS_DO_ABRIR.has(k)) throw new ErroComando(`abrir: campo desconhecido ${k.replace(/[^A-Za-z0-9_]/g, "").slice(0, 40)}`);
-  const { ciclo = null, achado = false, supersedes = null } = entrada;
+  const { ciclo: cicloDado = null, achado = false, supersedes = null } = entrada;
   const sessao = sessaoDoAbrir(entrada.sessao, env);
-  const chave = completarChave(entrada.chave ?? null, { ciclo, ramo, log: logDaConducao(entrada, ramo, conducao) });
+  const chave = completarChave(entrada.chave ?? null, { ciclo: cicloDado, ramo, log: logDaConducao(entrada, ramo, conducao) });
   if (typeof achado !== "boolean") throw new ErroComando("abrir: achado e booleano");
   if (supersedes !== null && !(typeof supersedes === "string" && PERGUNTA_ID.test(supersedes))) throw new ErroComando("abrir: supersedes esperado p-<16 hex>");
-  if (ciclo !== null && !(typeof ciclo === "string" && CICLO.test(ciclo))) throw new ErroComando("abrir: ciclo fora da forma ([A-Za-z][A-Za-z0-9._-])");
+  if (cicloDado !== null && !(typeof cicloDado === "string" && CICLO.test(cicloDado))) throw new ErroComando("abrir: ciclo fora da forma ([A-Za-z][A-Za-z0-9._-])");
+  const ciclo = cicloDaAbertura(cicloDado, chave, { ramo, daChaveDada: entrada.chave && typeof entrada.chave === "object" ? (entrada.chave.ciclo ?? null) : null });
   const bruta = entrada.pergunta && typeof entrada.pergunta === "object" ? { ...entrada.pergunta } : entrada.pergunta;
   if (bruta && typeof bruta === "object" && bruta.id == null && bruta.sessao === undefined) bruta.sessao = sessao;
   pecasDe(registro);
-  const opcoes = { destinatarios: destinatarios.papeis, tabela: destinatarios };
+  // As espécies próprias do projeto para as coordenadas (VEGA-39 T4): opcionais nas peças; sem
+  // elas, valem só os gêneros e espécies do corpo. A pergunta sem coordenadas recusa na forma.
+  const especies = especiesDasPecas(registro.pecas);
+  const opcoes = { destinatarios: destinatarios.papeis, tabela: destinatarios, ...(especies ? { especies } : {}) };
+  // A abertura nova é na versão atual: a versão anterior pedida na entrada contornaria as coordenadas.
+  // Só a reabertura interna da v1 (`conferirReabertura`) monta a pergunta numa versão anterior.
+  if (bruta && typeof bruta === "object" && bruta.versao != null && bruta.versao !== ESQUEMA_VERSAO)
+    throw new ErroComando(`pergunta fora da forma: versao: a abertura nova é na versão ${ESQUEMA_VERSAO} (a ${JSON.stringify(bruta.versao)} segue só lida e respondida)`);
   let p;
   try {
     p = criarPergunta(bruta, opcoes);
   } catch (e) {
     throw new ErroComando(`pergunta fora da forma: ${e.message}`);
   }
+  // A pergunta da condução (`autorizar-ciclo:` ou `conducao:`) só se confere no ciclo dela: sem ciclo
+  // resolvido, recusa aqui, na abertura, e não depois da resposta, no verbo que a lê.
+  if (ciclo === null && typeof p.ponteiro === "string" && PONTEIROS_DE_CICLO.some((x) => p.ponteiro.startsWith(x)))
+    throw new ErroComando(`abrir: pergunta-sem-ciclo: o ponteiro ${p.ponteiro.split(":")[0]}: e de ciclo, e nem --ciclo, nem a chave, nem o ramo da arvore dizem qual; passe --ciclo <id>`);
   // Pergunta sobre achado: as opcoes sao os destinos do contrato, e so eles (AC-VEGA19-4).
   if (achado) pecasDe(registro).conferirOpcoesDeAchado(p.itens, ErroComando);
   // A reabertura calada some (D-VEGA19-56): conferida contra o registro antes de gravar.
@@ -672,6 +746,73 @@ export async function abrir(entrada, { registro, destinatarios = carregarDestina
   const marca = r.sem_registro ? `<!-- pergunta ${p.id} · sem registro -->` : `<!-- pergunta ${p.id} -->`;
   const texto = r.sem_registro ? `${render.texto}\n\n_sem registro: a pergunta ficou na fila local da estacao_\n${marca}` : `${render.texto}\n${marca}`;
   return { pergunta_id: p.id, aberta_em: ev.carimbo, texto, nativo: render.nativo, sem_registro: r.sem_registro, motivo: r.motivo ?? null, gravados: r.gravados, ja_existiam: r.ja_existiam, fila: r.fila ?? null };
+}
+
+/**
+ * O bloco da pergunta já aberta, montado a partir do registro (VEGA-39 T19, D-VEGA39-29): a maestra
+ * mostra ao operador o bloco com a marca `<!-- pergunta p-… -->` sem depender do transcript da
+ * condutora (a D25 foi remontada à mão, sem a marca). Nada grava. O registro guarda título,
+ * contexto, opções com pró e contra, recomendação, motivo e coordenadas de cada item; o que não
+ * guarda volta neutro: item sem recomendação e sem pró/contra é julgamento de tela, e com eles sai
+ * "sem recomendação gravada". Pergunta com dado de paciente não guarda o texto: recusa. Devolve
+ * `{ pergunta_id, texto, nativo }`.
+ */
+export async function bloco({ pergunta_id }, { registro, destinatarios = carregarDestinatarios() } = {}) {
+  if (!PERGUNTA_ID.test(pergunta_id ?? "")) throw new ErroComando("bloco exige --pergunta p-<16 hex>", EXIT.USO);
+  const pecas = pecasDe(registro);
+  const l = await registro.ler({ pergunta_id });
+  const ab = (l.eventos ?? []).find((e) => e.pergunta_id === pergunta_id && e.evento === "abertura");
+  if (!ab) throw new ErroComando(`pergunta ${pergunta_id} sem abertura no registro${l.sem_registro ? " (registro fora do ar)" : ""}: nada a mostrar`);
+  if (ab.has_patient_data === true) throw new ErroComando(`pergunta ${pergunta_id} com dado de paciente: o registro não guarda o texto, e o bloco sai só pelo abrir`);
+  if (!Array.isArray(ab.itens) || ab.itens.length === 0 || ab.itens.some((it) => !Array.isArray(it?.opcoes) || it.opcoes.length === 0))
+    throw new ErroComando(`pergunta ${pergunta_id}: o registro não guarda os itens com as opções: o bloco não se monta`);
+  const item = (it) => {
+    const comProContra = it.opcoes.some((o) => o?.pro != null);
+    const semRecomendacao = it.recomendada == null;
+    return {
+      numero: it.numero,
+      titulo: it.titulo,
+      ...(it.contexto != null ? { contexto: it.contexto } : {}),
+      opcoes: it.opcoes.map((o) => ({ letra: o.letra, texto: o.texto, ...(o.pro != null && o.contra != null ? { pro: o.pro, contra: o.contra } : {}) })),
+      ...(semRecomendacao ? (comProContra ? { semRecomendacao: "sem recomendação gravada" } : { julgamentoDeTela: true }) : { recomendada: it.recomendada, motivo: it.motivo }),
+      ...(it.coordenadas ? { coordenadas: it.coordenadas } : {}),
+    };
+  };
+  const entrada = {
+    id: pergunta_id,
+    versao: ab.versao_esquema,
+    numero: ab.itens[0].numero,
+    assunto: ab.assunto ?? ab.titulo,
+    papel: ab.papel ?? ab.rota?.para?.papel,
+    has_patient_data: false,
+    ...(ab.ponteiro ? { ponteiro: ab.ponteiro } : {}),
+    ...(ab.rota ? { rota: ab.rota } : {}),
+    itens: ab.itens.map(item),
+  };
+  const especies = especiesDasPecas(pecas);
+  // A chave escondida leva o ciclo gravado; fase e task o registro não guarda (saem `-`).
+  const chave = completarChave(null, { ciclo: ab.ciclo ?? null });
+  let render;
+  try {
+    render = renderizar(entrada, { destinatarios: destinatarios.papeis, tabela: destinatarios, ...(especies ? { especies } : {}), ...(chave ? { chave } : {}) });
+  } catch (e) {
+    throw new ErroComando(`pergunta ${pergunta_id}: a abertura gravada não remonta o bloco (${e.message})`);
+  }
+  return { pergunta_id, texto: `${render.texto}\n<!-- pergunta ${pergunta_id} -->`, nativo: render.nativo };
+}
+
+/**
+ * O recibo da última mensagem do operador, lido da saída do `list_events` da sessão da maestra
+ * (VEGA-39 T19, D-VEGA39-29): achar o uuid levava várias chamadas, com páginas vazias. `texto` é a
+ * saída salva da ferramenta (o JSON, embrulhado ou não). Devolve `{ evento, texto, criado_em }`, o
+ * `evento` sendo o uuid que vai ao `Recibo: <sessão> <evento>`; nenhuma mensagem do operador recusa.
+ */
+export function recibo(texto) {
+  const eventos = eventosDoTextoDoListEvents(texto);
+  if (!eventos) throw new ErroComando("recibo: --eventos não é a saída do list_events (JSON com ccr.data ou data)", EXIT.USO);
+  const m = ultimaMensagemDoOperador(eventos);
+  if (!m) throw new ErroComando(`recibo: nenhuma mensagem do operador entre os ${eventos.length} evento(s); leia a página anterior (before_id) ou sem kinds`);
+  return m;
 }
 
 /**
@@ -1094,6 +1235,8 @@ const USO =
   "     comando.mjs dispensar --pergunta <p-id> [--motivo <texto>] [--json]\n" +
   "     comando.mjs destino --pergunta <p-id> --ponteiro <ref> [--json]\n" +
   "     comando.mjs ler [--pergunta <p-id> | --sessao <id>] [--abertas [--dono <handle>]] [--json]\n" +
+  "     comando.mjs bloco --pergunta <p-id> [--json]      (o bloco com a marca, montado do registro)\n" +
+  "     comando.mjs recibo --eventos <arquivo|-> [--json] (o uuid da ultima mensagem do operador na saida do list_events)\n" +
   "     (--repo <raiz> em todos; padrao: a raiz git do cwd com .vega/declaracao.json)";
 
 const FLAGS = {
@@ -1102,6 +1245,8 @@ const FLAGS = {
   dispensar: ["pergunta", "motivo", "repo"],
   destino: ["pergunta", "ponteiro", "repo"],
   ler: ["pergunta", "sessao", "dono", "repo"],
+  bloco: ["pergunta", "repo"],
+  recibo: ["eventos"],
 };
 /** Flags sem valor, por verbo. */
 const BOOLEANAS = { ler: ["abertas"] };
@@ -1128,7 +1273,8 @@ export function parsear(argv) {
     o[nome] = v;
   }
   if (verbo === "abrir" && !o.arquivo) return { erro: "abrir exige --arquivo" };
-  if ((verbo === "responder" || verbo === "dispensar" || verbo === "destino") && !o.pergunta) return { erro: `${verbo} exige --pergunta` };
+  if ((verbo === "responder" || verbo === "dispensar" || verbo === "destino" || verbo === "bloco") && !o.pergunta) return { erro: `${verbo} exige --pergunta` };
+  if (verbo === "recibo" && !o.eventos) return { erro: "recibo exige --eventos <arquivo|->" };
   if (verbo === "destino" && !o.ponteiro) return { erro: "destino exige --ponteiro" };
   if (verbo === "ler" && o.dono && !o.abertas) return { erro: "--dono so com --abertas" };
   if (verbo === "responder" && o.literal === undefined) return { erro: "responder exige --literal com o texto do operador" };
@@ -1176,9 +1322,24 @@ export async function principal(argv, { registro = null, stdout = process.stdout
     return EXIT.USO;
   }
   try {
+    // O `recibo` só lê o arquivo dos eventos: não pede registro nem projeto.
+    if (o.verbo === "recibo") {
+      let texto;
+      try {
+        texto = (o.eventos === "-" ? readFileSync(0) : readFileSync(path.resolve(o.eventos))).toString("utf8");
+      } catch (e) {
+        throw new ErroComando(`--eventos: ilegivel (${e.code ?? "leitura"})`, EXIT.USO);
+      }
+      const r = recibo(texto);
+      stdout.write(o.json ? `${JSON.stringify(r, null, 2)}\n` : `${r.evento}\t${r.criado_em}\t${r.texto.split("\n")[0].slice(0, 120)}\n`);
+      return EXIT.OK;
+    }
     const reg = registro ?? (await registroDoProjeto(o.repo ? path.resolve(o.repo) : raizPadrao()));
     let r;
-    if (o.verbo === "abrir") {
+    if (o.verbo === "bloco") {
+      r = await bloco({ pergunta_id: o.pergunta }, { registro: reg });
+      stdout.write(o.json ? `${JSON.stringify(r, null, 2)}\n` : `${r.texto}\n`);
+    } else if (o.verbo === "abrir") {
       let entrada;
       try {
         entrada = JSON.parse((o.arquivo === "-" ? readFileSync(0) : readFileSync(path.resolve(o.arquivo))).toString("utf8"));

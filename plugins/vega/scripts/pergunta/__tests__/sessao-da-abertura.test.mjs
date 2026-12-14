@@ -23,7 +23,7 @@ import { renderizar } from "../renderizar.mjs";
 import { criarPergunta } from "../forma.mjs";
 import * as prova from "../prova.mjs";
 import { exigirPerguntaDoAutorizar } from "../../conducao/consentimento.mjs";
-import { pecasDuble, registroBancoDuble } from "./dubles.mjs";
+import { COORDENADAS_DE_TESTE, pecasDuble, registroBancoDuble } from "./dubles.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(AQUI, "..", "..", "..", "..", "..", "..");
@@ -48,7 +48,7 @@ const bruta = () => ({
   assunto: "tela de repasse",
   papel: "operador",
   has_patient_data: false,
-  itens: [{ titulo: "decisao 6", contexto: "o plano pede tela nova; o app ja tem uma", opcoes: [{ texto: "evoluir a existente" }, { texto: "criar a nova" }], recomendada: "a", motivo: "sem tela duplicada" }],
+  itens: [{ titulo: "decisao 6", contexto: "o plano pede tela nova; o app ja tem uma", opcoes: [{ texto: "evoluir a existente", pro: "ganho", contra: "custo" }, { texto: "criar a nova", pro: "ganho", contra: "custo" }], recomendada: "a", motivo: "sem tela duplicada", coordenadas: COORDENADAS_DE_TESTE }],
 });
 const banco = () => registroBancoDuble(pecasDuble().pecas);
 
@@ -140,7 +140,7 @@ describe("a pergunta já aberta com id de nuvem: a resposta dada vale, sem pedir
   test("reabertura com outro conteúdo não herda o id da de nuvem", async () => {
     const b = banco();
     const p = abertaComNuvem(b);
-    const outra = { ...bruta(), itens: [{ ...bruta().itens[0], opcoes: [{ texto: "manter as duas telas" }, { texto: "criar a nova" }] }] };
+    const outra = { ...bruta(), itens: [{ ...bruta().itens[0], opcoes: [{ texto: "manter as duas telas", pro: "ganho", contra: "custo" }, { texto: "criar a nova", pro: "ganho", contra: "custo" }] }] };
     await assert.rejects(abrir({ ciclo: CICLO, pergunta: outra }, { registro: b.registro, destinatarios, env: { CLAUDE_CODE_SESSION_ID: LOCAL } }), (e) => /numero-ja-usado/.test(e.message) && e.message.includes(p.id));
   });
 

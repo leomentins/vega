@@ -28,7 +28,13 @@
  *   `motivo`; `julgamentoDeTela` (a exceção única do contrato: sem
  *   recomendação nem pró/contra); e `semRecomendacao`, o porquê declarado
  *   quando só quem decide sabe (a conferência da condução), no lugar da
- *   recomendação.
+ *   recomendação; e `coordenadas` (VEGA-39 T4, D-VEGA39-5): as quatro
+ *   coordenadas de quem emite — `estrago`, `etapa`, `quem_decide`,
+ *   `o_que_toca`, cada uma o caminho `genero/especie` (ou só o gênero) —,
+ *   conferidas por `../coordenadas/coordenadas.mjs`. Obrigatórias na v3; a
+ *   v1 e a v2 seguem lidas sem elas (`null` no item). As espécies próprias do
+ *   projeto (na Sistoli, C1 a C12 sob `o_que_toca`) chegam por
+ *   `opcoes.especies`, que o comando lê das peças do adaptador.
  * - `visual` — `{ obrigatorio, caminho }`: caminho durável sob `visual/`;
  *   obrigatório quando as opções diferem no que se vê (D-VEGA19-10).
  * - `has_patient_data` — a marca de paciente, sempre explícita; ligada, o
@@ -60,14 +66,21 @@ import { createHash } from "node:crypto";
 // Ciclo de import com o renderizador (ele lê `criarPergunta`/`ErroForma` daqui): os dois lados só
 // usam o que importam dentro de função, nunca no corpo do módulo.
 import { ORIGENS } from "./renderizar.mjs";
+import { conferirCoordenadas, ORDEM_DE_PESO } from "../coordenadas/coordenadas.mjs";
 
 /**
  * Versão do esquema da pergunta; sobe quando a forma muda de modo incompatível. A v2 (T45,
- * D-VEGA19-56) põe o conteúdo no id; a v1 segue lida e respondida, com o id de antes.
+ * D-VEGA19-56) põe o conteúdo no id; a v1 segue lida e respondida, com o id de antes. A v3
+ * (VEGA-39 T4, D-VEGA39-5) exige as coordenadas em cada item; o id é o da v2 (a mesma pergunta
+ * reaberta depois da troca de esquema mantém o id).
  */
-export const ESQUEMA_VERSAO = 2;
-/** As versões que a fábrica lê e responde: a atual e a anterior. */
-export const ESQUEMAS_ACEITOS = Object.freeze([1, 2]);
+export const ESQUEMA_VERSAO = 3;
+/** As versões que a fábrica lê e responde: a atual e as anteriores. */
+export const ESQUEMAS_ACEITOS = Object.freeze([1, 2, 3]);
+/** A primeira versão em que o item exige as coordenadas. */
+export const COORDENADAS_DESDE = 3;
+/** A primeira versão em que toda opção exige pró e contra (VEGA-39 T18), salvo o julgamento de tela. */
+export const PRO_CONTRA_DESDE = 3;
 
 /**
  * Papéis que recebem a pergunta por padrão (`dev-discipline.md` §Escalation).
@@ -96,7 +109,7 @@ const SESSAO_DA_ROTA = /^[A-Za-z0-9_-]{1,128}$/;
 // A sessao do hub cabe em 124: `hub:` + 124 = 128, o teto do valor de atributo do registro.
 // `pessoa:<id>`: o registro aceita so handle de `operators.json` ou papel da camada.
 const POR = /^(?:hub:[A-Za-z0-9_-]{1,124}|pessoa:[a-z0-9][a-z0-9-]{1,63})$/;
-const CAMPOS_DO_ITEM = new Set(["numero", "titulo", "contexto", "destinatario", "opcoes", "recomendada", "motivo", "julgamentoDeTela", "semRecomendacao"]);
+const CAMPOS_DO_ITEM = new Set(["numero", "titulo", "contexto", "destinatario", "opcoes", "recomendada", "motivo", "julgamentoDeTela", "semRecomendacao", "coordenadas"]);
 const CAMPOS_DA_OPCAO = new Set(["letra", "texto", "pro", "contra"]);
 const CAMPOS_DO_VISUAL = new Set(["obrigatorio", "caminho"]);
 
@@ -158,8 +171,11 @@ export function conferirDestinatario(valor, campo = "destinatario", Erro = ErroF
  * novo, a pergunta recebe outro número e, portanto, outro id (D-VEGA19-4);
  * reaberta com o mesmo número e outro conteúdo, também (D-VEGA19-56). `versao`
  * 1 calcula o id de antes, sem o conteúdo: id já gravado não muda.
+ * `supersedes` (VEGA-39 T19, defeito (b) do ATRM-60): a pergunta que supera outra de conteúdo
+ * idêntico já respondida teria o mesmo id dela; com o id da superada na conta, ganha id próprio sem
+ * mudar o assunto. Sem `supersedes`, a conta é a de antes (id já gravado não muda).
  */
-export function idDaPergunta({ sessao, numero, assunto, tentativa = null, conteudo = null, versao = ESQUEMA_VERSAO }) {
+export function idDaPergunta({ sessao, numero, assunto, tentativa = null, conteudo = null, versao = ESQUEMA_VERSAO, supersedes = null }) {
   const s = linha(sessao, "sessao", ErroForma);
   conferirNumero(numero);
   const a = linha(assunto, "assunto", ErroForma);
@@ -169,7 +185,8 @@ export function idDaPergunta({ sessao, numero, assunto, tentativa = null, conteu
   if (versao === 1) chave = JSON.stringify([s, numero, a, tentativa]);
   else {
     if (typeof conteudo !== "string" || !CONTEUDO.test(conteudo)) throw new ErroForma("conteudo: esperado o hash de conteudoDaPergunta (16 hex)");
-    chave = JSON.stringify([s, numero, a, tentativa, conteudo]);
+    if (supersedes !== null && !ID.test(supersedes)) throw new ErroForma("supersedes: esperado p-<16 hex>");
+    chave = JSON.stringify(supersedes === null ? [s, numero, a, tentativa, conteudo] : [s, numero, a, tentativa, conteudo, supersedes]);
   }
   return `p-${createHash("sha256").update(chave).digest("hex").slice(0, 16)}`;
 }
@@ -352,7 +369,7 @@ function conferirVisual(valor, Erro) {
   return { obrigatorio, caminho };
 }
 
-function conferirOpcoes(lista, campo, Erro) {
+function conferirOpcoes(lista, campo, Erro, { obrigatorios = false } = {}) {
   if (!Array.isArray(lista)) throw new Erro(`${campo}: esperada lista`);
   if (lista.length < 2) throw new Erro(`${campo}: decisão pede ao menos duas opções`);
   if (lista.length > LETRAS.length) throw new Erro(`${campo}: opções demais`);
@@ -366,6 +383,7 @@ function conferirOpcoes(lista, campo, Erro) {
     if (OPCAO_LIVRE.test(texto)) throw new Erro(`${c}.texto: alternativa livre não se lista; o convite mora no fecho`);
     const pro = linha(o.pro, `${c}.pro`, Erro, { opcional: true });
     const contra = linha(o.contra, `${c}.contra`, Erro, { opcional: true });
+    if (obrigatorios && (pro === null || contra === null)) throw new Erro(`${c}: pró e contra obrigatórios em toda opção (só o julgamento de tela dispensa)`);
     if ((pro === null) !== (contra === null)) throw new Erro(`${c}: pró e contra vêm juntos`);
     return { letra: esperada, texto, pro, contra };
   });
@@ -374,17 +392,35 @@ function conferirOpcoes(lista, campo, Erro) {
   return opcoes;
 }
 
-function conferirItem(item, i, numero, papel, Erro, destinatarios) {
+/**
+ * As coordenadas do item (VEGA-39 T4): ausentes valem `null` antes da v3 e recusam a partir dela;
+ * presentes, as quatro conferidas pelo módulo das coordenadas, com as espécies do projeto. Sai o
+ * objeto escrito, na ordem de peso, com cada valor sem as pontas.
+ */
+function conferirCoordenadasDoItem(valor, c, Erro, { versao, especies }) {
+  if (valor === undefined || valor === null) {
+    if (versao >= COORDENADAS_DESDE) throw new Erro(`${c}.coordenadas: obrigatória na versão ${versao} (${ORDEM_DE_PESO.join(", ")})`);
+    return null;
+  }
+  objeto(valor, `${c}.coordenadas`, Erro);
+  const escritas = Object.fromEntries(Object.entries(valor).map(([k, v]) => [k, typeof v === "string" ? v.trim() : v]));
+  const r = conferirCoordenadas(escritas, especies ? { especies } : {});
+  if (!r.ok) throw new Erro(`${c}.coordenadas: ${r.motivos.join("; ")}`);
+  return Object.fromEntries(ORDEM_DE_PESO.map((k) => [k, escritas[k]]));
+}
+
+function conferirItem(item, i, numero, papel, Erro, destinatarios, { versao = ESQUEMA_VERSAO, especies = null } = {}) {
   const c = `itens[${i}]`;
   objeto(item, c, Erro);
   semCamposDesconhecidos(item, CAMPOS_DO_ITEM, c, Erro);
+  const coordenadas = conferirCoordenadasDoItem(item.coordenadas, c, Erro, { versao, especies });
   if (item.numero !== undefined && item.numero !== numero) throw new Erro(`${c}.numero: esperado ${numero} (numeração corrida)`);
   const titulo = linha(item.titulo, `${c}.titulo`, Erro);
   const contexto = item.contexto === undefined || item.contexto === null ? null : linha(item.contexto, `${c}.contexto`, Erro, { max: 600 });
   const destinatario = item.destinatario === undefined || item.destinatario === null ? papel : conferirDestinatario(item.destinatario, `${c}.destinatario`, Erro, destinatarios);
   if (item.julgamentoDeTela !== undefined && typeof item.julgamentoDeTela !== "boolean") throw new Erro(`${c}.julgamentoDeTela: esperado booleano`);
   const julgamentoDeTela = item.julgamentoDeTela === true;
-  const opcoes = conferirOpcoes(item.opcoes, `${c}.opcoes`, Erro);
+  const opcoes = conferirOpcoes(item.opcoes, `${c}.opcoes`, Erro, { obrigatorios: versao >= PRO_CONTRA_DESDE && !julgamentoDeTela });
   let recomendada = null;
   let motivo = null;
   let semRecomendacao = null;
@@ -397,7 +433,7 @@ function conferirItem(item, i, numero, papel, Erro, destinatarios) {
       if (item.semRecomendacao === undefined || item.semRecomendacao === null) throw new Erro(`${c}.recomendada: obrigatória (ou semRecomendacao com o porquê)`);
       semRecomendacao = linha(item.semRecomendacao, `${c}.semRecomendacao`, Erro);
       if (item.motivo !== undefined && item.motivo !== null) throw new Erro(`${c}.motivo: sem recomendação não há motivo`);
-      return { numero, titulo, contexto, destinatario, opcoes, recomendada, motivo, julgamentoDeTela, semRecomendacao };
+      return { numero, titulo, contexto, destinatario, opcoes, recomendada, motivo, julgamentoDeTela, semRecomendacao, coordenadas };
     }
     if (item.semRecomendacao !== undefined && item.semRecomendacao !== null) throw new Erro(`${c}: recomendada e semRecomendacao juntas`);
     if (!opcoes.some((o) => o.letra === item.recomendada)) throw new Erro(`${c}.recomendada: não é letra de opção`);
@@ -405,7 +441,7 @@ function conferirItem(item, i, numero, papel, Erro, destinatarios) {
     motivo = linha(item.motivo, `${c}.motivo`, Erro);
   }
   if (julgamentoDeTela && item.motivo !== undefined && item.motivo !== null) throw new Erro(`${c}.motivo: julgamento de tela não leva recomendação`);
-  return { numero, titulo, contexto, destinatario, opcoes, recomendada, motivo, julgamentoDeTela, semRecomendacao };
+  return { numero, titulo, contexto, destinatario, opcoes, recomendada, motivo, julgamentoDeTela, semRecomendacao, coordenadas };
 }
 
 function congelar(o) {
@@ -422,9 +458,10 @@ function congelar(o) {
  * condução lança a dela). Recusa alto: campo desconhecido, item sem
  * recomendação, opção que é a alternativa livre, pró sem contra, visual
  * obrigatório sem caminho em `visual/`, marca de paciente ausente, rota fora do vocabulário.
- * `opcoes.conferirMandato` confere o mandato da rota contra o titular (T42).
+ * `opcoes.conferirMandato` confere o mandato da rota contra o titular (T42). Item sem coordenadas
+ * na v3 recusa; `opcoes.especies` traz as espécies próprias do projeto (VEGA-39 T4).
  */
-export function criarPergunta(entrada, { destinatarios = DESTINATARIOS_PADRAO, Erro = ErroForma, conferirMandato = null } = {}) {
+export function criarPergunta(entrada, { destinatarios = DESTINATARIOS_PADRAO, Erro = ErroForma, conferirMandato = null, especies = null } = {}) {
   objeto(entrada, "pergunta", Erro);
   semCamposDesconhecidos(entrada, CAMPOS_DA_PERGUNTA, "pergunta", Erro);
   const versao = entrada.versao === undefined || entrada.versao === null ? ESQUEMA_VERSAO : entrada.versao;
@@ -437,7 +474,7 @@ export function criarPergunta(entrada, { destinatarios = DESTINATARIOS_PADRAO, E
   if (ponteiro !== null && !PONTEIRO.test(ponteiro)) throw new Erro("ponteiro: esperada referência opaca, sem espaço");
   if (entrada.has_patient_data && ponteiro === null) throw new Erro("ponteiro: pergunta com paciente vai por ponteiro");
   if (!Array.isArray(entrada.itens) || entrada.itens.length === 0) throw new Erro("itens: esperada lista com ao menos uma decisão");
-  const itens = entrada.itens.map((it, i) => conferirItem(it, i, numero + i, papel, Erro, destinatarios));
+  const itens = entrada.itens.map((it, i) => conferirItem(it, i, numero + i, papel, Erro, destinatarios, { versao, especies }));
   const visual = conferirVisual(entrada.visual, Erro);
   const rota = conferirRota(entrada.rota, { papel, sessao: typeof entrada.sessao === "string" ? entrada.sessao : null, Erro, conferirMandato });
   const conteudo = conteudoDaPergunta(itens);

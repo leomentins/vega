@@ -99,6 +99,6 @@ test("o modelo do contrato não nomeia publicação nem estado de projeto; o ada
   assert.match(nunca, /\{\{PUBLICACAO\}\}/);
   const brief = briefDoNucleo();
   semProibido(brief, "brief do adaptador embutido");
-  assert.match(brief, /qualquer publicação — quem publica é a maestra/);
+  assert.match(brief, /qualquer publicação — a operária nunca publica: quem publica é a condutora em 2 níveis e a maestra em 3/);
   assert.doesNotMatch(brief, /\{\{[^}]*\}\}/);
 });

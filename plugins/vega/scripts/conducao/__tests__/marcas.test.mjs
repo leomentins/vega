@@ -56,6 +56,10 @@ const TABELA = [
     { tipo: "aposentada", task: "T3", motivo: "conferencia-do-operador", nonce: "0123456789abcdef", resposta: "a", iguais: 1, tentativa: 2 },
   ],
   ["Conducao: T3 aposentada conferencia-do-operador", { "Conducao-Aposentada": "outro" }, null],
+  // Ponta de outro ramo trazida: só vale com o trailer, sha completo.
+  ["Conducao: T39 tentativa 2 ponta alheia", { "Conducao-Ponta-Alheia": "e".repeat(40) }, { tipo: "alheia", task: "T39", tentativa: 2, ponta: "e".repeat(40) }],
+  ["Conducao: T39 tentativa 2 ponta alheia", { "Conducao-Ponta-Alheia": "eeeeeee" }, null],
+  ["Conducao: T39 tentativa 2 ponta alheia", {}, null],
   // Não são marca: subject a mais ou a menos, ou `encerrada` sem o trailer que a confirma.
   ["Conducao: F1 autorizada ", {}, null],
   ["Conducao: F100 autorizada", {}, null],

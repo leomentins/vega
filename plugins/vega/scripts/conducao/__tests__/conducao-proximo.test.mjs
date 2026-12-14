@@ -342,6 +342,29 @@ test("task de estacao condutora que publica: o sim da fase cobre o fazer-conduto
   const a = proximo(r.dir, { aprovacoes: [{ task: "T1", nonce: p.nonce }] });
   assert.equal(a.acao, "fazer-condutora");
   assert.deepEqual(a.publicacao, ["vercel --prod"]);
+  assert.equal(a.publicacaoPelaMaestra, undefined, "em 2 níveis a condutora publica: nada endereçado à maestra");
+  assert.equal(a.publicador, undefined);
+});
+
+test("em 3 niveis a task de estacao condutora que publica sai com a publicacao enderecada a maestra", (t) => {
+  const r = novoRepo();
+  t.after(r.limpar);
+  r.escrever(
+    canonico({
+      largura: 1,
+      fases: [{ id: "F1", tasks: [task("T1", { extra: ["**Estação:** condutora", "**Publicação:** sim, aditiva"], steps: "publica com `db push`" })] }],
+    }),
+  );
+  r.vazio("Conducao: ciclo niveis 3", "3", "Conducao-Niveis: 3");
+  r.autorizar("F1");
+  const a = proximo(r.dir, { maestra: "session_maestra" });
+  assert.equal(a.acao, "fazer-condutora");
+  assert.equal(a.publicador, "maestra");
+  assert.equal(a.publicacaoPelaMaestra.para, "session_maestra");
+  assert.equal(a.publicacaoPelaMaestra.mensagem.split(" ").slice(0, 3).join(" "), `PUBLICAR T1 ${a.nonce}`);
+  const sem = proximo(r.dir);
+  assert.equal(sem.acao, "perguntar");
+  assert.equal(sem.motivo, "maestra-ausente");
 });
 
 test("aviso OK da filha com o nonce da tentativa emite trazer; aviso sem nonce nao", (t) => {

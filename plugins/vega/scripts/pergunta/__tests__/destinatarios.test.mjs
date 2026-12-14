@@ -132,9 +132,10 @@ describe("leitura e conferência", () => {
 describe("o que sempre sobe ao operador nunca desce", () => {
   const t = conferirCamada(camada());
 
-  test("os cinco motivos: guard, instruções de sessão, canonico do ciclo, caminho clínico e o que define a parada", () => {
+  test("os seis motivos: guard, instruções de sessão, canonico do ciclo, caminho clínico, o que define a parada e o link simbólico", () => {
     // D-VEGA20-26: `define-a-parada` conta como publicação e nunca desce da condutora.
-    assert.deepEqual([...SEMPRE_AO_OPERADOR].sort(), ["alcance-dos-hooks", "caminho-clinico-fora-dos-outputs", "canonico-do-ciclo", "define-a-parada", "superficie-de-instrucao"]);
+    // VEGA-39 T11: o link simbólico da faixa (`link-simbolico`) nunca repete e sobe ao operador.
+    assert.deepEqual([...SEMPRE_AO_OPERADOR].sort(), ["alcance-dos-hooks", "caminho-clinico-fora-dos-outputs", "canonico-do-ciclo", "define-a-parada", "link-simbolico", "superficie-de-instrucao"]);
     for (const motivo of SEMPRE_AO_OPERADOR) {
       assert.equal(destinatarioEfetivo({ papel: NIVEL_DA_CONDUCAO, motivo }, t), "operador", motivo);
       assert.equal(destinatarioEfetivo({ papel: NIVEL_DA_CONDUCAO, motivos: ["faixa-com-merge", motivo] }, t), "operador", motivo);
@@ -167,7 +168,7 @@ describe("a condução pela tabela", () => {
   });
 
   test("a forma da pergunta da condução aceita a condutora como papel", () => {
-    const s = perguntar({ motivo: "faixa-com-merge", destinatario: "condutora", numero: 3, opcoes: [{ id: "trazer" }, { id: "recusar" }], recomendada: "trazer" });
+    const s = perguntar({ motivo: "faixa-com-merge", destinatario: "condutora", numero: 3, opcoes: [{ id: "trazer", pro: "ganho", contra: "custo" }, { id: "recusar", pro: "ganho", contra: "custo" }], recomendada: "trazer" });
     const p = formaDe(s, { sessao: "s1", has_patient_data: false });
     assert.equal(p.papel, "condutora");
     assert.equal(p.itens.length, 1);

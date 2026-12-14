@@ -45,7 +45,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { codigoDoAdaptador, lerAdaptador, respostasDasParadasDoProjeto } from "./adaptador.mjs";
+import { INSTRUCOES_AUSENTES, codigoDoAdaptador, lerAdaptador, respostasDasParadasDoProjeto } from "./adaptador.mjs";
 import {
   DEFINEM_A_PARADA,
   definemAParadaDe,
@@ -54,7 +54,8 @@ import {
   NUNCA_REPETEM_POR_CAMINHO,
   TIPOS_QUE_NUNCA_REPETEM,
 } from "./consentimento.mjs";
-import { casaAlgum } from "./ler-plano.mjs";
+import { casaAlgum, casaProtegido } from "./ler-plano.mjs";
+import { COORDENADAS, ORDEM_DE_PESO } from "../coordenadas/coordenadas.mjs";
 
 /** Sequências mínimas para o motivo ter número (regra de três, D-VEGA20-1). */
 export const PISO_DE_SEQUENCIAS = 3;
@@ -91,7 +92,7 @@ const naoVazio = (v) => {
  * é objeto veta (`instancia-ilegivel`). `definemAParada`: a lista efetiva do que define a parada
  * (`definemAParadaDe` do `codigo` do adaptador); ausente ⇒ `define-a-parada`, nunca lista vazia.
  */
-export function vetoDaInstancia(motivo, instancia, { instrucoes = [], definemAParada = null } = {}) {
+export function vetoDaInstancia(motivo, instancia, { instrucoes = null, definemAParada = null } = {}) {
   if (typeof motivo !== "string" || !motivo) return "motivo-ilegivel";
   if (!instancia || typeof instancia !== "object" || Array.isArray(instancia)) return "instancia-ilegivel";
   if (naoVazio(instancia.publicacao)) return "publicacao";
@@ -104,10 +105,11 @@ export function vetoDaInstancia(motivo, instancia, { instrucoes = [], definemAPa
   // `.vega/**` está nas duas listas, e o nome do veto diz que é publicação.
   // A lista é a do motor somada à do projeto (`definemAParadaDe`); sem a do projeto, veta (falha fechada).
   if (!Array.isArray(definemAParada)) return "define-a-parada";
-  if (instancia.caminhos.some((c) => casaAlgum(c, DEFINEM_A_PARADA) || casaAlgum(c, definemAParada))) return "define-a-parada";
-  if (instancia.caminhos.some((c) => casaAlgum(c, NUNCA_REPETEM_POR_CAMINHO))) return "caminho-que-nunca-repete";
-  const daSessao = [...(Array.isArray(instrucoes) ? instrucoes : []), ...(Array.isArray(instancia.instrucoes) ? instancia.instrucoes : [])];
-  if (instancia.caminhos.some((c) => casaAlgum(c, daSessao))) return "instrucoes-de-sessao";
+  if (instancia.caminhos.some((c) => casaProtegido(c, DEFINEM_A_PARADA) || casaProtegido(c, definemAParada))) return "define-a-parada";
+  if (instancia.caminhos.some((c) => casaProtegido(c, NUNCA_REPETEM_POR_CAMINHO))) return "caminho-que-nunca-repete";
+  // Instruções do adaptador ausentes ou fora da forma ⇒ todo caminho conta como instrução (VEGA-39 T11, §2.2#11).
+  const daSessao = [...(Array.isArray(instrucoes) ? instrucoes : INSTRUCOES_AUSENTES), ...(Array.isArray(instancia.instrucoes) ? instancia.instrucoes : [])];
+  if (instancia.caminhos.some((c) => casaProtegido(c, daSessao))) return "instrucoes-de-sessao";
   if (TIPOS_QUE_NUNCA_REPETEM.includes(instancia.tipo)) return "tipo-que-nunca-repete";
   if (/publica/.test(motivo)) return "motivo-de-publicacao";
   if (MOTIVOS_VETADOS.includes(motivo)) return "motivo-que-nunca-repete";
@@ -118,6 +120,7 @@ export function vetoDaInstancia(motivo, instancia, { instrucoes = [], definemAPa
 
 /** Histórico que para tudo: `sem-calibracao` para todo motivo. */
 export function historicoComErro(erro) {
+  // O erro já para tudo (`calibrar` o devolve): a lista vazia aqui não libera nada.
   return Object.freeze({ erro: String(erro), instrucoes: Object.freeze([]), definemAParada: null, porMotivo: new Map() });
 }
 
@@ -133,7 +136,7 @@ const instanteDe = (l) => {
  * Devolve `{ erro, instrucoes, porMotivo: Map(motivo → { entradas, volta }) }`, `entradas` na ordem
  * das paradas, cada uma `{ decisao, resposta, quando }` (a parada sem resposta ainda fica fora).
  */
-export function historicoDe({ linhas, respostas, instrucoes = [], definemAParada = null }) {
+export function historicoDe({ linhas, respostas, instrucoes = null, definemAParada = null }) {
   if (!Array.isArray(linhas)) return historicoComErro("log-ilegivel");
   if (!Array.isArray(respostas)) return historicoComErro("sem-respostas");
   const resposta = new Map();
@@ -180,7 +183,7 @@ export function historicoDe({ linhas, respostas, instrucoes = [], definemAParada
   }
   return Object.freeze({
     erro: null,
-    instrucoes: Object.freeze([...instrucoes]),
+    instrucoes: Array.isArray(instrucoes) ? Object.freeze([...instrucoes]) : INSTRUCOES_AUSENTES,
     definemAParada: Array.isArray(definemAParada) ? Object.freeze([...definemAParada]) : null,
     porMotivo,
   });
@@ -255,7 +258,7 @@ export function consulta(motivo, historico, instancia) {
   // O histórico carrega a lista do adaptador (`carregarHistorico`); sem ela, veta. O histórico com
   // erro já para tudo (`calibrar` devolve o erro): ali os vetos seguem com a lista do motor.
   const definemAParada = historico?.definemAParada ?? (historico?.erro ? DEFINEM_A_PARADA : null);
-  const veto = vetoDaInstancia(motivo, instancia, { instrucoes: historico?.instrucoes ?? [], definemAParada });
+  const veto = vetoDaInstancia(motivo, instancia, { instrucoes: historico?.instrucoes ?? null, definemAParada });
   if (veto) return { veredito: "nunca", motivo, veto, degrau: null, resposta: null, n: null, sequencias: 0 };
   const c = calibrar(historico);
   const m = c.find((x) => x.motivo === motivo) ?? { degrau: "sem-calibracao", resposta: null, n: null, sequencias: 0 };
@@ -266,6 +269,86 @@ export function consulta(motivo, historico, instancia) {
 /** `aposentado`, `para` ou `nunca` para a parada `motivo` nesta instância. */
 export function aposentado(motivo, historico, instancia) {
   return consulta(motivo, historico, instancia).veredito;
+}
+
+// ── a terceira espécie (VEGA-39 T13, D-VEGA39-7, AC-VEGA39-4) ─────────────────
+
+/** Espécies distintas do mesmo gênero, com sim vivo, que bastam para perguntar pelo gênero (o piso da regra de três). */
+export const ESPECIES_PARA_PERGUNTAR = PISO_DE_SEQUENCIAS;
+export const MOTIVO_DE_ALARGAR = "alargar-sim";
+
+const generoDe = (v) => (typeof v === "string" ? v.split("/")[0] : null);
+const especieDe = (v) => (typeof v === "string" && v.includes("/") ? v.split("/")[1] : null);
+const vivo = (l) => l && (l.revogado_em === null || l.revogado_em === undefined) && !l.revogada_por && !l.invalida;
+
+/** Os gêneros e espécies de uma coordenada, somadas as espécies do projeto (`{ <coordenada>: { <gênero>: [espécie] } }`). */
+function generosDe(coordenada, especies = {}) {
+  const extras = especies?.[coordenada] ?? {};
+  return COORDENADAS[coordenada].generos.map((g) => ({ id: g.id, especies: [...g.especies, ...(extras[g.id] ?? []).filter((e) => !g.especies.includes(e))] }));
+}
+
+/**
+ * O que a condução pergunta ao operador quando três espécies do mesmo gênero já têm sim vivo e o
+ * gênero não tem (D-VEGA39-7): uma ação `perguntar` por gênero candidato, nunca o sim gravado.
+ * Puro. `sins`: a listagem do `sim listar` (a nascença, o revogado, o de nome de caso, o
+ * "pergunte sempre" e o de estrago que não volta ou do médico não contam); `perguntas`: os ponteiros
+ * das perguntas já registradas, abertas ou respondidas (ponteiro = `ponteiroDe` do sim proposto);
+ * `ponteiroDe`: o `ponteiroDaConfirmacao` do verbo `sim`, injetado (o núcleo não importa o projeto).
+ * Os sins agrupam pelas outras três coordenadas iguais: a terceira espécie é "com o mesmo sim".
+ */
+export function terceiraEspecie(sins, { perguntas = [], ponteiroDe, especies = {} } = {}) {
+  // Entrada fora da forma lança (VEGA-39 T32): `[]` calado seria lido como "nada a perguntar".
+  if (!Array.isArray(sins)) throw new TypeError(`terceiraEspecie: a listagem dos sins não é lista (${sins === null ? "null" : typeof sins})`);
+  if (typeof ponteiroDe !== "function") throw new TypeError("terceiraEspecie: sem o ponteiroDe injetado");
+  if (!Array.isArray(perguntas)) throw new TypeError("terceiraEspecie: as perguntas registradas não são lista");
+  const fora = sins.findIndex((l) => !l || typeof l !== "object" || Array.isArray(l));
+  if (fora >= 0) throw new TypeError(`terceiraEspecie: o sim na posição ${fora} da listagem não é objeto`);
+  const feitas = new Set(perguntas);
+  const reais = sins.filter((l) => l.id !== "nascenca" && l.origem !== "nascença" && vivo(l));
+  const acoes = [];
+  for (const c of ORDEM_DE_PESO) {
+    const outras = ORDEM_DE_PESO.filter((x) => x !== c);
+    const grupos = new Map();
+    for (const l of reais) {
+      if (l.efeito !== "permitir" || l.nome_do_caso || typeof l[c] !== "string" || !especieDe(l[c])) continue;
+      if (generoDe(l.estrago) === "nao_volta" || generoDe(l.estrago) === "do_medico" || generoDe(l.quem_decide) === "medico") continue;
+      const chave = JSON.stringify([generoDe(l[c]), ...outras.map((x) => l[x] ?? null)]);
+      if (!grupos.has(chave)) grupos.set(chave, []);
+      grupos.get(chave).push(l);
+    }
+    for (const grupo of grupos.values()) {
+      const genero = generoDe(grupo[0][c]);
+      const especiesVistas = [...new Set(grupo.map((l) => especieDe(l[c])))].sort();
+      if (especiesVistas.length < ESPECIES_PARA_PERGUNTAR) continue;
+      const mesmasOutras = (l) => outras.every((x) => (l[x] ?? null) === (grupo[0][x] ?? null));
+      // Já há sim ou "pergunte sempre" do gênero, ou da coordenada inteira, para esse conjunto: nada a perguntar.
+      if (reais.some((l) => !l.nome_do_caso && mesmasOutras(l) && ((l[c] ?? null) === null || l[c] === genero))) continue;
+      const niveis = generosDe(c, especies);
+      const doGenero = niveis.find((g) => g.id === genero);
+      const irma = niveis.find((g) => g.id !== genero);
+      const naoVistas = (doGenero?.especies ?? []).filter((e) => !especiesVistas.includes(e));
+      const alcance = `${c}: o gênero ${genero} inteiro (hoje com sim nas espécies ${especiesVistas.join(", ")}${naoVistas.length ? `; passa a cobrir também ${naoVistas.join(", ")}` : ""}), com ${outras.map((x) => `${x}=${grupo[0][x] ?? "qualquer"}`).join(" · ")}`;
+      const proposto = { efeito: "permitir", [c]: genero, ...Object.fromEntries(outras.map((x) => [x, grupo[0][x] ?? null])), alcance, nome_do_caso: null };
+      const ponteiro = ponteiroDe(proposto);
+      if (feitas.has(ponteiro)) continue;
+      const caso_que_nao_cobre = irma ? { ...Object.fromEntries(outras.map((x) => [x, grupo[0][x] ?? null])), [c]: irma.id } : null;
+      acoes.push({
+        acao: "perguntar",
+        motivo: MOTIVO_DE_ALARGAR,
+        coordenada: c,
+        genero,
+        especies: especiesVistas,
+        alcance,
+        casos_origem: grupo.map((l) => ({ id: l.id, origem: l.origem ?? l.pergunta_origem ?? null, alcance: l.alcance, [c]: l[c] })),
+        caso_que_nao_cobre,
+        pro: `libera de uma vez o que já deu sim três vezes${naoVistas.length ? ` e o que vem a seguir (${naoVistas.join(", ")})` : ""}: some a pergunta repetida`,
+        contra: `${naoVistas.length ? `cobre também ${naoVistas.join(", ")}, que o operador nunca viu; ` : ""}fora do gênero segue perguntando; o sim se desfaz por revogação`,
+        ponteiro,
+        anotar: proposto,
+      });
+    }
+  }
+  return acoes;
 }
 
 // ── leitura do log e do adaptador ────────────────────────────────────────────
@@ -329,7 +412,7 @@ export function carregarHistorico(repo, { env = process.env, respostas: resposta
   } catch {
     return historicoComErro("adaptador-sem-definem-a-parada");
   }
-  return historicoDe({ linhas: lido.linhas, respostas, instrucoes: decl.sessao?.instrucoes ?? [], definemAParada });
+  return historicoDe({ linhas: lido.linhas, respostas, instrucoes: decl.sessao?.instrucoes ?? null, definemAParada });
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────

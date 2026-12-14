@@ -327,7 +327,7 @@ describe("brief da operária", () => {
     assert.match(r.stdout, /^## Foco de revisão$/m);
     assert.doesNotMatch(r.stdout, /\{\{[^}]*\}\}/);
     // A `publicacao` deste adaptador é a marca, não verbo: o "Nunca" sai genérico (D-HN29-24a).
-    assert.match(r.stdout, /que só a maestra grava; qualquer publicação — quem publica é a maestra/);
+    assert.match(r.stdout, /que só a condutora grava; qualquer publicação — a operária nunca publica: quem publica é a condutora em 2 níveis e a maestra em 3/);
     assert.ok(!r.stdout.includes(MARCA_PUBLICACAO), "a marca da anotação não vira texto do contrato");
   });
 

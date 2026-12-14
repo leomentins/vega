@@ -102,7 +102,7 @@ test("trazer consentido grava o registro do caso", () => {
     });
     // D-VEGA20-26: o trazer não repete mais motivo nenhum; a cadeia da repetição segue para quem a chama
     const outro = [".claude/hooks/outro-hook.js"];
-    const origem = c.seguePorRepeticao({ consentimentos: c.lerConsentimentos(dir, { ciclo: CICLO }), ciclo: CICLO, fase: "F3", tipo: "trazer", motivo: "alcance-dos-hooks", caminhos: outro });
+    const origem = c.seguePorRepeticao({ instrucoes: [], consentimentos: c.lerConsentimentos(dir, { ciclo: CICLO }), ciclo: CICLO, fase: "F3", tipo: "trazer", motivo: "alcance-dos-hooks", caminhos: outro });
     assert.ok(origem?.sha, "a resposta do operador é a origem da repetição");
     const r2 = doTrazer([{ caso: c.CASOS.perguntaRepetida, motivo: "alcance-dos-hooks", caminhos: outro, origem: origem.sha, sim: origem.sim, quem: origem.quem }], canonico());
     assert.deepEqual(r2.voltam, []);

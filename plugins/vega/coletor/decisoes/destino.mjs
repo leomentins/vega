@@ -232,9 +232,11 @@ export function escaparRegex(s) {
 
 /**
  * Versao do esquema do evento; a mesma `ESQUEMA_VERSAO` de `skills/vega/scripts/pergunta/forma.mjs`.
- * A v2 (VEGA-19 T45) poe o conteudo no id da pergunta; a linha da v1 segue lida.
+ * A v2 (VEGA-19 T45) poe o conteudo no id da pergunta; a linha da v1 segue lida. A v3 (VEGA-39 T4)
+ * leva as coordenadas em cada item da abertura; a linha da v1 e da v2 segue lida, e a da v3 seria
+ * descartada como `versao-desconhecida` se este numero ficasse para tras da forma.
  */
-export const VERSAO_ESQUEMA = 2;
+export const VERSAO_ESQUEMA = 3;
 /** `a-confirmar` (VEGA-20 T8, D-VEGA20-6): a resposta fora do bloco; a pergunta segue aberta. */
 export const EVENTOS = Object.freeze(["abertura", "resposta", "autoria", "dispensa", "previsao", "destino", "a-confirmar"]);
 /** Origens da resposta (T10); `hook` nunca: quem sobe a origem e o pareador, por `autoria`. */

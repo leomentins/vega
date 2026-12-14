@@ -20,7 +20,7 @@
 // Paridade: `__tests__/prova.test.mjs` roda os mesmos casos contra esta porta e, na fonte, contra
 // a lib da Sistoli; divergência de veredito reprova.
 import { escolhasCitadas, escolhasDoTexto } from "./escolhas.mjs";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -31,8 +31,35 @@ const CROSS_SESSION = /^\s*<cross-session-message from-session="([^"]+)">\s*([\s
 const RECIBO = /^\s*(?:[-*•>]\s*)?Recibo:\s*([A-Za-z0-9_-]{1,128})\s+([A-Za-z0-9_-]{1,128})\s*$/m;
 const SEM_TAGS_DO_SISTEMA = /<(system-reminder|command-[a-z]+|local-command-[a-z]+|pasted_content)\b[^>]*>[\s\S]*?<\/\1>/g;
 
-/** Texto dos blocos `text` de uma entrada (sem `tool_result`), sem o que o sistema injeta. */
+/**
+ * O anexo `queued_command` que o operador digitou com o turno andando: a plataforma grava so o
+ * anexo, sem a entrada `user` (hotfix vega-digitado-na-fila, 29/11/2026; o "35: A" da D35 do SEC-2
+ * ficou sem autoria). Vale so com as DUAS marcas que a plataforma poe nele (`origin.kind: human` e
+ * `humanTurn: true`, campos da entrada, fora do texto), sem `isMeta`/`isSynthetic` em camada
+ * nenhuma, sem `fromAnotherSession` e sem envelope de outra sessao, de subagente ou de notificacao
+ * no texto. Medido em 29/11/2026 nos transcripts do servidor: 194 anexos humanos, todos com as duas
+ * marcas e nenhum com envelope; os de outra sessao, de subagente e de notificacao vem sem origem ou
+ * com `peer`/`task-notification`, nunca com as marcas. Exportado para teste.
+ */
+const ENVELOPE_DE_FORA = /<(?:cross-session-message|agent-message|task-notification|other-session)\b/;
+export function ehAnexoDigitado(e) {
+  const a = e?.attachment;
+  if (e?.type !== "attachment" || a?.type !== "queued_command") return false;
+  if (a.origin?.kind !== "human" || a.humanTurn !== true || a.fromAnotherSession === true) return false;
+  if ([e, a].some((x) => x?.isMeta === true || x?.isSynthetic === true)) return false;
+  if (e.origin?.kind != null && e.origin.kind !== "human") return false;
+  return !ENVELOPE_DE_FORA.test(textoDoAnexo(a));
+}
+
+/** Texto do `prompt` de um anexo: a string, ou os blocos `text` (imagem e o resto ficam fora). */
+function textoDoAnexo(a) {
+  const p = a?.prompt;
+  return typeof p === "string" ? p : Array.isArray(p) ? p.filter((b) => b?.type === "text").map((b) => b.text ?? "").join("\n") : "";
+}
+
+/** Texto dos blocos `text` de uma entrada (sem `tool_result`), sem o que o sistema injeta; no anexo digitado, o `prompt`. */
 export function textoHumanoDe(entrada) {
+  if (ehAnexoDigitado(entrada)) return textoDoAnexo(entrada.attachment).replace(SEM_TAGS_DO_SISTEMA, "").trim();
   const c = entrada?.message?.content;
   const bruto = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text").map((b) => b.text ?? "").join("\n") : "";
   return bruto.replace(SEM_TAGS_DO_SISTEMA, "").trim();
@@ -41,19 +68,64 @@ export function textoHumanoDe(entrada) {
 /**
  * Mensagem digitada pelo operador: `user`, `origin.kind` humano, sem `isMeta`, com texto. Vale
  * tambem a que chega no meio do turno junto de um resultado de ferramenta (heranca do coletor,
- * item 8): o texto e o dos blocos `text`, o `tool_result` fica de fora.
+ * item 8): o texto e o dos blocos `text`, o `tool_result` fica de fora. E o anexo digitado com o
+ * turno andando (`ehAnexoDigitado`), com texto.
  */
 export function ehMensagemHumana(e) {
+  if (ehAnexoDigitado(e)) return textoHumanoDe(e) !== "";
   return e?.type === "user" && e?.origin?.kind === "human" && !e.isMeta && !e.isSynthetic && textoHumanoDe(e) !== "";
+}
+
+/**
+ * O texto bruto que carrega a mensagem entre sessoes de uma entrada do transcript, ou `null`. Duas
+ * formas: a entrada `user` (repasse que chega fora de turno) e o `attachment` `queued_command` (repasse
+ * que chega no meio de um turno: a plataforma grava so o anexo, sem a entrada `user`). Hotfix
+ * vega-repasse-na-fila (29/11/2026, D40 do SEC-2): so a primeira era lida, e o repasse da maestra no
+ * meio do turno da condutora ficava sem autoria. O anexo vale pelo envelope, como a entrada `user`:
+ * `fromAnotherSession` so sai a partir da 2.1.331 (189 repasses antigos sem ele, medidos na revisao).
+ * O anexo marcado humano (`origin.kind: human` ou `humanTurn`, o operador digitando com o turno
+ * andando) nunca e mensagem entre sessoes, nem com o envelope colado no texto.
+ */
+function textoDoTransporte(e) {
+  if (e?.type === "attachment") {
+    const a = e.attachment;
+    if (a?.type !== "queued_command" || a.origin?.kind === "human" || a.humanTurn === true || e.origin?.kind === "human") return null;
+    const p = a.prompt;
+    return typeof p === "string" ? p : Array.isArray(p) ? p.filter((b) => b?.type === "text").map((b) => b.text ?? "").join("\n") : null;
+  }
+  if (e?.type !== "user") return null;
+  const c = e.message?.content;
+  return typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text").map((b) => b.text ?? "").join("\n") : "";
 }
 
 /** Mensagem entre sessoes: `{ de, texto }` ou `null`. */
 export function mensagemEntreSessoes(e) {
-  if (e?.type !== "user") return null;
-  const c = e.message?.content;
-  const bruto = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text").map((b) => b.text ?? "").join("\n") : "";
+  const bruto = textoDoTransporte(e);
+  if (bruto === null) return null;
   const m = CROSS_SESSION.exec(bruto);
-  return m ? { de: m[1], texto: m[2] } : null;
+  return m ? { de: m[1], texto: semPreambuloDaPlataforma(m[2]) } : null;
+}
+
+/**
+ * O texto da mensagem sem o preambulo que a plataforma poe antes dele ("The following was sent by
+ * another Claude Code session…" e "To reply, call the send_message tool…"; a mesma regra de
+ * `decisao-da-maestra.mjs`). Hotfix vega-repasse-livre-com-recibo (29/11/2026): com o preambulo, a
+ * 1a linha nao vazia nunca era o `RESPOSTA <p-…>` do repasse livre, e a resposta ficava
+ * `sem-autoria`. So tira linhas: nada do texto de quem mandou se reescreve.
+ */
+const LINHA_DO_PREAMBULO = /^\s*(?:The following was sent by another Claude Code session|To reply, call the send_message tool)/;
+export function semPreambuloDaPlataforma(texto) {
+  // So o prefixo contiguo (linhas do preambulo e brancas do comeco): a linha do corpo que por acaso
+  // comece igual fica.
+  const s = String(texto ?? "");
+  const linhas = s.split("\n");
+  let i = 0;
+  let viu = false;
+  while (i < linhas.length && (LINHA_DO_PREAMBULO.test(linhas[i]) || linhas[i].trim() === "")) {
+    if (LINHA_DO_PREAMBULO.test(linhas[i])) viu = true;
+    i++;
+  }
+  return viu ? linhas.slice(i).join("\n") : s;
 }
 
 /** A linha `Recibo: <sessao do hub> <evento>` do repasse: `{ sessao, evento }` ou `null`. */
@@ -106,9 +178,56 @@ export function resultadoDoGetEvent(e, chamadas) {
     const chamada = chamadas.get(b.tool_use_id);
     if (b.is_error === true) return { entrada: e, chamada, erro: true, evento: null };
     const texto = typeof b.content === "string" ? b.content : Array.isArray(b.content) ? b.content.filter((x) => x?.type === "text").map((x) => x.text ?? "").join("\n") : "";
-    return { entrada: e, chamada, erro: false, evento: eventoDoTextoDoGetEvent(texto) };
+    // Resultado acima do teto da ferramenta: o texto é o do arquivo que o harness salvou (`textoDoResultadoSalvo`).
+    const salvo = textoDoResultadoSalvo(texto, e);
+    return { entrada: e, chamada, erro: false, evento: eventoDoTextoDoGetEvent(salvo ?? texto) };
   }
   return null;
+}
+
+/**
+ * O aviso que o Claude Code põe no lugar de um resultado acima do teto da ferramenta (hotfix
+ * vega-recibo-com-imagens, 11/12/2026): o `get_event` de mensagem do operador com prints colados
+ * traz as imagens em base64 e passa de 800 mil caracteres; o resultado vai para um arquivo da
+ * sessão e o `tool_result` só diz onde. Caso real: ATRM-60, pergunta p-bef96a48e2d40ba8.
+ */
+const RESULTADO_SALVO = /^Error: result \(([\d,]+) characters\b[^)]*\) exceeds maximum allowed tokens\. Output has been saved to (\/[^\n]*?\.txt)\.(?:\n|$)/;
+
+/** Folga entre o arquivo salvo e a entrada do resultado no transcript (o arquivo nasce antes). */
+const FOLGA_DO_RESULTADO_SALVO_MS = 5000;
+
+/**
+ * O texto que o resultado do `get_event` teria, quando o harness o salvou em arquivo, ou `null`
+ * (fail-closed). A prova não afrouxa: o arquivo vale só se é o que o harness gravou para ESTA
+ * sessão e ESTA chamada — na pasta `<projects>/<p>/<sessão>/tool-results/` ao lado do transcript
+ * `<projects>/<p>/<sessão>.jsonl` da entrada, com nome de `get_event`, o mesmo número de
+ * caracteres que o aviso declara e sem escrita depois da entrada do resultado. Tamanho e mtime são
+ * sanidade (arquivo trocado por engano, outra chamada), não anti-falsificação: o arquivo tem a mesma
+ * raiz de confiança do transcript `.jsonl` ao lado, que o agente também alcança. O conteúdo passa
+ * pelo mesmo leitor do texto inline. Exportado para teste.
+ */
+export function textoDoResultadoSalvo(texto, entrada) {
+  const m = RESULTADO_SALVO.exec(String(texto ?? ""));
+  if (!m) return null;
+  const sessao = entrada?.sessionId;
+  if (typeof sessao !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(sessao)) return null;
+  const arquivo = path.resolve(m[2]);
+  const pastaDoResultado = path.dirname(arquivo);
+  const pastaDaSessao = path.dirname(pastaDoResultado);
+  const projeto = path.dirname(pastaDaSessao);
+  if (path.basename(pastaDoResultado) !== "tool-results" || path.basename(pastaDaSessao) !== sessao) return null;
+  if (path.basename(path.dirname(projeto)) !== "projects" || !existsSync(path.join(projeto, `${sessao}.jsonl`))) return null;
+  if (!/(^|[-_])get_event-[A-Za-z0-9_-]+\.txt$/.test(path.basename(arquivo))) return null;
+  const quando = Date.parse(entrada?.timestamp ?? "");
+  if (!Number.isFinite(quando)) return null;
+  let corpo;
+  try {
+    if (statSync(arquivo).mtimeMs > quando + FOLGA_DO_RESULTADO_SALVO_MS) return null;
+    corpo = readFileSync(arquivo, "utf8");
+  } catch {
+    return null;
+  }
+  return corpo.length === Number(m[1].replace(/,/g, "")) ? corpo : null;
 }
 
 /** O embrulho de dado de outra sessao: `<other-session …>` + aviso + JSON + `</other-session…>`. */
@@ -233,13 +352,41 @@ export function ehTextoLivre(texto) {
 /** A 1a linha do repasse livre: `RESPOSTA <p-…>`, nada mais nela. */
 const CABECALHO_DA_RESPOSTA_LIVRE = /^\s*RESPOSTA\s+(p-[0-9a-f]{16})\s*$/;
 
-/** A pergunta que o repasse nomeia na 1a linha nao vazia, sem escolha no texto; ou `null`. Exportado. */
-export function perguntaDoRepasseLivre(texto) {
+/** A linha do `Recibo:` (a forma de `RECIBO`, com ou sem marcador de lista). */
+const LINHA_DO_RECIBO = /^\s*(?:[-*•>]\s*)?Recibo:\s*[A-Za-z0-9_-]{1,128}\s+[A-Za-z0-9_-]{1,128}\s*$/;
+
+/**
+ * Os numeros de item de uma abertura (`itens[].numero`), ou `null` sem item numerado: sem eles a
+ * checagem do repasse livre nao filtra e segue estrita. Exportado.
+ */
+export function numerosDosItens(itens) {
+  const ns = (Array.isArray(itens) ? itens : []).map((it) => it?.numero).filter((n) => Number.isInteger(n));
+  return ns.length > 0 ? new Set(ns) : null;
+}
+
+/**
+ * A pergunta que o repasse nomeia na 1a linha nao vazia, sem escolha DELA no texto; ou `null`.
+ * Hotfix vega-repasse-livre-com-recibo (29/11/2026, p-a881ddc750e88d7d): o repasse livre da maestra
+ * nunca casava, porque a leitura solta achava escolha no uuid do `Recibo:` (`…-9511-472a-af4e-…`)
+ * e na prosa que cita outra decisao ("ruling 2b do NEXS-20"); sem autoria, o operador respondeu tres
+ * vezes. A linha do recibo nao entra na leitura, e com `itensDe` (`pid → itens` da abertura) so a
+ * escolha de um item da propria pergunta faz o repasse deixar de ser livre. Sem os itens, estrita.
+ * A prova segue sendo o `get_event` do evento humano conferido: isto so diz qual pergunta o repasse
+ * nomeia. Exportado.
+ */
+export function perguntaDoRepasseLivre(texto, { itensDe = null } = {}) {
   const s = String(texto ?? "");
   const primeira = s.split("\n").find((l) => l.trim() !== "") ?? "";
   const m = CABECALHO_DA_RESPOSTA_LIVRE.exec(primeira);
-  if (!m || escolhasCitadas(s).escolhas.length > 0) return null;
-  return m[1];
+  if (!m) return null;
+  const semRecibo = s
+    .split("\n")
+    .filter((l) => !LINHA_DO_RECIBO.test(l))
+    .join("\n");
+  const numeros = typeof itensDe === "function" ? numerosDosItens(itensDe(m[1])) : null;
+  const citadas = escolhasCitadas(semRecibo).escolhas;
+  const daPergunta = numeros ? citadas.filter((e) => numeros.has(e.numero)) : citadas;
+  return daPergunta.length > 0 ? null : m[1];
 }
 
 /**
@@ -247,16 +394,21 @@ export function perguntaDoRepasseLivre(texto) {
  * (`RESPOSTA <p-…>` com esse `Recibo:`) nomeia esta pergunta, e nenhum nomeia outra com o mesmo
  * recibo. Um evento e recibo de uma pergunta so (hotfix resposta-livre-maestra). Exportado.
  */
-export function reciboAmarrado(entradas, { pergunta_id, recibo }) {
+export function reciboAmarrado(entradas, { pergunta_id, recibo, itens = null }) {
   const alvo = String(recibo ?? "").trim().split(/\s+/).join(" ");
   if (!alvo) return false;
   const donas = new Set();
   for (const x of entradas ?? []) {
     const msg = mensagemEntreSessoes(x);
     if (!msg) continue;
-    const pid = perguntaDoRepasseLivre(msg.texto);
-    const r = pid ? reciboDoTexto(msg.texto) : null;
-    if (r && `${r.sessao} ${r.evento}` === alvo) donas.add(pid);
+    const r = reciboDoTexto(msg.texto);
+    if (!r || `${r.sessao} ${r.evento}` !== alvo) continue;
+    // A propria pergunta conta so pelo repasse livre (sem escolha de item dela); outra pergunta que
+    // o repasse com o mesmo recibo nomeie, em qualquer forma, ja tira a amarra (fail-closed).
+    const nomeada = CABECALHO_DA_RESPOSTA_LIVRE.exec(String(msg.texto ?? "").split("\n").find((l) => l.trim() !== "") ?? "")?.[1] ?? null;
+    if (!nomeada) continue;
+    if (nomeada !== pergunta_id) donas.add(nomeada);
+    else if (perguntaDoRepasseLivre(msg.texto, { itensDe: () => itens })) donas.add(nomeada);
   }
   return donas.size === 1 && donas.has(pergunta_id);
 }
@@ -348,6 +500,71 @@ function sessaoDaProva(autoria, abertura) {
   return typeof s === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(s) && !SESSAO_DE_NUVEM.test(s) ? { sessao: s, daAutoria: true } : null;
 }
 
+/**
+ * A segunda ancora, a do repasse em 3 niveis (hotfix pareador-pergunta-de-operaria, 04/12/2026): a
+ * pergunta que a operaria abriu, conferida no transcript da condutora (a sessao da `autoria`), so
+ * pela forma `get_event:` e com o repasse amarrado (`repasseDaMaestraAmarrado`). Paridade com a lib
+ * da Sistoli.
+ */
+function ancoraDoRepasse(autoria, forma, primeira) {
+  if (forma !== "get_event") return null;
+  const s = autoria?.sessao;
+  if (typeof s !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(s) || SESSAO_DE_NUVEM.test(s) || s === primeira?.sessao) return null;
+  return { sessao: s, daAutoria: false, peloRepasse: true };
+}
+
+/** A 1a linha nao vazia do texto casa `re`? Devolve o grupo 1 ou `null`. */
+const primeiraLinha = (texto, re) => re.exec(String(texto ?? "").split("\n").find((l) => l.trim() !== "") ?? "")?.[1] ?? null;
+const CABECALHO_DA_PERGUNTA_LEVADA = /^\s*PERGUNTA\s+(p-[0-9a-f]{16})\b/;
+const CABECALHO_DO_REPASSE = /^\s*RESPOSTA\s+(p-[0-9a-f]{16})\b/;
+
+/**
+ * O repasse da maestra amarra o recibo a pergunta no transcript da `sessao` (a condutora)? Esta
+ * sessao levou o bloco a sessao do recibo (`send_message`, 1a linha `PERGUNTA <p-…>`, sem erro), a
+ * sessao do recibo respondeu (`RESPOSTA <p-…>` com este `Recibo:`, depois do `PERGUNTA`), e nenhuma
+ * mensagem com o mesmo recibo nomeia outra pergunta — tudo depois da abertura e ate `ate`.
+ * Devolve a hora (ms) do `PERGUNTA` levado, ou `false`. Paridade com a lib da Sistoli. Exportado para teste.
+ */
+export function repasseDaMaestraAmarrado(entradas, { sessao, pergunta_id, recibo, abertaEm, ate, numerado = false }) {
+  const alvo = String(recibo ?? "").trim().split(/\s+/);
+  if (alvo.length !== 2 || !/^p-[0-9a-f]{16}$/.test(pergunta_id ?? "") || !Number.isFinite(abertaEm) || !Number.isFinite(ate)) return false;
+  const [hub, evento] = alvo;
+  // O recibo nunca e a propria sessao: a condutora nao se manda o repasse.
+  if (hub === sessao) return false;
+  const quando = (x) => Date.parse(x?.timestamp ?? "");
+  const nesta = (x) => x?.sessionId === sessao && quando(x) > abertaEm && quando(x) <= ate;
+  const ok = new Set();
+  for (const x of entradas ?? []) {
+    if (x?.type !== "user" || !Array.isArray(x.message?.content)) continue;
+    for (const b of x.message.content) if (b?.type === "tool_result" && b.is_error !== true && typeof b.tool_use_id === "string") ok.add(b.tool_use_id);
+  }
+  let levada = Infinity;
+  for (const x of entradas ?? []) {
+    if (x?.type !== "assistant" || !nesta(x) || !Array.isArray(x.message?.content)) continue;
+    for (const b of x.message.content) {
+      if (b?.type !== "tool_use" || !/(^|__)send_message$/.test(b.name ?? "") || !ok.has(b.id)) continue;
+      if (b.input?.session_id === hub && primeiraLinha(b.input?.message, CABECALHO_DA_PERGUNTA_LEVADA) === pergunta_id) levada = Math.min(levada, quando(x));
+    }
+  }
+  if (!Number.isFinite(levada)) return false;
+  let respondida = false;
+  for (const x of entradas ?? []) {
+    const msg = mensagemEntreSessoes(x);
+    if (!msg) continue;
+    const r = reciboDoTexto(msg.texto);
+    if (!r || r.sessao !== hub || r.evento !== evento) continue;
+    const nomeada = primeiraLinha(msg.texto, CABECALHO_DO_REPASSE);
+    // Um evento com escolhas numeradas (`27a 28a`) e recibo de cada pergunta que ele nomeia pelo
+    // numero (VEGA-39 T19, D-VEGA39-29): cada uma confere so os seus numeros no texto do evento. Sem
+    // numero (texto livre, letra sozinha), um evento segue recibo de uma pergunta so.
+    if (nomeada && nomeada !== pergunta_id && !numerado) return false;
+    if (nomeada === pergunta_id && msg.de === hub && nesta(x) && quando(x) >= levada) respondida = true;
+  }
+  // A hora do `PERGUNTA` levado: o evento do recibo tem de ser posterior a ela (o operador so
+  // responde a pergunta que a maestra recebeu), nao so a abertura.
+  return respondida ? levada : false;
+}
+
 /** Texto bruto de uma entrada, com o de `tool_result` (a saida do `comando.mjs abrir`). */
 function textoBrutoDe(e) {
   const c = e?.message?.content;
@@ -401,15 +618,24 @@ export function consertoDaOrigem({ abertura, motivo }) {
 export function conferirProva(autoria, { abertura, escolhas, livre = null, lerEntradas = lerTranscript, achar = acharTranscript, sessoesDeHub = [] }) {
   const m = PROVA_LIDA.exec(String(autoria?.prova ?? ""));
   if (!m || !abertura?.carimbo || !abertura?.sessao) return "prova-nao-resolve";
-  const [, forma, onde, uuid] = m;
-  const abertaEm = Date.parse(abertura.carimbo);
-  const itemUnico = Array.isArray(abertura.itens) && abertura.itens.length === 1;
-  const depois = (e) => Date.parse(e?.timestamp ?? "") > abertaEm;
+  const forma = m[1];
   // As tres formas leem o transcript DA SESSAO DA ABERTURA, achado pela pasta do Claude Code; na
   // `transcript:` o caminho gravado tem de ser esse mesmo — arquivo fabricado em outro lugar nao prova.
   // Abertura gravada com id de nuvem: a sessao e a da autoria, com o bloco exigido (`sessaoDaProva`).
   const ancora = sessaoDaProva(autoria, abertura);
-  if (!ancora) return "prova-nao-resolve";
+  const naPrimeira = ancora ? conferirNaAncora(ancora, { autoria, abertura, escolhas, livre, lerEntradas, achar, sessoesDeHub }) : "prova-nao-resolve";
+  if (naPrimeira === null) return null;
+  // 3 niveis: a pergunta da operaria, conferida no transcript da condutora (`ancoraDoRepasse`).
+  const doRepasse = ancoraDoRepasse(autoria, forma, ancora);
+  return doRepasse ? conferirNaAncora(doRepasse, { autoria, abertura, escolhas, livre, lerEntradas, achar, sessoesDeHub }) : naPrimeira;
+}
+
+/** A prova relida no transcript de uma ancora (`sessaoDaProva` ou `ancoraDoRepasse`): `null` ou o motivo. */
+function conferirNaAncora(ancora, { autoria, abertura, escolhas, livre, lerEntradas, achar, sessoesDeHub }) {
+  const [, forma, onde, uuid] = PROVA_LIDA.exec(String(autoria.prova));
+  const abertaEm = Date.parse(abertura.carimbo);
+  const itemUnico = Array.isArray(abertura.itens) && abertura.itens.length === 1;
+  const depois = (e) => Date.parse(e?.timestamp ?? "") > abertaEm;
   const arquivo = achar(ancora.sessao);
   if (!arquivo || (forma === "transcript" && path.resolve(onde) !== path.resolve(arquivo))) return "prova-nao-resolve";
   const entradas = lerEntradas(arquivo);
@@ -434,9 +660,14 @@ export function conferirProva(autoria, { abertura, escolhas, livre = null, lerEn
   if (recibo.length !== 2 || recibo[0] !== onde) return "prova-nao-resolve";
   const r = resultadoDoGetEvent(e, chamadasDeGetEvent(entradas));
   if (!r || r.erro || r.chamada.sessao !== recibo[0] || r.chamada.evento !== recibo[1]) return "prova-nao-resolve";
+  const numerado = !semEscolha && escolhas.every((x) => Number.isInteger(x?.numero));
+  const levada = ancora.peloRepasse ? repasseDaMaestraAmarrado(entradas, { sessao: ancora.sessao, pergunta_id: abertura.pergunta_id, recibo: autoria.recibo, abertaEm, ate: Date.parse(e.timestamp ?? ""), numerado }) : null;
+  if (levada === false) return "prova-nao-resolve";
+  // Pelo repasse, o evento do recibo e posterior ao `PERGUNTA` levado a maestra, nao so a abertura.
+  const desdeEm = levada === null ? abertura.carimbo : new Date(levada).toISOString();
   // O texto livre nao se amarra a pergunta pelo conteudo: amarra-se pelo repasse que a nomeia.
-  if (semEscolha && livre !== null && !reciboAmarrado(entradas, { pergunta_id: abertura.pergunta_id, recibo: autoria.recibo })) return "prova-nao-resolve";
-  return eventoDoHubConfere(r.evento, { escolhas, abertaEm: abertura.carimbo, livre: semEscolha ? livre : null }) === null ? null : "prova-nao-resolve";
+  if (semEscolha && livre !== null && !reciboAmarrado(entradas, { pergunta_id: abertura.pergunta_id, recibo: autoria.recibo, itens: abertura.itens })) return "prova-nao-resolve";
+  return eventoDoHubConfere(r.evento, { escolhas, abertaEm: desdeEm, livre: semEscolha ? livre : null }) === null ? null : "prova-nao-resolve";
 }
 
 /**
@@ -460,25 +691,125 @@ export function origemEfetiva(pergunta_id, { eventos, lerEntradas = lerTranscrip
   // Sem autoria que resolva, ninguem e dado como quem respondeu; mandato e recibo seguem os da resposta.
   const doAgente = (motivo) => ({ origem: "agente", ...nulos, mandato: resposta.mandato ?? null, recibo: resposta.recibo ?? null, prova: null, motivo, autorias: autorias.length });
   if (autorias.length === 0) return doAgente("sem-autoria");
-  const escolhas = escolhasDaResposta(resposta);
+  const escolhas = escolhasDaPergunta(resposta, abertura);
   // A alternativa livre gravada pelo `responder` (sem escolha) prova pelo texto do operador.
   const livre = escolhas.length === 0 && resposta.alternativa_livre === true ? String(resposta.resposta_literal ?? "") : null;
   const ordenadas = [...autorias].sort((a, b) => FORCA_DAS_ORIGENS.indexOf(a.origem_resposta) - FORCA_DAS_ORIGENS.indexOf(b.origem_resposta));
+  const daAutoria = (a, extra = {}) => ({
+    origem: a.origem_resposta,
+    quem: a.quem ?? null,
+    mandato: a.mandato ?? resposta.mandato ?? null,
+    em_nome_de: a.em_nome_de ?? null,
+    recibo: a.recibo ?? resposta.recibo ?? null,
+    prova: a.prova,
+    motivo: null,
+    autorias: autorias.length,
+    ...extra,
+  });
   for (const a of ordenadas) {
-    if (conferirProva(a, { abertura, escolhas, livre, lerEntradas, achar, sessoesDeHub }) === null) {
-      return {
-        origem: a.origem_resposta,
-        quem: a.quem ?? null,
-        mandato: a.mandato ?? resposta.mandato ?? null,
-        em_nome_de: a.em_nome_de ?? null,
-        recibo: a.recibo ?? resposta.recibo ?? null,
-        prova: a.prova,
-        motivo: null,
-        autorias: autorias.length,
-      };
-    }
+    if (conferirProva(a, { abertura, escolhas, livre, lerEntradas, achar, sessoesDeHub }) === null) return daAutoria(a);
+  }
+  // A resposta provada que chega depois substitui a gravada sem prova (VEGA-39 T19, defeito (a) do
+  // ATRM-60): a gravada não se prova com autoria nenhuma, e uma `autoria` traz as escolhas que o
+  // operador deu (o pareador as grava junto); a prova dela se reconfere com ESSAS escolhas. A
+  // gravada que se prova nunca é trocada (o laço acima já devolveu).
+  for (const a of ordenadas) {
+    const proprias = escolhasDaAutoria(a, abertura);
+    if (proprias.length === 0 || mesmasEscolhas(proprias, escolhas)) continue;
+    if (conferirProva(a, { abertura, escolhas: proprias, livre: null, lerEntradas, achar, sessoesDeHub }) === null) return daAutoria(a, { escolhas: proprias, substituida: true });
   }
   return doAgente("prova-nao-resolve");
+}
+
+/**
+ * As escolhas da resposta gravada que são desta pergunta (VEGA-39 T19): o literal de um evento que
+ * responde várias perguntas (`82a \nD91-…-D105 (a)`) traz números de outra; só os itens da abertura
+ * contam. Abertura sem item numerado: as escolhas como estão. Exportado.
+ */
+export function escolhasDaPergunta(resposta, abertura) {
+  const todas = escolhasDaResposta(resposta);
+  const numeros = numerosDosItens(abertura?.itens);
+  return numeros ? todas.filter((e) => e.numero == null || numeros.has(e.numero)) : todas;
+}
+
+/** As escolhas que a `autoria` grava (pareador do plugin), só as dos itens e opções da abertura. */
+export function escolhasDaAutoria(autoria, abertura) {
+  const opcoes = new Map((Array.isArray(abertura?.itens) ? abertura.itens : []).map((it) => [it?.numero, new Set((it?.opcoes ?? []).map((o) => String(o?.letra ?? "").toLowerCase()))]));
+  const lidas = (Array.isArray(autoria?.escolhas) ? autoria.escolhas : [])
+    .filter((e) => e && Number.isInteger(e.numero) && typeof e.letra === "string")
+    .map((e) => ({ numero: e.numero, letra: e.letra.toLowerCase() }));
+  return lidas.every((e) => opcoes.get(e.numero)?.has(e.letra)) ? lidas : [];
+}
+
+function mesmasEscolhas(a, b) {
+  const chave = (xs) => [...new Set((xs ?? []).map((x) => `${x.numero ?? ""}${x.letra}`))].sort().join(" ");
+  return chave(a) === chave(b);
+}
+
+/**
+ * As escolhas que o texto do operador dá a UMA pergunta (`itens` da abertura: número e letras):
+ * a leitura ancorada (`escolhasDoTexto`, com a faixa `D91-…-D105 (a)`), só os números da pergunta e
+ * as letras que o item tem. A letra sozinha (`a`) não vale: o evento do hub não diz a que pergunta
+ * responde (a regra de `eventoDoHubConfere`). É o que o repasse da maestra sem letra
+ * (`RESPOSTA <p-…>` + `Recibo:`) pareia, lendo o evento que o `get_event` devolveu (VEGA-39 T19): o
+ * texto é o do operador, nunca o do repasse. Exportado.
+ */
+export function escolhasDoTextoParaItens(texto, itens) {
+  const letras = new Map((Array.isArray(itens) ? itens : []).filter((it) => Number.isInteger(it?.numero)).map((it) => [it.numero, new Set((it.letras ?? (it.opcoes ?? []).map((o) => o?.letra)).map((l) => String(l ?? "").toLowerCase()))]));
+  if (letras.size === 0) return [];
+  const lidas = escolhasDoTexto(texto);
+  if (lidas.conflito.some((n) => letras.has(n))) return [];
+  return lidas.escolhas.filter((e) => letras.get(e.numero)?.has(e.letra));
+}
+
+/** O texto da mensagem de um evento do hub (o de `get_event` e o de `list_events`). Exportado. */
+export { textoDoEventoDoHub };
+
+/**
+ * Os eventos da saída do `list_events` (VEGA-39 T19, verbo `recibo`): o JSON cru, ou embrulhado como
+ * dado de outra sessão, com os eventos em `ccr.data` (ou `data`). Ilegível ⇒ `null` (fail-closed).
+ */
+export function eventosDoTextoDoListEvents(texto) {
+  const s = String(texto ?? "");
+  let o = jsonOuNull(s);
+  if (!o) {
+    const m = EMBRULHO_DE_OUTRA_SESSAO.exec(s);
+    if (!m) return null;
+    const ini = m[1].search(/^\s*\{/m);
+    const fim = m[1].lastIndexOf("}");
+    if (ini < 0 || fim < ini) return null;
+    o = jsonOuNull(m[1].slice(ini, fim + 1));
+    if (!o) return null;
+  }
+  const data = o.ccr !== undefined ? o.ccr?.data : o.data;
+  return Array.isArray(data) ? data.filter((e) => e && typeof e === "object" && !Array.isArray(e)) : null;
+}
+
+/**
+ * A última mensagem digitada pelo operador entre os eventos do hub: `{ evento, texto, criado_em }`
+ * ou `null`. Vale a regra de `eventoDoHubConfere` (papel `user`, sem marca de sintético nem de meta,
+ * origem humana ou ausente, sem embrulho de outra sessão) e texto que não é só resultado de
+ * ferramenta; a mais nova por `created_at`. `evento` é o uuid que vai ao `Recibo:`.
+ */
+export function ultimaMensagemDoOperador(eventos) {
+  let melhor = null;
+  for (const ev of eventos ?? []) {
+    const catchall = catchallDoHub(ev);
+    const msg = mensagemDoHub(ev);
+    if ((msg ? msg.role : (ev.role ?? ev.type)) !== "user") continue;
+    const camadas = [ev, ev.user, catchall, msg];
+    if (camadas.some((x) => x?.isSynthetic === true || x?.is_synthetic === true || x?.isMeta === true || x?.is_meta === true)) continue;
+    if (camadas.some((x) => x?.origin?.kind != null && x.origin.kind !== "human")) continue;
+    const texto = textoDoEventoDoHub(ev).trim();
+    if (!texto || /<(?:cross-session-message|agent-message|task-notification|other-session)\b/.test(texto)) continue;
+    const uuid = ev.user?.uuid ?? ev.uuid ?? null;
+    if (typeof uuid !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(uuid)) continue;
+    const criado_em = ev.created_at ?? catchall?.timestamp ?? ev.timestamp ?? null;
+    const quando = Date.parse(criado_em ?? "");
+    if (!Number.isFinite(quando)) continue;
+    if (!melhor || quando >= melhor.quando) melhor = { evento: uuid, texto, criado_em, quando };
+  }
+  return melhor ? { evento: melhor.evento, texto: melhor.texto, criado_em: melhor.criado_em } : null;
 }
 
 /**
@@ -497,6 +828,9 @@ export function perguntaDoAutorizar(pergunta_id, { eventos, lerEntradas = lerTra
     motivo: o.motivo,
     conserto: consertoDaOrigem({ abertura: ab, motivo: o.motivo }),
     abertura: ab ? { evento: "abertura", pergunta_id, ciclo: ab.ciclo ?? null, ponteiro: ab.ponteiro ?? null, itens: ab.itens ?? [], carimbo: ab.carimbo ?? null } : null,
-    escolhas: escolhasDaResposta(resposta),
+    // A resposta provada que substituiu a gravada sem prova (T19) dá as escolhas dela.
+    // Sem substituição, as escolhas gravadas inteiras: a de item que a pergunta não tem chega ao
+    // núcleo, que a recusa (`exigirPerguntaDoAutorizar`).
+    escolhas: Array.isArray(o.escolhas) ? o.escolhas : escolhasDaResposta(resposta),
   };
 }

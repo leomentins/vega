@@ -78,7 +78,7 @@ function perguntaAberta(e, { id = novoId(), sessao = novaSessao(), depois = [] }
     chave: chave("abertura", id), versao_esquema: 2, evento: "abertura", pergunta_id: id, carimbo: ABERTA, sessao, ciclo: CICLO,
     ponteiro: "autorizar-ciclo:F1", item: "D1", titulo: "sim do ciclo", papel: "operador",
     rota: { de: null, por: "direto", para: { papel: "operador", mandato: "engenharia", quem: "pessoa" } },
-    itens: [{ numero: 1, titulo: "sim do ciclo", opcoes: [{ letra: "a", texto: SIM }, { letra: "b", texto: "não, espera" }], recomendada: "a" }],
+    itens: [{ numero: 1, titulo: "sim do ciclo", opcoes: [{ letra: "a", texto: SIM }, { letra: "b", texto: "não, espera", pro: "ganho", contra: "custo" }], recomendada: "a" }],
   };
   mkdirSync(path.join(e.dir, ".vega"), { recursive: true });
   writeFileSync(path.join(e.dir, ".vega", `sessao-${sessao}.jsonl`), `${JSON.stringify(abertura)}\n`);

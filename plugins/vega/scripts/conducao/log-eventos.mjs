@@ -98,7 +98,17 @@ export const ATRIBUTOS = Object.freeze([
   // A volta da parada aposentada (VEGA-20 T20): o evento `volta` a mando leva o recibo da frase do
   // operador, `<sessao>/<evento>` — ids, nunca o texto.
   "recibo",
+  // Modelo e esforço pedidos à sessão que a ação cria (hotfix log-com-modelo): aditivos, linha antiga não os tem.
+  // `modelos` é o do `abrir`, `T3:<modelo>+T5:<modelo>`, uma entrada por task da leva.
+  "modelo",
+  "esforco",
+  "modelos",
 ]);
+
+/** Id de modelo como token do log: o que o token não aceita (`[1m]`) vira `_`. */
+function comoToken(v) {
+  return typeof v === "string" ? v.replace(/[^A-Za-z0-9._:/+@-]/g, "_").slice(0, 100) : v;
+}
 
 const TOKEN = /^[A-Za-z0-9._:/+@-]{1,200}$/;
 
@@ -208,11 +218,17 @@ export function filtrarAtributos(saida) {
     // `copia` dos verbos de git é `{ copia, anterior, empurrada }`: vale o sha.
     if (k === "copia" && v && typeof v === "object") v = v.copia;
     if (ignorar.has(k) || v === null || v === undefined) continue;
+    if (k === "modelo" || k === "esforco") v = comoToken(v);
     if (ATRIBUTOS.includes(k) && token(v)) atributos[k] = v;
     else descartados.push(k);
   }
   if (Array.isArray(saida.tarefas)) atributos.nonces = saida.tarefas.map((x) => x?.nonce).filter(token).join("+") || undefined;
   if (atributos.nonces === undefined) delete atributos.nonces;
+  if (Array.isArray(saida.tarefas)) {
+    const m = saida.tarefas.filter((x) => x?.task && x?.modelo).map((x) => `${x.task}:${comoToken(x.modelo)}`).join("+");
+    if (token(m)) atributos.modelos = m;
+    else if (m) descartados.push("modelos");
+  }
   return { atributos, descartados: descartados.sort() };
 }
 

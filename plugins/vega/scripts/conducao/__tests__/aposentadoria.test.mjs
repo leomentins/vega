@@ -29,7 +29,8 @@ import { fileURLToPath } from "node:url";
 import { historicoDe as historicoPuro, SEQUENCIAS_PARA_APOSENTAR, vetoDaInstancia } from "../calibracao.mjs";
 /** O que define a parada no adaptador de fixture: o histórico o carrega, como `carregarHistorico`. */
 const DEFINEM_DA_FIXTURE = Object.freeze(["**/hooks/gate-de-publicacao.js", "**/liberacao-da-publicacao.mjs", "db/scripts/**"]);
-const historicoDe = (h) => historicoPuro({ definemAParada: DEFINEM_DA_FIXTURE, ...h });
+// O adaptador de fixture declara as instruções de sessão: nenhuma além das do núcleo (VEGA-39 T11).
+const historicoDe = (h) => historicoPuro({ definemAParada: DEFINEM_DA_FIXTURE, instrucoes: [], ...h });
 import { aposentar, comAposentadoria, lerAposentadas, proximo, retomar } from "../conducao.mjs";
 import * as logEventos from "../log-eventos.mjs";
 import * as pergunta from "../pergunta.mjs";
@@ -327,7 +328,7 @@ test("o arquivo que define a parada para mesmo calibrado, declarado ou vindo de 
   }
   const deFora = instanciaDaParada(p, plano(), { extras: [".claude/hooks/gate-de-publicacao.js"] });
   assert.ok(deFora.caminhos.includes(".claude/hooks/gate-de-publicacao.js"));
-  assert.equal(vetoDaInstancia(MOTIVO, deFora, { definemAParada: DEFINEM_DA_FIXTURE }), "define-a-parada");
+  assert.equal(vetoDaInstancia(MOTIVO, deFora, { definemAParada: DEFINEM_DA_FIXTURE, instrucoes: [] }), "define-a-parada");
   // A mesma parada, sem o arquivo que define a parada, segue sozinha.
   assert.equal(comAposentadoria(p, { repo: REPO_DE_TESTE, plano: plano(), historico: CALIBRADO() }).acao, "aposentada");
 });

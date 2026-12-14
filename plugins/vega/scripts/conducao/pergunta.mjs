@@ -44,7 +44,8 @@ import { createHash } from "node:crypto";
 import { PONTEIRO_DO_AUTORIZAR } from "./consentimento.mjs";
 import * as logEventos from "./log-eventos.mjs";
 import { DESTINATARIOS_PADRAO, ErroForma, conferirDestinatario, conferirNumero, criarPergunta } from "../pergunta/forma.mjs";
-import { carregar as carregarDestinatarios, destinatarioEfetivo } from "../pergunta/destinatarios.mjs";
+import { carregar as carregarDestinatarios, destinatarioEfetivo, SEMPRE_AO_OPERADOR } from "../pergunta/destinatarios.mjs";
+import { conferirCoordenadas, pesoDoEstrago } from "../coordenadas/coordenadas.mjs";
 
 export const ACAO = "perguntar";
 /** Ação do evento que a gravação deixa no log (≠ a intenção `perguntar`). */
@@ -61,6 +62,59 @@ export const DESTINATARIOS_DA_CONDUCAO = TABELA_DE_DESTINATARIOS.papeis;
 
 const MOTIVO = /^[A-Za-z0-9._:/+@-]{1,200}$/;
 const ID_DE_OPCAO = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/**
+ * As coordenadas da parada da condução (VEGA-39 T4, D-VEGA39-5): quem emite as escreve no ato.
+ * A parada comum da condução é da execução, do operador da sessão, toca o harness e se desfaz no
+ * ramo do ciclo; os motivos abaixo pesam diferente. Só gênero e espécie do corpo da fábrica: a
+ * condução não conhece as espécies próprias do projeto.
+ */
+export const COORDENADAS_DA_PARADA = Object.freeze({ estrago: "desfaz_no_git/ramo_do_ciclo", etapa: "execucao/task", quem_decide: "engenharia/operador_da_sessao", o_que_toca: "harness" });
+/** Os motivos que fogem da parada comum, com o que muda nas coordenadas. */
+export const COORDENADAS_DO_MOTIVO = Object.freeze({
+  // Toca caminho clínico fora dos Outputs: é do médico.
+  "caminho-clinico-fora-dos-outputs": Object.freeze({ estrago: "do_medico/caminho_clinico", quem_decide: "medico", o_que_toca: "funcao" }),
+  // Publicação: sai do repositório e não volta.
+  "publicacao-recusada": Object.freeze({ estrago: "nao_volta/publicacao", etapa: "execucao" }),
+  "task-sensivel": Object.freeze({ estrago: "nao_volta/publicacao", etapa: "execucao" }),
+  // O sim do ciclo e o plano que mudou: o plano é prosa, e quem libera a execução tem a alçada.
+  "autorizar-ciclo": Object.freeze({ etapa: "planejamento", quem_decide: "engenharia/alcada_de_arquitetura", o_que_toca: "prosa" }),
+  "plano-mudou": Object.freeze({ etapa: "planejamento", quem_decide: "engenharia/alcada_de_arquitetura", o_que_toca: "prosa" }),
+  "canonico-difere-do-head": Object.freeze({ etapa: "planejamento", o_que_toca: "prosa" }),
+  // O ramo já mesclado: o fechamento.
+  mesclado: Object.freeze({ etapa: "fechamento" }),
+});
+
+/** As alçadas de `quem_decide` que a condução escreve, da mais baixa à mais alta (o desempate do `a+b`). */
+const ALCADAS = Object.freeze(["engenharia/operador_da_sessao", "engenharia/alcada_de_arquitetura", "medico"]);
+
+/** O motivo que nunca desce da `condutora` e não tem linha própria sobe à alçada de arquitetura. */
+const DO_OPERADOR = Object.freeze({ quem_decide: "engenharia/alcada_de_arquitetura" });
+
+/**
+ * As coordenadas de um motivo (o `a+b` da parada que junta motivos leva o pior estrago entre
+ * eles, e com ele as demais coordenadas do motivo mais pesado; no empate, as do primeiro escrito).
+ * Motivo sem linha: a parada comum, salvo o que sempre sobe ao operador (`SEMPRE_AO_OPERADOR`),
+ * que leva a alçada de arquitetura. O estrago padrão é o do ramo do ciclo: a publicação e o caminho
+ * clínico têm linha própria, e a conferência da condução força o estrago de publicação pela task.
+ */
+export function coordenadasDoMotivo(motivo) {
+  const partes = String(motivo ?? "").split("+").filter(Boolean);
+  const de = (m) => ({
+    ...COORDENADAS_DA_PARADA,
+    ...(SEMPRE_AO_OPERADOR.includes(m) ? DO_OPERADOR : {}),
+    ...(Object.hasOwn(COORDENADAS_DO_MOTIVO, m) ? COORDENADAS_DO_MOTIVO[m] : {}),
+  });
+  const todas = (partes.length ? partes : [""]).map(de);
+  // O pior estrago vence; no empate, a alçada mais alta de quem decide (a ordem dos motivos no `a+b`
+  // não decide); no empate das duas, o primeiro escrito.
+  const peso = (c) => [pesoDoEstrago(c.estrago), ALCADAS.indexOf(c.quem_decide)];
+  return todas.reduce((pior, c) => {
+    const [ea, qa] = peso(c);
+    const [eb, qb] = peso(pior);
+    return ea > eb || (ea === eb && qa > qb) ? c : pior;
+  });
+}
 
 /** Saídas que nasceram do construtor; `gravar` só aceita estas. */
 const CONSTRUIDAS = new WeakSet();
@@ -79,6 +133,7 @@ function conferirDecisao(saida) {
     for (const [i, o] of saida.opcoes.entries()) {
       if (!o || typeof o !== "object" || !ID_DE_OPCAO.test(o.id ?? "")) throw new ErroPergunta(`opcoes[${i}].id: esperado token minúsculo`);
       if (o.texto !== undefined && typeof o.texto !== "string") throw new ErroPergunta(`opcoes[${i}].texto: esperado texto`);
+      for (const campo of ["pro", "contra"]) if (o[campo] !== undefined && typeof o[campo] !== "string") throw new ErroPergunta(`opcoes[${i}].${campo}: esperado texto`);
       if (ids.has(o.id)) throw new ErroPergunta(`opcoes: id repetido ${o.id}`);
       ids.add(o.id);
     }
@@ -103,7 +158,11 @@ export function perguntar(saida) {
   if (!saida || typeof saida !== "object" || Array.isArray(saida)) throw new ErroPergunta("pergunta: esperado objeto");
   if (typeof saida.motivo !== "string" || !MOTIVO.test(saida.motivo)) throw new ErroPergunta(`pergunta sem motivo legível: ${JSON.stringify(saida.motivo ?? null)}`);
   conferirDecisao(saida);
-  const p = { ...saida, acao: ACAO, motivo: saida.motivo };
+  // As coordenadas (VEGA-39 T4): as do chamador, conferidas; sem elas, as do motivo.
+  const coordenadas = saida.coordenadas ?? coordenadasDoMotivo(saida.motivo);
+  const conferidas = conferirCoordenadas(coordenadas);
+  if (!conferidas.ok) throw new ErroPergunta(`coordenadas: ${conferidas.motivos.join("; ")}`);
+  const p = { ...saida, acao: ACAO, motivo: saida.motivo, coordenadas: { ...coordenadas } };
   if (saida.destinatario !== undefined) {
     p.destinatario = destinatarioEfetivo({ papel: saida.destinatario, motivo: saida.motivo, caminhos: saida.caminhos ?? [] }, TABELA_DE_DESTINATARIOS);
   }
@@ -254,8 +313,11 @@ export function formaDe(saida, { sessao, tentativa = null, has_patient_data } = 
       itens: [
         {
           titulo: saida.motivo,
-          opcoes: opcoes.map((o) => ({ texto: o.texto ?? o.id })),
+          // Pró e contra obrigatórios (VEGA-39 T18): a opção da condução os traz, ou a forma recusa.
+          opcoes: opcoes.map((o) => ({ texto: o.texto ?? o.id, ...(o.pro !== undefined ? { pro: umaLinha(o.pro) } : {}), ...(o.contra !== undefined ? { contra: umaLinha(o.contra) } : {}) })),
           ...(recomendada ? { recomendada, motivo: umaLinha(saida.recomendacao) || saida.recomendada } : { semRecomendacao: "só quem decide sabe" }),
+          // As coordenadas do construtor (VEGA-39 T4): a forma da v3 as exige.
+          coordenadas: saida.coordenadas,
         },
       ],
     },

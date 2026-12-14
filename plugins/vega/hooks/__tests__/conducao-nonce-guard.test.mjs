@@ -221,3 +221,22 @@ test("o campo guardas aponta a pasta: hard la bloqueia, hard fora dela nao", (t)
   assert.equal(a.rodar(CRIAR, { prompt: "sem nonce" }).status, 2);
   assert.equal(a.rodar(CRIAR, { prompt: `nonce ${N1}` }).status, 0);
 });
+
+// ── declaração inválida: a linha de erro diz de qual projeto veio ────────────
+// A linha `adaptador-invalido` cai na pasta-base, que é de todos os projetos. Sem o nome do
+// projeto, o passe de harness de 01/12/2026 leu como da Sistoli 113 linhas vindas de sessões do
+// hub e do per-ankh com um plugin anterior ao `semRamo`.
+
+test("declaracao invalida: a linha adaptador-invalido grava o projeto de origem", (t) => {
+  const a = ambiente(t);
+  declarar(a.projeto, { pastaDoModo: ".claude/state", campoQueNaoExiste: true });
+  const d = JSON.parse(readFileSync(path.join(a.projeto, ".altair", "adaptador.json"), "utf8"));
+  delete d.guardas.campoQueNaoExiste;
+  d.campoQueNaoExiste = 1;
+  writeFileSync(path.join(a.projeto, ".altair", "adaptador.json"), JSON.stringify(d));
+  const r = a.rodar(CRIAR, { prompt: "qualquer" });
+  assert.equal(r.status, 0);
+  const [l] = a.linhas();
+  assert.equal(l.motivo, "adaptador-invalido");
+  assert.equal(l.projeto, path.basename(a.projeto));
+});

@@ -6,6 +6,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { DESTINATARIOS_PADRAO, ESQUEMA_VERSAO, ErroForma, conferirPor, conteudoDaPergunta, criarPergunta, estadoComLigacoes, idDaPergunta, ligacoesDasPerguntas, mandatoDoPapel, numerosDoItem, validar } from "../forma.mjs";
+import { COORDENADAS_DE_TESTE } from "./dubles.mjs";
 import { DESTINATARIOS, ErroPergunta, decisaoDe, formaDe, perguntar } from "../../conducao/pergunta.mjs";
 
 const base = () => ({
@@ -18,9 +19,10 @@ const base = () => ({
     {
       titulo: "A entrega da semana atrasa um dia",
       contexto: "O teste de recuperação não roda no servidor.",
-      opcoes: [{ texto: "testar na estação, à mão" }, { texto: "adiar o teste" }],
+      opcoes: [{ texto: "testar na estação, à mão", pro: "ganho", contra: "custo" }, { texto: "adiar o teste", pro: "ganho", contra: "custo" }],
       recomendada: "a",
       motivo: "a prova sai nesta fase",
+      coordenadas: COORDENADAS_DE_TESTE,
     },
   ],
 });
@@ -59,17 +61,18 @@ describe("forma — casos válidos", () => {
       ],
       recomendada: "b",
       motivo: "regulatório",
+      coordenadas: COORDENADAS_DE_TESTE,
     });
     const p = criarPergunta(e);
     assert.deepEqual(p.itens.map((i) => i.numero), [3, 4]);
     assert.equal(p.itens[1].destinatario, "responsavel-clinico");
     assert.equal(p.itens[1].opcoes[0].contra, "perde histórico");
-    assert.equal(p.itens[0].opcoes[0].pro, null);
+    assert.equal(p.itens[0].opcoes[0].pro, "ganho");
   });
 
   test("julgamento de tela: sem recomendação; visual com caminho; paciente por ponteiro", () => {
     const e = base();
-    e.itens = [{ titulo: "O botão some no celular", julgamentoDeTela: true, opcoes: [{ texto: "conserta agora" }, { texto: "vira dívida" }, { texto: "aceita como está" }] }];
+    e.itens = [{ titulo: "O botão some no celular", julgamentoDeTela: true, opcoes: [{ texto: "conserta agora" }, { texto: "vira dívida" }, { texto: "aceita como está" }], coordenadas: COORDENADAS_DE_TESTE }];
     e.visual = { obrigatorio: true, caminho: ".agents/ciclo/x/visual/botao.html" };
     e.has_patient_data = true;
     e.ponteiro = "harness.decisoes#123";
@@ -103,11 +106,11 @@ describe("forma — recusas", () => {
 
   test("alternativa livre nunca listada (D-VEGA19-5)", () => {
     for (const t of ["outra", "(c) outro caminho", "Outra opção", "texto livre", "alternativa livre…", "Outro?", "Outra: diga", "Outras opções", "outros caminhos", "Outro caminho (descreva)", "Outro — texto livre", "Outra sugestão", "b) outro"]) {
-      recusa((e) => e.itens[0].opcoes.push({ texto: t }), /alternativa livre não se lista/);
+      recusa((e) => e.itens[0].opcoes.push({ texto: t, pro: "ganho", contra: "custo" }), /alternativa livre não se lista/);
     }
     for (const t of ["outro prazo para a entrega", "adiar para outra fase"]) {
       const e = base();
-      e.itens[0].opcoes.push({ texto: t });
+      e.itens[0].opcoes.push({ texto: t, pro: "ganho", contra: "custo" });
       assert.ok(criarPergunta(e), `${t} é opção de verdade`);
     }
   });
@@ -125,10 +128,19 @@ describe("forma — recusas", () => {
   });
 
   test("opções: duas ou mais, letras corridas, pró com contra, todas ou nenhuma", () => {
-    recusa((e) => (e.itens[0].opcoes = [{ texto: "só uma" }]), /ao menos duas opções/);
+    recusa((e) => (e.itens[0].opcoes = [{ texto: "só uma", pro: "ganho", contra: "custo" }]), /ao menos duas opções/);
     recusa((e) => (e.itens[0].opcoes[1].letra = "c"), /esperada b/);
-    recusa((e) => (e.itens[0].opcoes[0].pro = "ganho"), /pró e contra vêm juntos/);
-    recusa((e) => Object.assign(e.itens[0].opcoes[0], { pro: "x", contra: "y" }), /todas as opções do item, ou em nenhuma/);
+    recusa((e) => delete e.itens[0].opcoes[0].contra, /pró e contra obrigatórios em toda opção/);
+    // Na v2 (antes da obrigatoriedade) pró sozinho segue recusado: os dois vêm juntos.
+    recusa((e) => {
+      e.versao = 2;
+      delete e.itens[0].coordenadas;
+      delete e.itens[0].opcoes[0].contra;
+    }, /pró e contra vêm juntos/);
+    recusa((e) => {
+      delete e.itens[0].opcoes[0].pro;
+      delete e.itens[0].opcoes[0].contra;
+    }, /pró e contra obrigatórios em toda opção/);
     recusa((e) => (e.itens[0].opcoes[0].texto = "duas\nlinhas"), /uma linha/);
     recusa((e) => (e.itens[0].opcoes[0].texto = "   "), /vazio/);
   });
@@ -153,7 +165,7 @@ describe("forma — recusas", () => {
     recusa((e) => (e.extra = 1), /campo desconhecido extra/);
     recusa((e) => (e.itens[0].peso = 1), /campo desconhecido peso/);
     recusa((e) => (e.itens[0].opcoes[0].id = "a"), /campo desconhecido id/);
-    recusa((e) => (e.versao = 3), /esquema 3 desconhecido/);
+    recusa((e) => (e.versao = 4), /esquema 4 desconhecido/);
     recusa((e) => (e.id = "d-123"), /id: esperado/);
     recusa((e) => delete e.sessao, /sessão é obrigatória/);
     assert.throws(() => criarPergunta(null), ErroForma);
@@ -169,7 +181,7 @@ describe("condução constrói pela forma, sem mudar o que lê", () => {
   });
 
   test("a saída e a decisão seguem com a forma de antes", () => {
-    const s = perguntar({ ciclo: "ABC-1", motivo: "fase-sem-ci", numero: 5, opcoes: [{ id: "esperar", texto: "esperar o CI" }, { id: "seguir" }], recomendada: "esperar", recomendacao: "o CI decide" });
+    const s = perguntar({ ciclo: "ABC-1", motivo: "fase-sem-ci", numero: 5, opcoes: [{ id: "esperar", texto: "esperar o CI", pro: "ganho", contra: "custo" }, { id: "seguir", pro: "ganho", contra: "custo" }], recomendada: "esperar", recomendacao: "o CI decide" });
     assert.equal(s.acao, "perguntar");
     const d = decisaoDe(s);
     assert.deepEqual(Object.keys(d).sort(), ["destinatario", "id", "numero", "opcoes", "recomendada", "texto"]);
@@ -177,7 +189,7 @@ describe("condução constrói pela forma, sem mudar o que lê", () => {
   });
 
   test("formaDe: a pergunta da condução vira a forma do corpo", () => {
-    const s = perguntar({ ciclo: "ABC-1", motivo: "fase-sem-ci", numero: 5, destinatario: "responsavel-clinico", opcoes: [{ id: "esperar", texto: "esperar o CI" }, { id: "seguir" }], recomendada: "seguir", recomendacao: "sem CI no ramo" });
+    const s = perguntar({ ciclo: "ABC-1", motivo: "fase-sem-ci", numero: 5, destinatario: "responsavel-clinico", opcoes: [{ id: "esperar", texto: "esperar o CI", pro: "ganho", contra: "custo" }, { id: "seguir", pro: "ganho", contra: "custo" }], recomendada: "seguir", recomendacao: "sem CI no ramo" });
     const f = formaDe(s, { sessao: "s1", has_patient_data: false });
     assert.equal(f.versao, ESQUEMA_VERSAO);
     assert.equal(f.papel, "responsavel-clinico");
@@ -191,20 +203,20 @@ describe("condução constrói pela forma, sem mudar o que lê", () => {
 
   test("formaDe recusa saída sem número, sem menu ou fora do construtor", () => {
     const so = { sessao: "s", has_patient_data: false };
-    assert.throws(() => formaDe(perguntar({ motivo: "m", opcoes: [{ id: "a" }, { id: "b" }] }), so), /sem número/);
+    assert.throws(() => formaDe(perguntar({ motivo: "m", opcoes: [{ id: "a", pro: "ganho", contra: "custo" }, { id: "b", pro: "ganho", contra: "custo" }] }), so), /sem número/);
     assert.throws(() => formaDe(perguntar({ motivo: "m", numero: 1 }), so), (e) => e instanceof ErroPergunta && /duas opções/.test(e.message));
     assert.throws(() => formaDe({ acao: "perguntar", motivo: "m" }, so), /construtor/);
-    assert.throws(() => formaDe(perguntar({ motivo: "m", numero: 1, opcoes: [{ id: "a" }, { id: "b" }] }), { sessao: "s" }), /marca de paciente obrigatória/);
+    assert.throws(() => formaDe(perguntar({ motivo: "m", numero: 1, opcoes: [{ id: "a", pro: "ganho", contra: "custo" }, { id: "b", pro: "ganho", contra: "custo" }] }), { sessao: "s" }), /marca de paciente obrigatória/);
   });
 
   test("formaDe: sem recomendada sai semRecomendacao; motivo longo, recomendação vazia ou em linhas, tentativa ruim", () => {
     const so = { sessao: "s", has_patient_data: false };
-    const conf = formaDe(perguntar({ motivo: "conferencia-do-operador", numero: 2, opcoes: [{ id: "sim" }, { id: "nao" }] }), so);
+    const conf = formaDe(perguntar({ motivo: "conferencia-do-operador", numero: 2, opcoes: [{ id: "sim", pro: "ganho", contra: "custo" }, { id: "nao", pro: "ganho", contra: "custo" }] }), so);
     assert.equal(conf.itens[0].recomendada, null);
     assert.equal(conf.itens[0].semRecomendacao, "só quem decide sabe");
     const longo = "m".repeat(200);
-    assert.equal(formaDe(perguntar({ motivo: longo, numero: 1, opcoes: [{ id: "a" }, { id: "b" }] }), so).assunto, longo);
-    const op = { numero: 1, opcoes: [{ id: "a" }, { id: "b" }], recomendada: "a" };
+    assert.equal(formaDe(perguntar({ motivo: longo, numero: 1, opcoes: [{ id: "a", pro: "ganho", contra: "custo" }, { id: "b", pro: "ganho", contra: "custo" }] }), so).assunto, longo);
+    const op = { numero: 1, opcoes: [{ id: "a", pro: "ganho", contra: "custo" }, { id: "b", pro: "ganho", contra: "custo" }], recomendada: "a" };
     assert.equal(formaDe(perguntar({ motivo: "m", ...op, recomendacao: "" }), so).itens[0].motivo, "a");
     assert.equal(formaDe(perguntar({ motivo: "m", ...op, recomendacao: "duas\nlinhas" }), so).itens[0].motivo, "duas linhas");
     const base1 = formaDe(perguntar({ motivo: "m", ...op }), so).id;
@@ -262,7 +274,7 @@ describe("forma — a rota De/Por/Para (T40, D-VEGA19-54)", () => {
 describe("forma — o conteúdo no id e as ligações (T45, D-VEGA19-56)", () => {
   test("v2: outro conteúdo, outro id; mesmo conteúdo com espaço ou caixa diferente, mesmo id", () => {
     const a = criarPergunta(base());
-    assert.equal(a.versao, 2);
+    assert.equal(a.versao, 3);
     assert.match(a.conteudo, /^[0-9a-f]{16}$/);
     const curta = base();
     curta.itens[0].opcoes[0].texto = "testar na estação";
