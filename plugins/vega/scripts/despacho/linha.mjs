@@ -58,7 +58,13 @@ export const CHAVES = Object.freeze([
   "ciclo",
   "task",
   "tentativa",
+  "jeito", // jeito de tocar: `JEITOS`; fora da lista vira `null` (VEGA-41 T18)
 ]);
+
+/** Mesma lista do CHECK `despachos_jeito_check` e de `sessoes_jeito_check`. */
+export const JEITOS = Object.freeze(["conduzido", "orquestrado", "a_mao"]);
+/** O que a declaração da estação pode dizer; `conduzido` nasce só do primeiro prompt da sessão. */
+const JEITOS_DA_ESTACAO = Object.freeze(["orquestrado", "a_mao"]);
 
 const TIPOS = new Set(["pedido", "servido"]);
 
@@ -91,7 +97,21 @@ export function montarLinha(campos = {}, { agora = () => new Date(), especies } 
   if (linha.despacho_id !== null && !UUID_RE.test(String(linha.despacho_id))) linha.despacho_id = null;
   if (linha.nonce !== null && !NONCE_RE.test(String(linha.nonce))) linha.nonce = null;
   if (linha.criado_em === null) linha.criado_em = agora().toISOString();
+  if (linha.jeito !== null && !JEITOS.includes(linha.jeito)) linha.jeito = null;
   return linha;
+}
+
+/**
+ * A declaração da estação (`~/.claude/sistoli/jeito`, uma palavra), a mesma que a sessão lê em
+ * `sessao-marca.mjs` (`lerJeitoDaEstacao`). Ausente ou fora da lista: `null`, nunca um palpite.
+ */
+export function jeitoDaEstacao({ jeitoPath = path.join(os.homedir(), ".claude", "sistoli", "jeito") } = {}) {
+  try {
+    const v = readFileSync(jeitoPath, "utf8").trim();
+    return JEITOS_DA_ESTACAO.includes(v) ? v : null;
+  } catch {
+    return null;
+  }
 }
 
 /** O arquivo do destino padrão do corpo. */
@@ -194,7 +214,10 @@ export async function executarEntrada(entrada, { env = process.env } = {}) {
   const { despacho, projeto } = await despachoDoProjetoAsync(entrada?.raiz);
   const opcoes = { despacho, projeto, env };
   if (entrada?.op === "gravar") {
-    await gravarLinha(montarLinha(entrada.linha, { especies: despacho?.especies }), opcoes);
+    // O jeito que o guard não trouxe vem da declaração da estação.
+    const bruta = entrada.linha && typeof entrada.linha === "object" ? entrada.linha : {};
+    const comJeito = { ...bruta, jeito: bruta.jeito ?? jeitoDaEstacao({ jeitoPath: entrada.jeitoPath ?? undefined }) };
+    await gravarLinha(montarLinha(comJeito, { especies: despacho?.especies }), opcoes);
     return { code: 0, saida: { ok: true } };
   }
   if (entrada?.op === "achar") {

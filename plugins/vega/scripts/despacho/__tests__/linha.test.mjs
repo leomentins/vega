@@ -8,11 +8,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHAVES, arquivoPadrao, destinoPadrao, gravarSincrono, montarLinha } from "../linha.mjs";
+import { CHAVES, arquivoPadrao, destinoPadrao, gravarSincrono, jeitoDaEstacao, montarLinha } from "../linha.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
@@ -224,4 +224,21 @@ test("a classe do projeto (`harness/C5`) passa com as espécies do adaptador; se
   const especies = { o_que_toca: { harness: ["C5"] } };
   assert.equal(montarLinha({ coordenadas }).coordenadas, null);
   assert.deepEqual(montarLinha({ coordenadas }, { especies }).coordenadas, coordenadas);
+});
+
+test("jeito: aceito na lista, fora dela vira nulo, e a declaração da estação só diz orquestrado ou a_mao", () => {
+  for (const j of ["conduzido", "orquestrado", "a_mao"]) assert.equal(montarLinha({ jeito: j }).jeito, j);
+  assert.equal(montarLinha({ jeito: "qualquer" }).jeito, null);
+  assert.equal(montarLinha({}).jeito, null);
+  const dir = pastaTemporaria("zz-test-vega41-");
+  try {
+    const decl = path.join(dir, "jeito");
+    assert.equal(jeitoDaEstacao({ jeitoPath: decl }), null, "sem declaração");
+    for (const [escrito, esperado] of [["a_mao\n", "a_mao"], ["orquestrado", "orquestrado"], ["conduzido", null], ["lixo", null]]) {
+      writeFileSync(decl, escrito);
+      assert.equal(jeitoDaEstacao({ jeitoPath: decl }), esperado, escrito);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

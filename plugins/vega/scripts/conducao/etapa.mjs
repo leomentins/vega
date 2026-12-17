@@ -27,6 +27,10 @@ import path from "node:path";
 import * as adaptador from "./adaptador.mjs";
 import { ErroPlano } from "./ler-plano.mjs";
 import { tickerDoCiclo } from "./ticker.mjs";
+import { conferirCoordenadas } from "../coordenadas/coordenadas.mjs";
+import { parDoDespacho } from "./regras.mjs";
+// Ciclo de import com o `conducao.mjs`: os dois só são usados dentro de função, depois de tudo carregado.
+import { despachoDoRepo, linhaDeCoordenadas } from "./conducao.mjs";
 
 /** O comando da pergunta registrada, que a etapa usa no gate humano. */
 const COMANDO_DA_PERGUNTA = path.join(adaptador.RAIZ_DO_PLUGIN, "scripts", "pergunta", "comando.mjs");
@@ -38,12 +42,23 @@ export function comandoDaPergunta(repo) {
 }
 
 /**
+ * As coordenadas de uma etapa do planejamento: a sessão trabalha no ramo do ciclo (estrago que se
+ * desfaz no git, decide a engenharia, toca o harness, como a condutora); a etapa vem do comando
+ * (`/draft-review` é o esboço, `/plan-review` a revisão do plano, o resto o `write_plan`).
+ */
+export function coordenadasDaEtapa(comando) {
+  const nome = String(comando ?? "").replace(/^\//, "");
+  const etapa = nome === "draft-review" ? "desenho/esboco" : nome === "plan-review" ? "planejamento/plan_review" : "planejamento/write_plan";
+  return { estrago: "desfaz_no_git/ramo_do_ciclo", etapa, quem_decide: "engenharia/operador_da_sessao", o_que_toca: "harness" };
+}
+
+/**
  * `{ acao: "criar-etapa", … }` com o `pedido` do `create_session`, o `modelo`
  * (o que a declaração mapeia para o tier da etapa; `null` com `inherit` ou sem
  * mapa) e o `contrato` estruturado. Etapa desconhecida, `--rodada` em etapa
  * sem rodadas, ou rodada fora de 1..teto ⇒ `ErroPlano`.
  */
-export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo }) {
+export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo, despacho = undefined }) {
   if (!ciclo) throw new ErroPlano("uso", "etapa exige --ciclo <id>");
   if (!arvore || !path.isAbsolute(arvore)) throw new ErroPlano("uso", "etapa exige a árvore do ciclo (caminho absoluto)");
   // Ciclo declarado sem ramo (`semRamo`): a árvore é a do ramo local da condução, e ciclo-<id> não conta.
@@ -56,7 +71,9 @@ export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo }) {
         : `a árvore ${arvore} está em ${ramo || "HEAD destacado"}, não no ramo ciclo-${ciclo}: adote-a antes da primeira etapa (arvore.mjs adotar --ciclo ${ciclo})`,
     );
   const decl = adaptador.lerAdaptador(repo);
-  const etapas = adaptador.codigoDoAdaptador(repo).etapasDoPlanejamento ?? [];
+  const codigo = adaptador.codigoDoAdaptador(repo);
+  const carimbo = codigo.carimbo ?? null;
+  const etapas = codigo.etapasDoPlanejamento ?? [];
   if (!etapas.length) throw new ErroPlano("sem-etapas", "o código do adaptador não declara etapasDoPlanejamento");
   const e = etapas.find((x) => x.id === etapa);
   if (!e) throw new ErroPlano("uso", `etapa exige uma de ${etapas.map((x) => x.id).join(" | ")} (veio ${etapa ?? "nada"})`);
@@ -74,6 +91,9 @@ export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo }) {
   const relativo = comandoDaPergunta(repo);
   const comando = path.isAbsolute(relativo) ? relativo : path.join(arvore, relativo);
   const aviso = `${ETAPA} <saída> <sha8>`;
+  // O esforço sai da régua de despacho (VEGA-40): a etapa de tier `critico` pede o topo, como a condutora de fase falhada.
+  const par = e.tier === "inherit" ? { esforco: null } : parDoDespacho({ despacho: despacho === undefined ? despachoDoRepo(repo) : despacho }, { papel: "condutora", faseFalhou: e.tier === "critico", legado: modelo });
+  const coordenadas = linhaDeCoordenadas(conferirCoordenadas(coordenadasDaEtapa(e.comando)).caminhos);
   const abertura = `Rode o ${e.comando} do ${ciclo}${n === null ? "" : `, rodada ${n} de ${e.rodadas}`}.`;
   const pedido = [
     abertura,
@@ -82,6 +102,8 @@ export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo }) {
     `- Ao terminar, a primeira linha da mensagem é \`${aviso}\`: a saída da etapa (\`${e.saida}\` libera a seguinte) e o sha8 do commit que a grava no ramo do ciclo.`,
     `- Gate humano: abra a pergunta pelo \`node ${comando} abrir\`, com as quatro coordenadas em cada item (estrago, etapa, quem_decide, o_que_toca; sem elas a abertura sai recusada; quando a pergunta nasce de uma ação da condução, vêm do campo \`coordenadas\` dela), mande a @parent \`PERGUNTA <p-…>\` com o bloco devolvido, verbatim, e pare. A resposta do operador volta por send_message com \`Recibo:\`: confira-a por \`get_event\` e grave-a por \`node ${comando} responder --recibo\` antes de seguir.`,
     "- Não se arquive: quem arquiva é a sessão que te criou.",
+    "",
+    coordenadas,
   ].join("\n");
   const arvoreLinhas = [
     `Árvore do ciclo: \`${arvore}\` (ramo \`${ramo}\`), criada por quem te criou. Trabalhe nela por caminho absoluto (\`git -C "${arvore}"\`); não crie outra árvore nem outro ramo.`,
@@ -90,6 +112,10 @@ export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo }) {
         ? `Você é a etapa que empurra: ao terminar, \`git -C "${arvore}" push origin HEAD:refs/heads/${modo.principal}\`, sem força e sem proposta (o ciclo é conduzido sem ramo de ciclo: o ramo local ${ramo} sobe ao ${modo.principal}; nunca empurre o ${ramo} como ramo). Recusado por não ser avanço rápido ⇒ \`git -C "${arvore}" fetch origin ${modo.principal}\` e \`git -C "${arvore}" merge origin/${modo.principal}\`, nunca rebase nem força, e empurre de novo; o sha8 do aviso é o empurrado.`
         : `Você é a etapa que empurra: ao terminar, \`git -C "${arvore}" push -u origin ${ramo}\` e, se o ramo ainda não tem proposta, \`gh pr create --draft --head ${ramo}\`; o sha8 do aviso é o empurrado.`
       : "Commite no ramo e não empurre: quem empurra é a última etapa do planejamento.",
+    // O CI da proposta reprova o ramo com não-prosa sem carimbo (VEGA-41, 17/12/2026): quem empurra carimba antes.
+    ...(e.empurra && carimbo
+      ? [`Antes de empurrar, carimbe o último commit que não seja só prosa do ramo, pela regra do projeto (destino: ${carimbo.destinos}; gravado pelo comando de carimbo do projeto, nunca à mão): sem o carimbo o CI da proposta reprova o gate de revisão. O carimbo é um commit seu, depois do último de código, e vai no mesmo push.`]
+      : []),
   ].join("\n");
   const pedidoCompleto = `${pedido}\n\n${arvoreLinhas}`;
   // O `create_session` recusa pedido que abre com `/`; a forma acima nunca abre, e a guarda prova.
@@ -103,6 +129,8 @@ export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo }) {
     nome: `${tickerDoCiclo(ciclo)} · plano · ${e.id}${n === null || n < 2 ? "" : ` · r${n}`}`,
     tier: e.tier,
     modelo,
+    effort: par.esforco ?? null,
+    ...(par.semRegra ? { avisoDoDespacho: `etapa criada sem o esforço da regra de despacho (${par.semRegra})` } : {}),
     ...(e.tier !== "inherit" && !mapeado ? { aviso: `a declaração não mapeia o tier ${e.tier}; a etapa nasce com o modelo de quem a cria` } : {}),
     arvore,
     ramo,

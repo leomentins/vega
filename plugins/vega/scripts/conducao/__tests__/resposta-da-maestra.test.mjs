@@ -79,6 +79,12 @@ test("o verbo resposta-da-maestra sai aplicar com a origem e o recibo, e nada gr
   assert.throws(() => respostaDaMaestra({ repo: "/nao-usado", pergunta: ID, maestra: "session_outra", pecas }), recusa("resposta-de-outra-sessao"));
 });
 
+test("resposta-da-maestra leva o ciclo na saída, para o log de eventos gravar", () => {
+  const pecas = { perguntas: registro({ origem: "digitado-no-hub-conferido", recibo: `${MAESTRA} ev-1` }), falha: null };
+  const r = respostaDaMaestra({ repo: "/nao-usado", ciclo: "VEGA-41-ciclo-mais-barato", pergunta: ID, maestra: MAESTRA, pecas });
+  assert.equal(r.ciclo, "VEGA-41-ciclo-mais-barato");
+});
+
 test("autorizar-ciclo com --maestra recusa o sim que veio de outra sessão, sem commit", (t) => {
   const dir = pastaTemporaria("resposta-da-maestra-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));

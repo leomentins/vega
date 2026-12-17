@@ -788,11 +788,11 @@ export function autorizarCiclo({ repo, ciclo, fase, sim, pergunta = null, pecas 
  * conferido. Nada grava. Recusa ⇒ `ErroPlano` (o motivo de
  * `exigirRespostaDaMaestra`).
  */
-export function respostaDaMaestra({ repo, pergunta, maestra, pecas = null }) {
+export function respostaDaMaestra({ repo, ciclo = undefined, pergunta, maestra, pecas = null }) {
   exigir(PERGUNTA_ID_RE.test(pergunta ?? ""), "pergunta-ausente", `resposta-da-maestra exige --pergunta <p-…>, veio ${JSON.stringify(pergunta ?? null)}`);
   const pc = pecas ?? pecasDoConsentimento(repo);
   const r = exigirRespostaDaMaestra({ perguntas: registroDoConsentimento(pc, pergunta), pergunta_id: pergunta, maestra });
-  return { acao: "aplicar", pergunta, maestra, origem: r.origem, recibo: r.recibo };
+  return { acao: "aplicar", ...(ciclo !== undefined ? { ciclo } : {}), pergunta, maestra, origem: r.origem, recibo: r.recibo };
 }
 
 // ── níveis da condução e pedido de herdeira (hotfix vega-conducao-niveis) ────

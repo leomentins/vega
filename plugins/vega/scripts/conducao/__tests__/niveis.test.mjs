@@ -497,3 +497,95 @@ test("escolhaDaHerdeira: só o sim lido no registro passa; fora do ar, sem prova
   assert.equal(escolhaDaHerdeira({ repo: RAIZ, ciclo: CICLO, pergunta_id: P, ordinal: 3, ler: () => { throw new Error("caiu"); } }).escolha, null);
   assert.equal(escolhaDaHerdeira({ repo: RAIZ, ciclo: CICLO, pergunta_id: "x", ordinal: 3, ler: ler(humana) }).escolha, null);
 });
+
+// Hotfix conducao-arvore-pronta (17/12/2026): depois do autocompact o context_usage do get_session
+// atrasa (466.610/500.000 lidos contra 165.989 no transcript, maestra do NEXS-33), e o verbo abria a
+// pergunta da herdeira sem motivo. O transcript local, quando legível, vence o --contexto nos usados.
+test("o verbo maestra: o contexto do transcript local vence o get_session velho depois da compactação", (t) => {
+  const { repo, g } = novoRepo(t);
+  g("branch", "-m", `ciclo-${CICLO}`);
+  registrarNiveis({ repo, ciclo: CICLO, niveis: 3, sim: "três" });
+  const n = "6".repeat(16);
+  gravarPedido({ repo, ciclo: CICLO, nonce: n, pedido: PEDIDO });
+  const args = { repo, ciclo: CICLO, sessao: "session_maestra", linhagem: "2/8", contexto: "466610/500000", nonce: n };
+  // Contraprova: sem leitura local, o número velho passa do corte e pergunta.
+  const velho = maestra({ ...args, lerContextoLocal: () => null });
+  assert.equal(velho.motivo, "herdeira-da-maestra");
+  assert.deepEqual(velho.contextoLido, { informado: 466610, transcript: null, fonte: "get_session" });
+  const lido = maestra({ ...args, lerContextoLocal: () => ({ usados: 165989, origem: "resposta" }) });
+  assert.equal(lido.acao, "criar-condutora");
+  assert.deepEqual(lido.contextoLido, { informado: 466610, transcript: 165989, origem: "resposta", fonte: "transcript" });
+});
+
+test("o verbo maestra: leitor do transcript que falha não some calado; fica o --contexto", (t) => {
+  const { repo, g } = novoRepo(t);
+  g("branch", "-m", `ciclo-${CICLO}`);
+  registrarNiveis({ repo, ciclo: CICLO, niveis: 3, sim: "três" });
+  const n = "5".repeat(16);
+  gravarPedido({ repo, ciclo: CICLO, nonce: n, pedido: PEDIDO });
+  const r = maestra({ repo, ciclo: CICLO, sessao: "session_maestra", linhagem: "2/8", contexto: "466610/500000", nonce: n, lerContextoLocal: () => ({ erro: "quebrou" }) });
+  assert.equal(r.motivo, "herdeira-da-maestra");
+  assert.deepEqual(r.contextoLido, { informado: 466610, transcript: null, fonte: "get_session", erroDoTranscript: "quebrou" });
+});
+
+// Hotfix maestra-autocompact (17/12/2026): com autocompact em 500k o get_session dá max 500k, e o
+// corte de 0,4 caía em 200k — a maestra perguntava a herdeira no meio do experimento do operador.
+const EXPERIMENTO = Object.freeze({ teto: 500_000, valeAte: "2026-12-22T21:03:00Z" });
+const ANTES_DO_PASSE = Date.parse("2026-12-17T15:00:00Z");
+const DEPOIS_DO_PASSE = Date.parse("2026-12-22T21:04:00Z");
+
+test("maestra: com o experimento de autocompact em vigor, abaixo do teto dele não pergunta a herdeira", () => {
+  const base = { linhagem: { depth: 2, limit: 8 }, contexto: { usados: 251_000, max: 500_000 } };
+  // Contraprova: sem o experimento, 251k de 500k passa do corte e pergunta.
+  assert.equal(maestraCom(base).motivo, "herdeira-da-maestra");
+  const r = maestraCom({ ...base, autocompact: EXPERIMENTO, agora: ANTES_DO_PASSE });
+  assert.equal(r.acao, "criar-condutora");
+  assert.equal(r.aviso, undefined);
+  assert.equal(r.compactar, undefined);
+  assert.deepEqual([r.experimentoAutocompact.usados, r.experimentoAutocompact.corte, r.experimentoAutocompact.teto], [251_000, 200_000, 500_000]);
+  // Abaixo do corte de hoje nem o campo do log sai.
+  assert.equal(maestraCom({ ...base, contexto: { usados: 150_000, max: 500_000 }, autocompact: EXPERIMENTO, agora: ANTES_DO_PASSE }).experimentoAutocompact, undefined);
+});
+
+test("maestra: no teto do autocompact a pergunta volta e recomenda a herdeira; vencido o prazo, volta a régua", () => {
+  const noTeto = maestraCom({ linhagem: { depth: 2, limit: 8 }, contexto: { usados: 500_000, max: 1_000_000 }, autocompact: EXPERIMENTO, agora: ANTES_DO_PASSE });
+  assert.equal(noTeto.motivo, "herdeira-da-maestra");
+  assert.equal(noTeto.recomendada, "c");
+  assert.match(noTeto.recomendacao, /autocompact/);
+  const vencido = maestraCom({ linhagem: { depth: 2, limit: 8 }, contexto: { usados: 420_000, max: 1_000_000 }, autocompact: EXPERIMENTO, agora: DEPOIS_DO_PASSE });
+  assert.equal(vencido.motivo, "herdeira-da-maestra");
+  assert.equal(vencido.recomendada, "a");
+  // Registro fora da forma não vale como experimento.
+  assert.equal(maestraCom({ linhagem: { depth: 2, limit: 8 }, contexto: { usados: 420_000, max: 1_000_000 }, autocompact: { teto: "500k", valeAte: "x" }, agora: ANTES_DO_PASSE }).motivo, "herdeira-da-maestra");
+});
+
+test("o verbo maestra: a janela do modelo vence o max do get_session, e o experimento chega pelo adaptador", (t) => {
+  const { repo, g } = novoRepo(t);
+  g("branch", "-m", `ciclo-${CICLO}`);
+  registrarNiveis({ repo, ciclo: CICLO, niveis: 3, sim: "três" });
+  const n = "4".repeat(16);
+  gravarPedido({ repo, ciclo: CICLO, nonce: n, pedido: PEDIDO });
+  const args = { repo, ciclo: CICLO, sessao: "session_maestra", linhagem: "2/8", contexto: "251000/500000", nonce: n, agora: ANTES_DO_PASSE };
+  // Contraprova: sem a janela, 251k do transcript sobre os 500k do get_session pergunta.
+  assert.equal(maestra({ ...args, lerContextoLocal: () => ({ usados: 251_000, origem: "resposta" }) }).motivo, "herdeira-da-maestra");
+  const comJanela = maestra({ ...args, lerContextoLocal: () => ({ usados: 251_000, origem: "resposta", janela: 1_000_000 }) });
+  assert.equal(comJanela.acao, "criar-condutora");
+  assert.deepEqual(comJanela.contextoLido, { informado: 251_000, transcript: 251_000, origem: "resposta", fonte: "transcript", janela: 1_000_000, maxInformado: 500_000 });
+});
+
+test("o verbo maestra: o experimento lido do adaptador segura a pergunta acima do corte da janela", (t) => {
+  const { repo, g } = novoRepo(t);
+  g("branch", "-m", `ciclo-${CICLO}`);
+  registrarNiveis({ repo, ciclo: CICLO, niveis: 3, sim: "três" });
+  const n = "7".repeat(16);
+  gravarPedido({ repo, ciclo: CICLO, nonce: n, pedido: PEDIDO });
+  const r = maestra({ repo, ciclo: CICLO, sessao: "session_maestra", linhagem: "2/8", contexto: "430000/500000", nonce: n, agora: ANTES_DO_PASSE, lerContextoLocal: () => ({ usados: 430_000, origem: "resposta", janela: 1_000_000, autocompact: EXPERIMENTO }) });
+  assert.equal(r.acao, "criar-condutora");
+  assert.equal(r.experimentoAutocompact.teto, 500_000);
+});
+
+test("maestra: numa janela menor que o teto do autocompact, o teto cai à janela e a pergunta volta nela", () => {
+  const r = maestraCom({ linhagem: { depth: 2, limit: 8 }, contexto: { usados: 200_000, max: 200_000 }, autocompact: EXPERIMENTO, agora: ANTES_DO_PASSE });
+  assert.equal(r.motivo, "herdeira-da-maestra");
+  assert.equal(maestraCom({ linhagem: { depth: 2, limit: 8 }, contexto: { usados: 150_000, max: 200_000 }, autocompact: EXPERIMENTO, agora: ANTES_DO_PASSE }).acao, "criar-condutora");
+});

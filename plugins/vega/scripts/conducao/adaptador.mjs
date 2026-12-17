@@ -733,7 +733,7 @@ function funcao(v, onde) {
 }
 
 const OBRIGATORIOS_DO_CODIGO = Object.freeze(["plano", "publicacao", "caminhosProtegidos", "telasProtegidasDosSteps", "foraDasTelasDosSteps", "carimbo", "ci"]);
-const OPCIONAIS_DO_CODIGO = Object.freeze(["marcasDeRodadas", "alcanceDosHooks", "fechamentoDoCiclo", "capacidade", "esperandoAVez", "caminhosQuePerguntam", "respostasDasParadas", "definemAParada", "etapasDoPlanejamento", "derivadoDaTask", "migracoes"]);
+const OPCIONAIS_DO_CODIGO = Object.freeze(["marcasDeRodadas", "alcanceDosHooks", "fechamentoDoCiclo", "capacidade", "esperandoAVez", "caminhosQuePerguntam", "respostasDasParadas", "definemAParada", "etapasDoPlanejamento", "derivadoDaTask", "migracoes", "contextoDaSessao"]);
 // Nome antigo → nome novo (HN-29 T41): lido até a migração dos adaptadores na F5.
 const NOMES_ANTIGOS_DO_CODIGO = Object.freeze([
   ["caminhosClinicos", "caminhosProtegidos"],
@@ -795,6 +795,10 @@ function comNomesNovos(c, onde) {
  * conducao-conserto-de-migration-do-ciclo, 10/12/2026: os globs das migrations
  * do projeto, para o caso `conserto-de-migration-do-ciclo` do `trazer`;
  * default `[]`, e todo caminho clínico fora dos Outputs pergunta);
+ * `contextoDaSessao` (hotfix conducao-arvore-pronta, 17/12/2026: a função que
+ * devolve `{ usados, origem }` do transcript local da sessão que chama, que o
+ * verbo `maestra` usa no lugar do `--contexto` atrasado pela compactação;
+ * default `null`, e vale o `--contexto`);
  * [fora do `default`] `registrosDeHook` (VEGA-39 T12, `consentimento-registros-declarados-por-host-pos-mescla`:
  * onde cada host registra hook e configuração, `[{ host, globs }]` — o teste
  * estrutural dos registros lê daqui em vez de ter a lista dentro dele; os globs
@@ -837,6 +841,7 @@ export function validarCodigo(bruto, onde = "código do adaptador") {
   const capacidade = c.capacidade === undefined ? null : funcao(c.capacidade, `${onde}.capacidade`);
   const esperandoAVez = c.esperandoAVez === undefined ? null : funcao(c.esperandoAVez, `${onde}.esperandoAVez`);
   const respostasDasParadas = c.respostasDasParadas === undefined ? null : funcao(c.respostasDasParadas, `${onde}.respostasDasParadas`);
+  const contextoDaSessao = c.contextoDaSessao === undefined ? null : funcao(c.contextoDaSessao, `${onde}.contextoDaSessao`);
   const definemAParada = c.definemAParada === undefined ? null : lista(c.definemAParada, `${onde}.definemAParada`);
   const derivadoDaTask = c.derivadoDaTask === undefined ? null : funcao(c.derivadoDaTask, `${onde}.derivadoDaTask`);
   const migracoes = c.migracoes === undefined ? Object.freeze([]) : lista(c.migracoes, `${onde}.migracoes`);
@@ -864,6 +869,7 @@ export function validarCodigo(bruto, onde = "código do adaptador") {
     fechamentoDoCiclo,
     capacidade,
     esperandoAVez,
+    contextoDaSessao,
     respostasDasParadas,
     definemAParada,
     etapasDoPlanejamento,
@@ -1097,6 +1103,42 @@ export function capacidadeDoProjeto(repo) {
   if (!r || typeof r !== "object" || !Number.isInteger(r.filhasNovas) || r.filhasNovas < 0 || (r.texto !== undefined && typeof r.texto !== "string"))
     throw new ErroAdaptador(`capacidade: esperado null ou { filhasNovas: inteiro >= 0, texto? } (veio ${JSON.stringify(r)?.slice(0, 80)})`, "capacidade-ilegivel");
   return Object.freeze({ filhasNovas: r.filhasNovas, texto: r.texto ?? null });
+}
+
+/**
+ * O contexto da sessão que chama, pela `contextoDaSessao()` do código do adaptador (hotfix
+ * conducao-arvore-pronta): o transcript local do host, que não atrasa depois da compactação como o
+ * número do painel de sessões. `{ usados, origem }`; sem a função ou sem transcript ⇒ `null`;
+ * função que lança ou resposta fora da forma ⇒ `{ erro }`. Nos dois últimos casos quem chama fica
+ * com o número que recebeu (o lado seguro), e o `erro` sai na resposta para não sumir calado.
+ * Opcionais na resposta (hotfix maestra-autocompact): `janela`, o tamanho da janela do modelo, que
+ * vence o máximo do `get_session` (com autocompact ele dá a janela do autocompact, não a do modelo);
+ * `autocompact` `{ teto, valeAte }`, o experimento que o projeto registra para a maestra. Campo
+ * opcional fora da forma é descartado, e o verbo fica sem ele.
+ */
+export function contextoDaSessaoDoProjeto(repo) {
+  let ler;
+  try {
+    ler = codigoDoAdaptador(repo).contextoDaSessao;
+  } catch (e) {
+    return { erro: `código do adaptador: ${e?.message ?? String(e)}` };
+  }
+  if (!ler) return null;
+  try {
+    const r = ler();
+    if (r === null || r === undefined) return null;
+    if (!(Number.isSafeInteger(r.usados) && r.usados > 0)) return { erro: `resposta fora da forma (${JSON.stringify(r)?.slice(0, 80)})` };
+    const a = r.autocompact;
+    const autocompact = a && Number.isSafeInteger(a.teto) && a.teto > 0 && typeof a.valeAte === "string" && Number.isFinite(Date.parse(a.valeAte)) ? { teto: a.teto, valeAte: a.valeAte } : null;
+    return {
+      usados: r.usados,
+      origem: typeof r.origem === "string" ? r.origem : null,
+      ...(Number.isSafeInteger(r.janela) && r.janela > 0 ? { janela: r.janela } : {}),
+      ...(autocompact ? { autocompact } : {}),
+    };
+  } catch (e) {
+    return { erro: e?.message ?? String(e) };
+  }
 }
 
 /**

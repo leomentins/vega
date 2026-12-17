@@ -1802,3 +1802,27 @@ export function acaoDaAposentadoria(parada, consulta, { decisoes = [] } = {}) {
     parada: resto,
   };
 }
+
+/**
+ * Tempo de vida do cache de prompt da conversa principal, em minutos (
+ * 5 com `FORCE_PROMPT_CACHING_5M` = `"1"` na configuração em vigor, 60 sem ela
+ * (conversa principal com assinatura). `env` é o ambiente da sessão.
+ */
+export function ttlDoCacheMin(env = {}) {
+  return String(env?.FORCE_PROMPT_CACHING_5M ?? "") === "1" ? 5 : 60;
+}
+
+/**
+ * A maestra dorme com o contexto como está ou o compacta antes? Espera maior que o tempo de
+ * vida do cache ⇒ o cache expira dormindo e o acordar reescreve o contexto inteiro: compacta
+ * antes (`compactar`). Espera dentro do tempo ⇒ `seguir`. Pura; `esperaPrevistaMin` é o maior
+ * prazo (`prazoMin`) das filhas em curso; sem número válido, `seguir` (nada medido, nada a mudar).
+ * `contexto` é reservado para o tamanho do contexto vivo e hoje não decide.
+ */
+export function antesDeDormir({ esperaPrevistaMin, ttlMin, contexto = null } = {}) {
+  void contexto;
+  const espera = Number(esperaPrevistaMin);
+  const ttl = Number(ttlMin);
+  if (!Number.isFinite(espera) || !Number.isFinite(ttl) || espera <= 0) return "seguir";
+  return espera > ttl ? "compactar" : "seguir";
+}

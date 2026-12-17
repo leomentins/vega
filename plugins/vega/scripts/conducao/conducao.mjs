@@ -165,6 +165,9 @@
  *      aviso atual `T<k>-FALHA pergunta <nonce>` da tentativa (o do origin; o visto pela espera só com o origin ilegível; sha no trailer
  *      `Conducao-Aviso`); sem ele sai `perguntar pergunta-sem-aviso` sem gravar. Tentativa já marcada com
  *      outra coberta sai `perguntar coberta-diverge-da-marca`: a marca não se reclassifica
+ *   antes-de-dormir --espera-min <n>
+ *      `decisao` = `compactar` | `seguir`: compacta quando a espera passa do tempo de vida do cache
+ *      (5 min com FORCE_PROMPT_CACHING_5M=1 no ambiente da sessão, 60 sem ela)
  *   empurrar-copia
  *   esperar-filha T<k> --tentativa <n> --teto-chamador-min <n> [--max-min 4] [--intervalo-s 30] [--desde <sha>] [--aviso-tratado <linha>]
  *      `--desde`: a ponta já vista não conta como `andou`; `--aviso-tratado`: o aviso com essa linha
@@ -186,6 +189,8 @@
  *      tentativa em voo, trazida sem conferência nem filha viva da entrada). Em passagem, `abrir` e
  *      `registrar-conferencia --publicacao feita` recusam (`em-passagem`) até a herdeira confirmar
  *      (`Conducao: F<n> passagem confirmada`, VEGA-37 T16) ou a anterior desistir
+ *      O verbo refaz o `proximo` e, se ele emite `passar` de outra fase que a pedida, recusa
+ *      (`passar-fase-trocada`): o rótulo da passagem é a fase de quem sai
  *   desistir-da-passagem F<n> [--motivo <texto>]
  *      `Conducao: F<n> passagem desistida`: a anterior sai de "em passagem" e segue dona
  *   desanexar-ramo | confirmar-passagem | retomar-da-passagem --nonce <x> --entrada <json|arquivo>
@@ -313,6 +318,8 @@ import {
   TEXTO_DA_CALIBRACAO,
   acaoDaAposentadoria,
   instanciaDaParada,
+  antesDeDormir,
+  ttlDoCacheMin,
 } from "./regras.mjs";
 import {
   TRAILER_REPLANO_MOTIVO,
@@ -704,7 +711,9 @@ export function contextoDoProximo({ ciclo, head, plano, planoBlob, planoHead, pl
       tasksQueMudaramDeClasse,
       textoDaProximaSessao,
       textoDoFechamento,
-      textoDaHerdeira,
+      // A árvore da herdeira nasce sem o que o `adotar` dá (hotfix conducao-arvore-pronta): o
+      // texto manda adotá-la logo depois do trazer-ramo, com as reservas que a árvore anterior gravou.
+      textoDaHerdeira: (o) => textoDaHerdeira({ ...o, adotar: repo ? adotarDaHerdeira(repo, ciclo, o?.trazer?.ramo ?? null) : null }),
       prazoConfirmacaoMin: BOTOES.prazoConfirmacaoPassagemMin,
       fechamentoDoCiclo: () => fechamentoDoProjeto(repo),
       casoDeConferencia,
@@ -852,6 +861,19 @@ export function comPassosDoRamo(decidida, { ramo, temCi, entrada = {}, niveis = 
 }
 
 /**
+ * `passar F<n>`: o rótulo da passagem é a fase de quem sai. Refaz o `proximo` com a
+ * mesma entrada e, quando ele emite `passar`, recusa fase diferente da da ação
+ * (`passar F3` sobre `passar F2` gravava "F3 em passagem" e a herdeira repetia a
+ * passagem). Outra ação emitida não é julgada aqui: a fronteira limpa é de `gitConducao.passar`.
+ */
+export function conferirFaseDoPassar({ repo, ciclo, fase, entrada }) {
+  if (!fase) return;
+  const p = proximo({ repo, ciclo, entrada });
+  if (p.acao === "passar" && p.fase !== fase)
+    throw new ErroPlano("passar-fase-trocada", `o proximo emite passar ${p.fase} (a fase de quem sai; seguinte ${p.faseSeguinte}), não passar ${fase}: rode passar ${p.fase}`);
+}
+
+/**
  * `empurrar-ramo --nonce <x>` (VEGA-37 T9): não confia em quem chama — refaz o
  * `proximo` e só empurra quando ele devolve `empurrar-ramo` com o mesmo nonce
  * (o nonce leva o HEAD: o HEAD conferido é o que o `proximo` viu). As cercas
@@ -869,6 +891,28 @@ export function empurrarRamo({ repo, ciclo, nonce: n, ...opcoes }) {
 
 /** Raiz do plugin que carrega a skill e os verbos da condução (`<raiz>/scripts/conducao/`). */
 const RAIZ_DOS_VERBOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+/**
+ * O plugin pelo caminho relativo à raiz do repositório que o abriga,
+ * ou `null` quando ele mora fora de um repositório. O texto que uma sessão NOVA executa aponta o plugin
+ * pela árvore dela (`<árvore>/<relativo>`), nunca pela de quem a cria: a árvore da maestra é de sessão e
+ * não segue a main, então o código dela destoa do adaptador do ramo que a nova adota.
+ */
+export function relativoDoPlugin(raiz = RAIZ_DOS_VERBOS) {
+  for (let d = raiz; ; d = path.dirname(d)) {
+    if (existsSync(path.join(d, ".git"))) {
+      const rel = path.relative(d, raiz);
+      return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.split(path.sep).join("/") : null;
+    }
+    if (path.dirname(d) === d) return null;
+  }
+}
+
+/** A raiz do plugin vista da árvore da sessão que nasce (`arvore`: caminho ou `<árvore>`); absoluta se o plugin não mora num repositório. */
+export function raizDoPluginNaArvore(arvore) {
+  const rel = relativoDoPlugin();
+  return rel ? `${arvore}/${rel}` : RAIZ_DOS_VERBOS;
+}
 
 // ── a ordem da troca (VEGA-37 T16, D-VEGA37-18, D-VEGA37-19) ────────────────
 //
@@ -1011,28 +1055,65 @@ export function resumoDaPassagem(repo, ciclo, marcas, { lerPosse = gitConducao.l
  * Em 3 níveis (VEGA-20 T37) a inscrição é da maestra: o texto não manda a
  * herdeira se inscrever, nem diz que a anterior soltou.
  */
-export function textoDaHerdeira({ ciclo, fase, sessao, nota, trazer, niveis: arranjo = 2 }) {
-  const verbos = `node ${RAIZ_DOS_VERBOS}/scripts/conducao/conducao.mjs`;
+export function textoDaHerdeira({ ciclo, fase, sessao, nota, trazer, niveis: arranjo = 2, adotar = null }) {
+  const raiz = raizDoPluginNaArvore("<árvore>");
+  const verbos = `node ${raiz}/scripts/conducao/conducao.mjs`;
   const anterior = sessao ?? "<id da condutora anterior>";
+  const preparar = adotar ? ` ${passoDeAdotarDaHerdeira(ciclo, adotar)}` : "";
+  const coordenadas = linhaDeCoordenadas(conferirCoordenadas(coordenadasDaCondutora(fase)).caminhos);
   if (arranjo === 3)
     return [
-      `Conduzir ${ciclo} — ${fase}, como herdeira da condutora ${anterior}, pela skill ${RAIZ_DOS_VERBOS}/skills/conducao/SKILL.md. <árvore> é o diretório de trabalho desta sessão.`,
-      `1. ${verbos} trazer-ramo --repo <árvore> --ciclo ${ciclo} --ramo ${trazer.ramo ?? "<ramo do ciclo>"} --passagem ${trazer.passagem} --tentativa ${trazer.tentativa} --nonce ${trazer.nonce}`,
+      `Conduzir ${ciclo} — ${fase}, como herdeira da condutora ${anterior}, pela skill ${raiz}/skills/conducao/SKILL.md. <árvore> é o diretório de trabalho desta sessão.`,
+      `1. ${verbos} trazer-ramo --repo <árvore> --ciclo ${ciclo} --ramo ${trazer.ramo ?? "<ramo do ciclo>"} --passagem ${trazer.passagem} --tentativa ${trazer.tentativa} --nonce ${trazer.nonce}${preparar}`,
       `2. ${verbos} proximo --repo <árvore> --ciclo ${ciclo} e seguir passar-posse. O passar-posse vai pelo verbo de posse que a página do projeto nomeia (campo pagina da declaração), com o lock_id e a época da ação; a época sobe nessa escrita. A inscrição na proposta é da maestra o ciclo inteiro: nunca subscribe_pr_activity nem unsubscribe_pr_activity aqui; a linha CI <sha8> <estado> que ela manda só acorda, e o veredito é o do gh pelo ci do proximo.`,
       `Canal e contador: fale com o operador pelo "Canal do operador" que a nota de passagem diz em Ponteiros (relé por send_message, com recibo, quando é o caso; nunca só nesta sessão se ele não a vê), e numere a próxima decisão pela "Próxima decisão" dela, sem recomeçar.`,
       `3. Depois do passar-posse, rotina de partida, nesta ordem e só com o git, o estado do harness e a nota (nunca a conversa da anterior): pré-voo (${verbos} pre-voo --repo <árvore> --ciclo ${ciclo} --herdeira; exit 1 ⇒ cada falha ao operador e parar) · estado pelo git (${verbos} retomar --repo <árvore> --ciclo ${ciclo}: tasks, avisos das operárias, CI da proposta) · a nota de passagem ${nota ?? "(campo nota do retomar)"} · a lista de tasks da fase no canonico.`,
       `4. ${verbos} proximo --repo <árvore> --ciclo ${ciclo} --entrada '{"anterior":{"sessao":"${anterior}","estado":"<estado no get_session>"}}' e seguir a ação: confirmar-passagem.`,
       `5. Depois do confirmar-passagem, seguir o laço do proximo da skill na fase herdada (${fase}), chamando ${verbos} proximo --repo <árvore> --ciclo ${ciclo} --entrada <arquivo> a cada ação, com a entrada montada pela §2 da skill (filhas, agora, ci, proposta, aprovacoes, sessaoMaestra), somando anterior (sessao ${anterior}, estado no get_session) enquanto a anterior não for desmontada: primeiro o arquivar-anterior (archive_session de ${anterior}, que já parou; somar o nonceArquivar executado em anterior.arquivamentos), depois o desmontar-anterior, que o proximo emite quando o get_session dá a anterior arquivada; depois as ações da fase, até o encerrar-sessao ou o fechar-ciclo, ou até uma pergunta ao operador.`,
-    ].join("\n");
+    ].concat(coordenadas ?? []).join("\n");
   return [
-    `Conduzir ${ciclo} — ${fase}, como herdeira da condutora ${anterior}, pela skill ${RAIZ_DOS_VERBOS}/skills/conducao/SKILL.md. <árvore> é o diretório de trabalho desta sessão.`,
-    `1. ${verbos} trazer-ramo --repo <árvore> --ciclo ${ciclo} --ramo ${trazer.ramo ?? "<ramo do ciclo>"} --passagem ${trazer.passagem} --tentativa ${trazer.tentativa} --nonce ${trazer.nonce}`,
+    `Conduzir ${ciclo} — ${fase}, como herdeira da condutora ${anterior}, pela skill ${raiz}/skills/conducao/SKILL.md. <árvore> é o diretório de trabalho desta sessão.`,
+    `1. ${verbos} trazer-ramo --repo <árvore> --ciclo ${ciclo} --ramo ${trazer.ramo ?? "<ramo do ciclo>"} --passagem ${trazer.passagem} --tentativa ${trazer.tentativa} --nonce ${trazer.nonce}${preparar}`,
     `2. ${verbos} proximo --repo <árvore> --ciclo ${ciclo} e seguir passar-posse e inscrever-na-proposta. O passar-posse vai pelo verbo de posse que a página do projeto nomeia (campo pagina da declaração), com o lock_id e a época da ação; a época sobe nessa escrita.`,
     `Canal e contador: fale com o operador pelo "Canal do operador" que a nota de passagem diz em Ponteiros (relé por send_message, com recibo, quando é o caso; nunca só nesta sessão se ele não a vê), e numere a próxima decisão pela "Próxima decisão" dela, sem recomeçar.`,
     `3. Depois do passar-posse, rotina de partida, nesta ordem e só com o git, o estado do harness e a nota (nunca a conversa da anterior): pré-voo (${verbos} pre-voo --repo <árvore> --ciclo ${ciclo} --herdeira --entrada '{"inscrita":true}'; exit 1 ⇒ cada falha ao operador e parar) · estado pelo git (${verbos} retomar --repo <árvore> --ciclo ${ciclo}: tasks, avisos das operárias, CI da proposta) · a nota de passagem ${nota ?? "(campo nota do retomar)"} · a lista de tasks da fase no canonico.`,
     `4. ${verbos} proximo --repo <árvore> --ciclo ${ciclo} --entrada '{"inscrita":true,"anterior":{"sessao":"${anterior}","estado":"<estado no get_session>"}}' e seguir a ação: inscrever-na-proposta, depois confirmar-passagem.`,
     `5. Depois do confirmar-passagem, seguir o laço do proximo da skill na fase herdada (${fase}), chamando ${verbos} proximo --repo <árvore> --ciclo ${ciclo} --entrada <arquivo> a cada ação, com a entrada montada pela §2 da skill (filhas, agora, ci, proposta, aprovacoes, sessaoMaestra), somando inscrita: true e anterior (sessao ${anterior}, estado no get_session) enquanto a anterior não for desmontada: primeiro o arquivar-anterior (archive_session de ${anterior}, que já soltou a inscrição e parou; somar o nonceArquivar executado em anterior.arquivamentos), depois o desmontar-anterior, que o proximo emite quando o get_session dá a anterior arquivada; depois as ações da fase, até o encerrar-sessao ou o fechar-ciclo, ou até uma pergunta ao operador.`,
-  ].join("\n");
+  ].concat(coordenadas ?? []).join("\n");
+}
+
+/**
+ * O que a herdeira passa ao `adotar` da árvore dela (hotfix conducao-arvore-pronta, 17/12/2026):
+ * a árvore da sessão nasce sem `.husky/_`, sem `node_modules` e sem os artefatos da lane do
+ * substrato, e o primeiro commit da condução caía no pre-commit (medido no NEXS-33). O slug sai do
+ * ramo da passagem; banda e lane, do marcador que a árvore anterior (`repo`) gravou ao adotar —
+ * o `adotar` relê a reserva do ciclo, não cria outra. Ciclo sem ramo, ou projeto que não declara
+ * posse (o consumidor, sem os verbos de árvore) ⇒ `null`: o texto segue sem o passo.
+ */
+export function adotarDaHerdeira(repo, ciclo, ramo) {
+  try {
+    if (adaptador.modoDoCiclo(repo, ciclo).semRamo) return null;
+  } catch {
+    return null;
+  }
+  if (!projetoDeclaraPosse(repo)) return null;
+  const reservas = reservasDaArvore(repo, ciclo);
+  const prefixo = `ciclo-${ciclo}-`;
+  return {
+    slug: ramo && ramo.startsWith(prefixo) ? ramo.slice(prefixo.length) : null,
+    lane: Boolean(reservas?.lane),
+    migracao: Boolean(reservas?.banda),
+    conferirReservas: reservas === null,
+  };
+}
+
+/** O passo do `adotar` no texto da herdeira, colado ao trazer-ramo (antes do passar-posse e do pré-voo). */
+export function passoDeAdotarDaHerdeira(ciclo, { slug = null, lane = false, migracao = false, conferirReservas = false } = {}) {
+  const flags = [slug ? ` --slug ${slug}` : "", migracao ? " --migracao" : "", lane ? " --lane" : ""].join("");
+  const reservas = conferirReservas
+    ? ` Antes, estado.mjs lane ler --eixo migration e --eixo substrato: o ciclo ${ciclo} com banda ⇒ --migracao, com lane ⇒ --lane.`
+    : "";
+  return `Logo depois, na mesma <árvore>, pelo verbo de árvore que a página do projeto nomeia: arvore.mjs adotar --ciclo ${ciclo}${flags} — prepara a árvore como a da anterior (gate de commit, dependências e, com --lane, os artefatos da lane do substrato), relendo as reservas do ciclo sem criar outra.${reservas} Saída ≠ 0 ⇒ ao operador e parar.`;
 }
 
 // ── níveis da condução (hotfix vega-conducao-niveis; lógica pura em niveis.mjs) ──
@@ -1108,11 +1189,25 @@ export function pedirHerdeira({ repo, ciclo, nonce: n, entrada }) {
  * verbo solta o ramo da árvore da maestra antes de devolver a ação
  * (`soltarParaAPrimeira`; D9c do L4).
  */
-export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = null, anterior = null, ordinal = 1, registro = null, herdeira = null, compactou = false, lerPergunta = null }) {
+export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = null, anterior = null, ordinal = 1, registro = null, herdeira = null, compactou = false, lerPergunta = null, lerContextoLocal = null, agora = Date.now() }) {
   if (!sessao || !String(sessao).trim()) throw new ErroPlano("uso", "maestra exige --sessao <id desta sessão>");
   if (!Number.isSafeInteger(ordinal) || ordinal < 1) throw new ErroPlano("uso", `maestra: --ordinal deve ser inteiro ≥ 1, veio ${JSON.stringify(ordinal)}`);
   const lin = niveis.parDeInteiros(linhagem);
-  const ctxt = niveis.parDeInteiros(contexto);
+  // O `context_usage` do get_session atrasa depois da compactação (medido no NEXS-33: 466.610 lidos
+  // contra 165.989 no transcript): o transcript local desta sessão, quando legível, vence o
+  // `--contexto` nos usados (`contexto-local.mjs`). O máximo: a janela do modelo, quando o adaptador
+  // a diz, vence o informado — com autocompact o `get_session` dá a janela do autocompact (500k
+  // medido, contra 1M do modelo), e o corte cairia sobre ela, um corte duplo (hotfix maestra-autocompact).
+  const informado = niveis.parDeInteiros(contexto);
+  const lido = typeof lerContextoLocal === "function" ? lerContextoLocal() : adaptador.contextoDaSessaoDoProjeto(repo);
+  const local = lido && Number.isSafeInteger(lido.usados) ? lido : null;
+  const ctxt = informado && local ? [local.usados, local.janela ?? informado[1]] : informado;
+  const erroLocal = lido?.erro ? { erroDoTranscript: lido.erro } : {};
+  const contextoLido = local
+    ? { informado: informado ? informado[0] : null, transcript: local.usados, origem: local.origem, fonte: informado ? "transcript" : null, ...(local.janela ? { janela: local.janela, maxInformado: informado ? informado[1] : null } : {}) }
+    : informado || lido?.erro
+      ? { informado: informado ? informado[0] : null, transcript: null, fonte: informado ? "get_session" : null, ...erroLocal }
+      : null;
   let lista = [];
   if (registro) {
     try {
@@ -1219,7 +1314,7 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
       origem: lidos.origem,
       detalhe: `o ciclo roda em ${lidos.niveis ?? "nível nenhum escolhido"} (${lidos.origem}): a maestra só existe em 3 níveis — niveis 3 --sim "<texto do operador>" antes`,
     }));
-  const decidida = niveis.decidirMaestra({
+  const decidida = comContextoLido(niveis.decidirMaestra({
     ciclo,
     sessao: String(sessao).trim(),
     linhagem: lin ? { depth: lin[0], limit: lin[1] } : null,
@@ -1231,13 +1326,17 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
     registro: lista,
     atendido,
     raiz: RAIZ_DOS_VERBOS,
+    raizNaArvore: raizDoPluginNaArvore("<árvore>"),
     perguntar: (o) => pergunta.perguntar({ head, ...o }),
     herdeira: herdeira ? escolhaDaHerdeira({ repo, ciclo, pergunta_id: herdeira, ordinal, ler: lerPergunta }) : null,
     compactou: Boolean(compactou) || compactadas.length > 0,
     gasta: Boolean(herdeira) && compactadas.includes(herdeira),
+    // O experimento de autocompact que o projeto registra para a maestra (hotfix maestra-autocompact).
+    autocompact: local?.autocompact ?? null,
+    agora,
     // A herdeira da maestra nasce com o par da regra (D-VEGA40-6), nunca o session_context.model desta sessão.
     parDaMaestra: parDoDespacho({ despacho: despachoDoRepo(repo) }, { papel: "maestra" }),
-  });
+  }), contextoLido);
   // A reserva antes do create_session: só a maestra que a grava cria a condutora deste pedido.
   if (decidida.acao === "criar-condutora" && !criar.primeira) {
     const r = gitConducao.reservarAtendimento({ repo, ciclo, nonce: n, maestra: String(sessao).trim(), base: head });
@@ -1255,6 +1354,12 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
     return comRamo(soltarParaAPrimeira({ repo, ciclo, head, nonce: n, decidida, ramo: ramoDaPrimeira, propria, anexada }));
   }
   return comRamo(decidida);
+}
+
+/** Soma à decisão da maestra de onde veio o contexto que ela usou (o transcript ou o get_session). */
+function comContextoLido(decidida, contextoLido) {
+  if (!contextoLido || !decidida || typeof decidida !== "object") return decidida;
+  return { ...decidida, contextoLido };
 }
 
 /**
@@ -1503,11 +1608,14 @@ export function textoDaProximaSessao({ ciclo, fase, repo, sessao, peloCiclo = fa
   // nunca a da maestra, que solta o ramo antes do create_session.
   const arvore = adotar ? "<árvore>" : repo ?? "<worktree do ciclo conduzido>";
   const operador = adaptador.nomeDoOperador(repo);
-  const verbos = `node ${RAIZ_DOS_VERBOS}/scripts/conducao/conducao.mjs`;
+  const raiz = raizDoPluginNaArvore(arvore);
+  // A skill vai num token só (o papel da sessão é lido por `\S*`): sem a árvore conhecida, o marcador.
+  const raizDaSkill = raizDoPluginNaArvore(adotar || !repo ? "<árvore>" : repo);
+  const verbos = `node ${raiz}/scripts/conducao/conducao.mjs`;
   return [
     adotar
-      ? `Conduzir ${ciclo} — ${fase}, pela skill ${RAIZ_DOS_VERBOS}/skills/conducao/SKILL.md. <árvore> é o diretório de trabalho desta sessão: o ramo do ciclo abre nela, nunca na árvore da maestra.`
-      : `Conduzir ${ciclo} — ${fase}, pela skill ${RAIZ_DOS_VERBOS}/skills/conducao/SKILL.md (worktree conduzida: ${arvore}).`,
+      ? `Conduzir ${ciclo} — ${fase}, pela skill ${raizDaSkill}/skills/conducao/SKILL.md. <árvore> é o diretório de trabalho desta sessão: o ramo do ciclo abre nela, nunca na árvore da maestra.`
+      : `Conduzir ${ciclo} — ${fase}, pela skill ${raizDaSkill}/skills/conducao/SKILL.md (worktree conduzida: ${arvore}).`,
     ...(adotar ? passosDeAdotar(ciclo, adotar) : []),
     ...(fase === "planejamento" ? textoDoPlanejamento(ciclo, verbos) : []),
   ]
@@ -1648,7 +1756,8 @@ export function fechamentoDoProjeto(repo = null) {
  */
 export function textoDoFechamento({ ciclo, repo, sessao, conduzidas, exigirEncerramentos, anterior = "maestra anterior", fechamento = fechamentoDoProjeto(repo) }) {
   const arvore = repo ?? "<worktree do ciclo conduzido>";
-  const verbos = `node ${RAIZ_DOS_VERBOS}/scripts/conducao/conducao.mjs`;
+  const raiz = raizDoPluginNaArvore(arvore);
+  const verbos = `node ${raiz}/scripts/conducao/conducao.mjs`;
   const auditar = `${verbos} auditar --repo ${arvore} --ciclo ${ciclo} --ref HEAD --exigir-fases ${conduzidas.join(",")} --exigir-encerramentos ${exigirEncerramentos.join(",")} — diferente de 0 ⇒ parar.`;
   const limpar = `${verbos} limpar --repo ${arvore} --ciclo ${ciclo}`;
   const arquivar = `archive_session da ${anterior} ${sessao ?? "<id da sessão que encerrou>"}`;
@@ -1656,7 +1765,7 @@ export function textoDoFechamento({ ciclo, repo, sessao, conduzidas, exigirEncer
     return [
       `feche o ciclo ${ciclo} numa sessão limpa`,
       `Ciclo conduzido (worktree: ${arvore}); ${arquivar} antes da auditoria.`,
-      `Rodar os verbos da condução por esta árvore (${RAIZ_DOS_VERBOS}):`,
+      `Rodar os verbos da condução por esta árvore (${raiz}):`,
       `- auditoria: ${auditar}`,
       `- limpeza: ${limpar}`,
     ].join("\n");
@@ -1664,7 +1773,7 @@ export function textoDoFechamento({ ciclo, repo, sessao, conduzidas, exigirEncer
     // O `create_session` recusa pedido que abre com `/`: o comando vai numa frase (hotfix conducao-pedido-da-etapa).
     `Rode o ${fechamento} do ${ciclo}.`,
     `Ciclo conduzido (worktree: ${arvore}); ${arquivar} antes do Ato A.`,
-    `Ler o ${fechamento} do projeto e rodar os verbos da condução por esta árvore (${RAIZ_DOS_VERBOS}):`,
+    `Ler o ${fechamento} do projeto e rodar os verbos da condução por esta árvore (${raiz}):`,
     `- Ato A §8.9: ${auditar}`,
     `- Step 10.0: ${limpar}`,
   ].join("\n");
@@ -3465,6 +3574,7 @@ const VERBOS_GIT = new Set([
   "empurrar-copia",
   "limpar",
   "esperar-filha",
+  "antes-de-dormir",
   "encerrar-sessao",
   "herdar-autorizacao",
   "empurrar-ramo",
@@ -3503,7 +3613,7 @@ function verboDeGit(verbo, resto, { repo, ciclo }) {
     case "autorizar-ciclo":
       return gitConducao.autorizarCiclo({ repo, ciclo, fase: resto.find((a) => /^F\d{1,2}$/.test(a)), sim: flag(resto, "--sim"), pergunta: flag(resto, "--pergunta") ?? null, maestra: flag(resto, "--maestra") ?? null });
     case "resposta-da-maestra":
-      return gitConducao.respostaDaMaestra({ repo, pergunta: flag(resto, "--pergunta"), maestra: flag(resto, "--maestra") });
+      return gitConducao.respostaDaMaestra({ repo, ciclo, pergunta: flag(resto, "--pergunta"), maestra: flag(resto, "--maestra") });
     case "abrir": {
       // P19 do ATRM-51: a filha nasce no modo de permissão da maestra, e o
       // `create_session` recusa modo mais permissivo que o de quem chama. Fora
@@ -3624,6 +3734,15 @@ function verboDeGit(verbo, resto, { repo, ciclo }) {
         ...(intervaloS === undefined ? {} : { intervaloS }),
       });
     }
+    case "antes-de-dormir": {
+      // `compactar` | `seguir` — a maestra o roda no fim do turno, antes de esperar.
+      const espera = flag(resto, "--espera-min");
+      if (espera === undefined || !/^\d+$/.test(espera)) throw new ErroPlano("uso", `antes-de-dormir exige --espera-min <inteiro>, veio ${JSON.stringify(espera ?? null)}`);
+      // A configuração em vigor chega à sessão como variável de ambiente.
+      const env = process.env;
+      const ttlMin = ttlDoCacheMin(env);
+      return { acao: "antes-de-dormir", ciclo, esperaPrevistaMin: Number(espera), ttlMin, decisao: antesDeDormir({ esperaPrevistaMin: Number(espera), ttlMin }) };
+    }
     case "herdar-autorizacao":
       return herdarAutorizacao({ repo, ciclo, fase: resto.find((a) => /^F\d{1,2}$/.test(a)), nonce: flag(resto, "--nonce") });
     case "empurrar-ramo":
@@ -3646,6 +3765,7 @@ function verboDeGit(verbo, resto, { repo, ciclo }) {
       const filhas = Array.isArray(entrada.valor.filhas) ? entrada.valor.filhas : [];
       // Caixa normalizada como no `proximo` (`estadoDaFilha`): `archived` do get_session é arquivada.
       const vivas = filhas.filter((f) => estadoDaFilha(f.estado) !== "ARCHIVED").map((f) => f.sessao ?? f.task ?? "?");
+      conferirFaseDoPassar({ repo, ciclo, fase, entrada: entrada.valor });
       const estado = estadoDasTasks(lerMarcas(repo, "HEAD", ciclo), lerRefsLocais(repo, ciclo), gitConducao.lerTrazidas(repo, ciclo));
       const r = gitConducao.passar({ repo, ciclo, fase, corpo, emVoo: [...estado.emVoo.values()], trazidas: [...estado.trazidas.values()], vivas });
       // Ao entrar em passagem a anterior desanexa o ramo e fica com a posse (VEGA-37 T16): a herdeira o traz.

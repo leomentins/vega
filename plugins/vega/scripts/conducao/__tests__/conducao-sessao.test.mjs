@@ -19,6 +19,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { SECOES_DA_NOTA } from "../git-conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
@@ -581,4 +582,41 @@ test("plano autorizado uma vez com task depois do fechamento nao pergunta fase-r
     const p = a.proximo(entrada);
     assert.notEqual(p.motivo, "fase-reaberta-sem-fechamento", JSON.stringify(p));
   }
+});
+
+// ── passar: o rótulo da passagem é a fase de quem sai ────────────────────────
+
+const NOTA_NO_MOLDE = SECOES_DA_NOTA.map((x) => `## ${x}\n\ntexto de ${x}\n`).join("\n");
+
+/** F1 encerrada (com `Conducao-Depois: passar`) e a nota de passagem num arquivo: o `proximo` emite `passar F1`. */
+function fronteiraDePassagem(t) {
+  const a = ambiente(t);
+  const n = a.proximo({ ci: { sha: a.head(), veredito: "verde", run: 7 } });
+  assert.equal(n.acao, "encerrar-sessao");
+  assert.equal(a.cli("encerrar-sessao", "--fase", "F1", "--nonce", n.nonce).status, 0);
+  const p = a.proximo({ ci: { sha: a.head(), veredito: "verde", run: 7 } });
+  const nota = path.join(a.dir, "..", "nota-passagem.md");
+  writeFileSync(nota, NOTA_NO_MOLDE);
+  return { a, p, nota };
+}
+
+test("passar com a fase trocada da emitida pelo proximo recusa e nada grava", (t) => {
+  const { a, p, nota } = fronteiraDePassagem(t);
+  assert.equal(p.acao, "passar");
+  assert.equal(p.fase, "F1");
+  assert.equal(p.faseSeguinte, "F2");
+  const antes = a.head();
+  const r = a.cli("passar", "F2", "--nota", nota);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /passar-fase-trocada/);
+  assert.match(r.stderr, /rode passar F1/);
+  assert.equal(a.head(), antes, "nenhuma marca gravada");
+});
+
+test("passar com a fase que o proximo emitiu grava a passagem com o rótulo da fase de quem sai", (t) => {
+  const { a, p, nota } = fronteiraDePassagem(t);
+  assert.equal(p.acao, "passar");
+  const r = a.cli("passar", p.fase, "--nota", nota);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(a.g("log", "-1", "--format=%s"), "Conducao: F1 em passagem");
 });

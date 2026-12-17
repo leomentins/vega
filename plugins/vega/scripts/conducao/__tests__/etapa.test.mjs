@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { validarCodigo } from "../adaptador.mjs";
-import { pedidoDaEtapa } from "../etapa.mjs";
+import { coordenadasDaEtapa, pedidoDaEtapa } from "../etapa.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
@@ -167,4 +167,47 @@ test("validarCodigo: forma das etapas", () => {
     () => validarCodigo({ ...base, etapasDoPlanejamento: [{ ...boa, empurra: true }, { ...boa, id: "b", empurra: true }] }),
     /só uma etapa empurra/,
   );
+});
+
+// Hotfix etapa-coordenadas-e-esforco (17/12/2026): o pedido leva a linha `Coordenadas:` e a saída o `effort` da régua de despacho.
+const ESCADA = ["low", "medium", "high"];
+const DESPACHO = {
+  hostDaConducao: "h1",
+  especies: {},
+  tipoPorClasse: {},
+  escadaDoHost: () => ({ mecanico: { model: "m-barato", effort: ESCADA }, parecer: { model: "m-medio", effort: ESCADA }, critico: { model: "m-forte", effort: ESCADA } }),
+};
+
+test("etapa: o pedido traz a linha Coordenadas, no fim, sem tirar a marca do guard de repasse", () => {
+  const o = rodar("revisar-esboco", "--ciclo", "TESTE-9-algo").json;
+  const linhas = o.pedido.split("\n");
+  assert.ok(linhas.some((l) => /^Coordenadas: estrago=desfaz_no_git\/ramo_do_ciclo · etapa=planejamento\/write_plan · quem_decide=engenharia\/operador_da_sessao · o_que_toca=harness$/.test(l)), o.pedido);
+  assert.match(o.pedido, /^Rode o \S+ do \S+\.\n\nContrato de retorno \(a sessão que te criou é @parent; fale com ela por send_message\):\n/);
+});
+
+test("etapa: as coordenadas seguem o comando (esboço, plano, revisão do plano)", () => {
+  assert.equal(coordenadasDaEtapa("/draft-review").etapa, "desenho/esboco");
+  assert.equal(coordenadasDaEtapa("/write-plan").etapa, "planejamento/write_plan");
+  assert.equal(coordenadasDaEtapa("/plan-review").etapa, "planejamento/plan_review");
+});
+
+test("etapa: o effort vem da régua de despacho, nunca inventado", () => {
+  const arvore = arvoreNoRamo("ciclo-C");
+  const critico = pedidoDaEtapa({ repo: RAIZ, ciclo: "C", etapa: "revisar-esboco", arvore, ramo: "ciclo-C", despacho: DESPACHO });
+  assert.ok(ESCADA.includes(critico.effort), String(critico.effort));
+  const parecer = pedidoDaEtapa({ repo: RAIZ, ciclo: "C", etapa: "revisar-plano", rodada: 1, arvore, ramo: "ciclo-C", despacho: DESPACHO });
+  assert.ok(ESCADA.includes(parecer.effort));
+  const herda = pedidoDaEtapa({ repo: RAIZ, ciclo: "C", etapa: "escrever-plano", arvore, ramo: "ciclo-C", despacho: DESPACHO });
+  assert.equal(herda.effort, null);
+  const sem = pedidoDaEtapa({ repo: RAIZ, ciclo: "C", etapa: "revisar-esboco", arvore, ramo: "ciclo-C", despacho: null });
+  assert.equal(sem.effort, null);
+  assert.match(sem.avisoDoDespacho, /despachoDoProjeto/);
+});
+
+test("etapa que empurra: o pedido manda carimbar antes do push; a que não empurra, não", () => {
+  const empurra = rodar("revisar-plano", "--ciclo", "TESTE-9-algo").json;
+  assert.match(empurra.pedido, /Antes de empurrar, carimbe o último commit que não seja só prosa/);
+  assert.match(empurra.pedido, /nunca à mão/);
+  const nao = rodar("revisar-esboco", "--ciclo", "TESTE-9-algo").json;
+  assert.doesNotMatch(nao.pedido, /carimbe/);
 });

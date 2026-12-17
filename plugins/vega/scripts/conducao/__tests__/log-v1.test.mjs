@@ -8,6 +8,7 @@ import path from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { lerAdaptador } from "../adaptador.mjs";
+import { MANDATO_DO_PAPEL } from "../../pergunta/forma.mjs";
 import {
   ARQUIVO_DO_ESQUEMA,
   ATRIBUTOS,
@@ -77,6 +78,11 @@ describe("esquema v1", () => {
     const doEsquema = Object.keys(ESQUEMA.$defs.evento.properties.atributos.properties).sort();
     assert.deepEqual(doEsquema, [...ATRIBUTOS, "nonces"].sort());
     assert.equal(ESQUEMA.$defs.evento.properties.atributos.additionalProperties, false);
+  });
+
+  test("o enum de destinatario do esquema é o vocabulário de papéis da forma da pergunta", () => {
+    const doEsquema = [...ESQUEMA.$defs.evento.properties.atributos.properties.destinatario.enum].sort();
+    assert.deepEqual(doEsquema, Object.keys(MANDATO_DO_PAPEL).sort());
   });
 
   test("o esquema só usa palavras-chave que o validador sem ajv confere", () => {

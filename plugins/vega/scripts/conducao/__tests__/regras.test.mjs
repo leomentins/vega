@@ -637,3 +637,14 @@ test("regraAbrir — a pergunta da troca de modelo que a regra devolve sobe na a
   assert.equal(sem.perguntasDeModelo, undefined, "sem pergunta da regra, a ação não leva nenhuma");
   assert.ok(sem.tarefas.every((x) => x.perguntaDeModelo === undefined));
 });
+
+test("antes de dormir compacta quando a espera passa do tempo de vida do cache", () => {
+  const { antesDeDormir, ttlDoCacheMin } = regras;
+  assert.equal(ttlDoCacheMin({ FORCE_PROMPT_CACHING_5M: "1" }), 5, "com a flag, o cache vive 5 min");
+  assert.equal(ttlDoCacheMin({}), 60, "sem a flag, 60 min");
+  assert.equal(antesDeDormir({ esperaPrevistaMin: 20, ttlMin: 5 }), "compactar", "espera acima do tempo de vida");
+  assert.equal(antesDeDormir({ esperaPrevistaMin: 4, ttlMin: 5 }), "seguir", "espera abaixo");
+  assert.equal(antesDeDormir({ esperaPrevistaMin: 5, ttlMin: 5 }), "seguir", "na borda o cache ainda vale");
+  assert.equal(antesDeDormir({ esperaPrevistaMin: 20, ttlMin: 60 }), "seguir", "com 60 min a mesma espera segue");
+  assert.equal(antesDeDormir({ esperaPrevistaMin: Number.NaN, ttlMin: 5 }), "seguir", "sem espera medida, segue");
+});

@@ -37,7 +37,7 @@
  *
  * Herdeira (VEGA-37 T17, AC-VEGA37-8), com `--herdeira` (exige `--ciclo`): a
  * sessão que herdou a condução por passagem confere, ao lado das quatro do host,
- * as três da partida (`CONFERENCIAS_DA_HERDEIRA`), depois do `passar-posse` e da
+ * as quatro da partida (`CONFERENCIAS_DA_HERDEIRA`), depois do `passar-posse` e da
  * inscrição:
  *
  *   arvore-na-ponta    o HEAD está anexado ao ramo da marca de passagem
@@ -47,6 +47,10 @@
  *   inscricao-feita    `entrada.inscrita` é `true`, ou o projeto não tem proposta,
  *                      ou o ciclo roda em 3 níveis (a inscrição é da maestra, VEGA-20 T37)
  *                      (`ci: false` na declaração, o mesmo modo da T9), com o pulo
+ *   arvore-pronta      a árvore commita com o gate vivo: o diretório de hooks do git
+ *                      tem `pre-commit`, e projeto com `package.json` na raiz tem
+ *                      `node_modules` (hotfix conducao-arvore-pronta: a árvore nova
+ *                      da herdeira caía no pre-commit no primeiro commit)
  *
  * A passagem lida é a aberta no HEAD, ou a que a última `confirmada` confirma.
  *
@@ -71,13 +75,14 @@ import { ErroPlano, lerPlanoNoCommit } from "./ler-plano.mjs";
 import { lerMarcas, niveisDasMarcas } from "./marcas.mjs";
 import * as pergunta from "./pergunta.mjs";
 import { casoDeConferencia } from "./verbos.mjs";
+import { existe as existeDeclaracao, posseDoProjeto } from "../vega/declaracao.mjs";
 
 /** O nome do plugin da condução, como o host o lista (`<nome>@<marketplace>`). */
 export const NOME_DO_PLUGIN = "vega";
 export const PRAZO_MS = 15_000;
 export const CONFERENCIAS = Object.freeze(["plugin-carregado", "instalacao-unica", "ponte-com-restart", "trafego-ligado"]);
 /** As conferências da partida da herdeira (VEGA-37 T17), ao lado das quatro do host. */
-export const CONFERENCIAS_DA_HERDEIRA = Object.freeze(["arvore-na-ponta", "epoca-da-posse", "inscricao-feita"]);
+export const CONFERENCIAS_DA_HERDEIRA = Object.freeze(["arvore-na-ponta", "epoca-da-posse", "inscricao-feita", "arvore-pronta"]);
 /** Marcas do `satisfies` que fazem da tarefa um fechamento ou um gate: pedem julgamento. */
 const MARCAS_DE_JULGAMENTO = Object.freeze(["fechamento-de-fase", "review-gate"]);
 const HOOKS_DO_PLUGIN = path.join(adaptador.RAIZ_DO_PLUGIN, "hooks", "hooks.json");
@@ -484,14 +489,47 @@ function inscricaoFeita(temCi, entrada, arranjo = 2) {
 }
 
 /**
- * As três conferências da partida da herdeira, na ordem de
+ * A árvore commita com o gate vivo (hotfix conducao-arvore-pronta, 17/12/2026): a árvore da
+ * sessão herdeira nasce sem dependências, e o primeiro commit da condução caía no pre-commit
+ * (no NEXS-33, `turbo` ausente) até um install à mão. Confere o que o git roda — o `pre-commit`
+ * no diretório de hooks que ele resolve (`core.hooksPath` incluso) — e, em projeto com
+ * `package.json` na raiz, o `node_modules` que os hooks importam. O remédio é o verbo de árvore
+ * da página do projeto, o mesmo que o texto da herdeira manda rodar depois do trazer-ramo.
+ */
+export function arvorePronta(repo, ciclo = null, { declaraArvore = projetoComVerboDeArvore(repo) } = {}) {
+  const C = "arvore-pronta";
+  // O consumidor (declaração legível sem `posse`) não tem o verbo de árvore: o remédio não existiria.
+  if (!declaraArvore) return conferida(C, "ok", "projeto sem verbo de árvore declarado (pulo)");
+  const remedio = `adotar a árvore pelo verbo de árvore que a página do projeto nomeia (arvore.mjs adotar --ciclo ${ciclo ?? "<id>"}, com --slug e --lane/--migracao do ciclo) e rodar o pré-voo de novo`;
+  const topo = tentarGit(repo, ["rev-parse", "--show-toplevel"]).saida;
+  if (!topo) return conferida(C, "falha", `${repo} não é árvore git`, remedio);
+  const hooks = tentarGit(repo, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"]).saida;
+  const faltas = [];
+  if (!hooks || !existsSync(path.join(hooks, "pre-commit"))) faltas.push(`sem pre-commit em ${hooks || "(diretório de hooks não resolvido)"}: o git commita sem gate, calado`);
+  if (existsSync(path.join(topo, "package.json")) && !existsSync(path.join(topo, "node_modules"))) faltas.push("sem node_modules: os hooks morrem no primeiro commit");
+  if (faltas.length) return conferida(C, "falha", faltas.join(" · "), remedio);
+  return conferida(C, "ok", "gate de commit e dependências presentes");
+}
+
+/** O projeto declara posse, e com ela os verbos de árvore? Sem declaração (o núcleo, os testes) ⇒ `true`. */
+function projetoComVerboDeArvore(repo) {
+  try {
+    if (!repo || !existeDeclaracao(repo)) return true;
+    return Boolean(posseDoProjeto(repo));
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * As quatro conferências da partida da herdeira, na ordem de
  * `CONFERENCIAS_DA_HERDEIRA`. `lerPosse` é o leitor da cerca (o da declaração,
  * ou o do teste); `temCi` é `ci !== false` da declaração.
  */
 export function conferenciasDaHerdeira({ repo, ciclo = null, entrada = {}, temCi = true, lerPosse = lerPosseDaCerca, marcas = lerMarcas(repo, "HEAD", ciclo) }) {
   const p = passagemDaHerdeira(marcas);
   const arranjo = niveisDasMarcas(marcas).niveis ?? 2;
-  return { passagem: p, conferencias: [arvoreNaPonta(repo, p), epocaDaPosse(repo, p, lerPosse, ciclo), inscricaoFeita(temCi, entrada, arranjo)] };
+  return { passagem: p, conferencias: [arvoreNaPonta(repo, p), epocaDaPosse(repo, p, lerPosse, ciclo), inscricaoFeita(temCi, entrada, arranjo), arvorePronta(repo, ciclo)] };
 }
 
 /** A tarefa pede julgamento: fechamento ou review-gate, conferência do operador, ou classe sensível. */

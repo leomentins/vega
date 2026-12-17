@@ -174,8 +174,16 @@ test("herdeira retoma sem ler a conversa da anterior", (t) => {
   assert.equal(pp.acao, "passar-posse", JSON.stringify(pp));
   a.passarPosse({ lock_id: pp.lock_id, epoca: pp.epoca });
 
-  // Pré-voo de herdeira, depois do passar-posse e da inscrição: as três conferências verdes.
-  const pv = conferenciasDaHerdeira({ repo: a.herdeira, ciclo: CICLO, entrada: { inscrita: true }, lerPosse: a.leitor });
+  // A árvore da herdeira sem gate de commit acusa (hotfix conducao-arvore-pronta); com o hook, passa.
+  const semGate = conferenciasDaHerdeira({ repo: a.herdeira, ciclo: CICLO, entrada: { inscrita: true }, lerPosse: a.leitor });
+  assert.equal(semGate.conferencias.find((c) => c.conferencia === "arvore-pronta").estado, "falha");
+  const hooks = path.join(a.herdeira, "..", "hooks-da-herdeira");
+  mkdirSync(hooks, { recursive: true });
+  writeFileSync(path.join(hooks, "pre-commit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  a.g(a.herdeira, "config", "core.hooksPath", hooks);
+
+  // Pré-voo de herdeira, depois do passar-posse e da inscrição: as quatro conferências verdes.
+  const pv =conferenciasDaHerdeira({ repo: a.herdeira, ciclo: CICLO, entrada: { inscrita: true }, lerPosse: a.leitor });
   assert.deepEqual(pv.conferencias.map((c) => c.conferencia), [...CONFERENCIAS_DA_HERDEIRA]);
   for (const c of pv.conferencias) assert.equal(c.estado, "ok", `${c.conferencia}: ${c.encontrado}`);
   assert.equal(pv.passagem.sha, em.sha);

@@ -19,6 +19,12 @@ Um hook do projeto lê, no transcript da própria sessão, o uso da última resp
 
 O aviso traz: janela atual e faixa, papel, crescimento por unidade fechada e por chamada, a projeção de onde a unidade atual fecha e quantas cabem até o teto, e o corte do papel.
 
+## O número da maestra de 3 níveis
+
+A maestra de 3 níveis lê o contexto no `context_usage` do `get_session`, e esse número atrasa depois de uma compactação: ele só se atualiza quando o turno fecha. Medido na maestra do NEXS-33 (17/12/2026): a sessão compactou sozinha às 01:28 UTC (467.785 → 22.415 tokens), e o `get_session` seguiu dando 466.610 de 500.000 enquanto o painel do app dava 158k; o verbo leu o número velho e abriu a pergunta da herdeira sem motivo. No turno seguinte os dois voltaram a bater (165.989).
+
+Por isso, em 3 níveis, o verbo `maestra` lê o transcript local da própria sessão, a mesma fonte do sensor, pela função `contextoDaSessao()` do código do adaptador: a última resposta do modelo, ou o tamanho pós-compactação quando a compactação é a última coisa no transcript. Achado o número, ele vence o `--contexto` nos usados (o máximo segue o informado), e a saída diz `contextoLido.fonte: "transcript"`. Sem a função, sem o transcript ou ilegível, vale o `--contexto`, com `fonte: "get_session"`: nesse caso, logo depois de compactar, o número pode ser o de antes, e a pergunta da herdeira que ele abrir se confere contra o painel antes de subir ao operador.
+
 ## Corte limpo
 
 A unidade é o que o papel fecha sem deixar nada aberto. Com o crescimento médio por unidade (`g`) e o contexto em que a unidade atual começou, a projeção dá onde ela fecha (`fim`) e quantas cabem depois dela até o teto (`⌊(teto − fim) / g⌋`).
@@ -33,7 +39,7 @@ A unidade é o que o papel fecha sem deixar nada aberto. Com o crescimento médi
 | --- | --- | --- | --- |
 | **Condutora de execução** (`F<n>`) e **de fechamento** | o pedido de nascimento (`Conduzir <ciclo> — F<n>, pela skill …`, ou o da herdeira) | task conferida e trazida, nenhuma operária viva, nenhuma pergunta aberta | não compacta nem pede `/clear`: passa o comando à herdeira (`proximo` até a ação `passar`, nota no molde de `nota-de-passagem.md`) |
 | **Condutora de shaping e de planejamento** | o pedido de nascimento da fase | fim de etapa do desenho ou do plano | compacta na fronteira (`/compact`, `write-plan/references/checkpoints.md`); a fase seguinte é a maestra de 3 níveis quem cria (a de planejamento manda `MESCLAR` e para) |
-| **Maestra** (só em 3 níveis) | rodou `conducao.mjs maestra` | uma condutora criada; fronteira limpa é um `PASSAR` recebido, com a condutora que pediu parada | no `PASSAR` seguinte ao corte, o verbo `maestra` pergunta ao operador, e a recomendada é compactar (`/compact`) ou limpar (`/clear`) a própria sessão, que conserva o id e as inscrições de proposta, com a retomada do verbo; a herdeira (`passar-maestra`) é o recurso seguinte, recomendada quando a sessão já compactou no ciclo ou chegou ao teto ([`maestra.md`](maestra.md) §Herdeira) |
+| **Maestra** (só em 3 níveis) | rodou `conducao.mjs maestra` | uma condutora criada; fronteira limpa é um `PASSAR` recebido, com a condutora que pediu parada | no `PASSAR` seguinte ao corte, o verbo `maestra` pergunta ao operador, e a recomendada é compactar (`/compact`) ou limpar (`/clear`) a própria sessão, que conserva o id e as inscrições de proposta, com a retomada do verbo; a herdeira (`passar-maestra`) é o recurso seguinte, recomendada quando a sessão já compactou no ciclo ou chegou ao teto; com experimento de autocompact em vigor, só pergunta no teto dele ([`maestra.md`](maestra.md) §Herdeira) |
 | **Operária** | o contrato no pedido de nascimento | a própria task fechada (commit; carimbo só em gatilho crítico ou publicação; aviso) | fecha a task pelo menor caminho, sem varredura nova; se a projeção passa o teto antes de fechar, para no próximo commit limpo e avisa `T<k>-FALHA janela <nonce>` |
 | **Comum** | o resto | fim de task ou de etapa do pedido | **não recebe aviso** (ruling do operador, 16/11/2026): a sessão fora de condução não é mandada cortar, e quem decide `/compact` ou `/clear` é o operador. No config, `papeis.comum.enabled: false`; apagar a chave volta a avisar |
 

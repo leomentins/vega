@@ -36,6 +36,16 @@ export const PONTEIRO_DA_HERDEIRA = "maestra:herdeira";
 export const TETO_DA_MAESTRA = 0.5;
 
 /**
+ * O experimento de autocompact da maestra (`{ teto, valeAte }`), se vale em `agora`; senão `null`.
+ * Fora da forma ou vencido ⇒ `null`, e a régua de hoje volta sozinha.
+ */
+export function experimentoEmVigor(autocompact, agora = Date.now()) {
+  if (!autocompact || !Number.isSafeInteger(autocompact.teto) || autocompact.teto <= 0) return null;
+  const ate = typeof autocompact.valeAte === "string" ? Date.parse(autocompact.valeAte) : NaN;
+  return Number.isFinite(ate) && Number.isFinite(agora) && agora < ate ? { teto: autocompact.teto, valeAte: autocompact.valeAte } : null;
+}
+
+/**
  * As opções da pergunta da herdeira, byte a byte: o verbo confere o texto da letra escolhida.
  * Compactar ou limpar vêm antes da herdeira (ruling do operador, 10/12/2026, hotfix
  * vega-maestra-compacta-antes-da-herdeira): a mesma sessão conserva o id, com que as condutoras e
@@ -240,6 +250,17 @@ function paraPedido(criar, entrada, perguntar) {
       fase: criar.fase,
       detalhe: "em 3 níveis a maestra responde à condutora que pediu: some sessaoMaestra (o id desta sessão) à entrada e chame o proximo de novo",
     });
+  // O pedinte é a própria maestra: o arquivar-anterior da herdeira arquivaria a maestra (medido no VEGA-40).
+  if (tipo === "herdeira" && de === maestra)
+    return perguntar({
+      acao: "perguntar",
+      nonce: criar.nonce,
+      ciclo: criar.ciclo,
+      head: criar.head,
+      motivo: "pedinte-e-maestra",
+      fase: criar.fase,
+      detalhe: "sessaoMaestra da entrada é o id da própria maestra: quem pede a herdeira é a condutora, e a maestra não passa a si mesma; some o id da condutora (esta sessão) e chame o proximo de novo",
+    });
   return {
     ...criar,
     acao: "pedir-herdeira",
@@ -275,13 +296,15 @@ function comLinhagem(criar, linhagem, perguntar) {
  * `PASSAR`, então a única condutora viva é a que pediu e parou esperando), o registro das
  * condutoras que a anterior criou, e o arquivamento da anterior.
  */
-export function textoDaMaestra({ ciclo, anterior, nonce = null, ordinal, registro = [], raiz, herdeira = null }) {
+export function textoDaMaestra({ ciclo, anterior, nonce = null, ordinal, registro = [], raiz, raizNaArvore = null, herdeira = null }) {
+  // A herdeira nasce na árvore dela: o plugin é o desta árvore, não o da maestra que a cria.
+  if (raizNaArvore) raiz = raizNaArvore;
   const verbos = `node ${raiz}/scripts/conducao/conducao.mjs`;
   const pendente = nonce
     ? `2. ${verbos} maestra --ciclo ${ciclo} --sessao <id desta sessão> --linhagem <depth>/<limit> --contexto <used_tokens>/<max_tokens> --ordinal ${ordinal} --nonce ${nonce} --anterior ${anterior}${herdeira ? ` --herdeira ${herdeira}` : ""}, e executar a ação: criar-condutora (create_session com o texto e o modelo da ação), depois o atender da ação (o verbo que grava o atendimento no origin) e o responder (send_message com a mensagem, trocando <sessão criada> pelo id que o create_session devolveu).`
     : `2. Nenhum pedido pendente: esperar o próximo PASSAR de uma condutora deste ciclo.`;
   return [
-    `Maestra de ${ciclo} (condução em 3 níveis), herdeira da maestra ${anterior}, pela skill ${raiz}/skills/conducao/SKILL.md §Três níveis e ${raiz}/skills/conducao/references/maestra.md.`,
+    `Maestra de ${ciclo} (condução em 3 níveis), herdeira da maestra ${anterior}${raizNaArvore ? ", <árvore> é o diretório de trabalho desta sessão," : ""} pela skill ${raiz}/skills/conducao/SKILL.md §Três níveis e ${raiz}/skills/conducao/references/maestra.md.`,
     `1. get_session desta sessão (sem session_id): lineage (depth/limit) e external_metadata.context_usage (used_tokens/max_tokens).`,
     pendente,
     `3. archive_session da maestra anterior ${anterior}, que parou depois de criar esta sessão; depois, add_repo do repositório que a página do projeto nomeia (campo pagina da declaração), com o acesso que ela diz e sem clonar quando a árvore desta sessão já é cópia dele (a sessão criada por create_session nasce sem repositório, e sem ele a inscrição é recusada); depois, subscribe_pr_activity na proposta do ciclo (a inscrição é da maestra até o fim do ciclo, e só a sessão arquivada a libera).`,
@@ -307,8 +330,13 @@ export function textoDaMaestra({ ciclo, anterior, nonce = null, ordinal, registr
  *   operador roda e o texto da retomada): a maestra cria a condutora pedida, responde, e só então
  *   pede o comando ao operador. Com `ultimaMaestra` quando o corte passou mas a cadeia não comporta
  *   outra maestra: segue nesta sessão, e o aviso oferece compactar ou limpar com a retomada.
+ * - `autocompact` `{ teto, valeAte }` (hotfix maestra-autocompact): o experimento que o projeto
+ *   registra. Enquanto `agora < valeAte`, abaixo do `teto` o corte não vale — a compactação
+ *   automática é o corte —, e `criar-condutora` leva `experimentoAutocompact`, só para o log; no
+ *   teto ou acima (compactar não resolveu), a pergunta volta, recomendando a herdeira. Vencido o
+ *   prazo, nada muda.
  */
-export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce, ordinal = 1, anterior = null, registro = [], atendido = null, corte = CORTE_DA_MAESTRA, raiz, perguntar, herdeira = null, compactou = false, gasta = false, teto = TETO_DA_MAESTRA, parDaMaestra = null }) {
+export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce, ordinal = 1, anterior = null, registro = [], atendido = null, corte = CORTE_DA_MAESTRA, raiz, raizNaArvore = null, perguntar, herdeira = null, compactou = false, gasta = false, teto = TETO_DA_MAESTRA, parDaMaestra = null, autocompact = null, agora = Date.now() }) {
   const l = linhagemValida(linhagem);
   const base = { ciclo, nonce, sessao, ordinal };
   if (!l) return perguntar({ acao: "perguntar", ...base, motivo: "linhagem-ausente", detalhe: "a maestra decide pela linhagem do get_session desta sessão: --linhagem <depth>/<limit>" });
@@ -326,6 +354,8 @@ export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce
     };
   if (criar.tipo === "herdeira" && !criar.de)
     return perguntar({ acao: "perguntar", ...base, motivo: "pedido-sem-pedinte", detalhe: "o pedido de herdeira não diz qual condutora pediu: sem ela não há a quem responder; a condutora refaz o pedido com sessaoMaestra" });
+  if (criar.tipo === "herdeira" && criar.de === sessao)
+    return perguntar({ acao: "perguntar", ...base, motivo: "pedinte-e-maestra", detalhe: "o pedido de herdeira traz como pedinte a própria maestra: arquivar a anterior a arquivaria; a condutora refaz o pedido com o id dela em sessaoMaestra" });
   if (l.depth + 2 > l.limit)
     return perguntar({
       acao: "perguntar",
@@ -339,14 +369,21 @@ export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce
   // Sem o contexto a régua não se lê, e a maestra nunca passaria: pergunta, como a linhagem.
   if (!criar.primeira && (usados === null || max === null))
     return perguntar({ acao: "perguntar", ...base, motivo: "contexto-ausente", detalhe: "a maestra decide a passagem pelo context_usage do get_session desta sessão: --contexto <used_tokens>/<max_tokens>" });
-  const passouDoCorte = usados !== null && max !== null && usados >= corte * max;
+  const vigente = experimentoEmVigor(autocompact, agora);
+  // O teto do experimento nunca passa da janela: numa janela menor o corte não sumiria.
+  const experimento = vigente && max !== null ? { ...vigente, teto: Math.min(vigente.teto, max) } : vigente;
+  const abaixoDoAutocompact = experimento !== null && usados !== null && usados < experimento.teto;
+  const passouDaFracao = usados !== null && max !== null && usados >= corte * max;
+  // Com o experimento em vigor, abaixo do teto do autocompact a compactação automática é o corte.
+  const passouDoCorte = passouDaFracao && !abaixoDoAutocompact;
+  const noAutocompact = experimento !== null && usados !== null && usados >= experimento.teto;
   const cabeOutra = l.depth + 3 <= l.limit;
   // A resposta de compactar ou limpar vale uma vez: a pergunta já usada (`gasta`, a marca no origin)
   // não compacta de novo; o próximo corte pergunta outra vez.
   const lida = herdeira?.escolha ?? null;
   const consentida = gasta && (lida === "compactar" || lida === "limpar") ? null : lida;
   const noTeto = usados !== null && max !== null && usados >= teto * max;
-  const herdeiraPrimeiro = Boolean(compactou) || noTeto;
+  const herdeiraPrimeiro = Boolean(compactou) || noTeto || noAutocompact;
   if (passouDoCorte && cabeOutra && !criar.primeira && consentida === null)
     return perguntar({
       acao: "perguntar",
@@ -360,7 +397,9 @@ export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce
       recomendacao: herdeiraPrimeiro
         ? compactou
           ? "esta maestra já compactou ou limpou neste ciclo e voltou ao corte: compactar de novo não resolve, a herdeira começa limpa"
-          : "a janela desta maestra chegou ao teto: a herdeira começa limpa"
+          : noAutocompact
+            ? `a janela desta maestra chegou ao teto do autocompact (${experimento.teto}) e a compactação automática não resolveu: a herdeira começa limpa`
+            : "a janela desta maestra chegou ao teto: a herdeira começa limpa"
         : "compactar conserva o id desta maestra (as condutoras e os hotfixes seguem falando com ela) e as inscrições de proposta; a herdeira fica para quando compactar não resolver",
       ...(herdeira?.aviso ? { aviso: herdeira.aviso } : {}),
       detalhe: `abrir pelo comando.mjs abrir, com ciclo ${ciclo}, ponteiro ${PONTEIRO_DA_HERDEIRA}, um item só, as coordenadas do item (estrago, etapa, quem_decide, o_que_toca; as do campo coordenadas desta ação) e estas opções byte a byte; com a resposta do operador, o verbo maestra de novo com --herdeira <p-…>, que lê a escolha no registro de perguntas`,
@@ -376,7 +415,7 @@ export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce
       ...(parDaMaestra?.semRegra || !parDaMaestra ? { avisoDoDespacho: `herdeira da maestra sem o par da regra de despacho (${parDaMaestra?.semRegra ?? "sem par"}): o session_context.model desta sessão` } : {}),
       linhagem: conta,
       contexto: { usados, max, corte },
-      texto: textoDaMaestra({ ciclo, anterior: sessao, nonce, ordinal: ordinal + 1, registro, raiz, herdeira: consentida === "sempre" ? herdeira.pergunta : null }),
+      texto: textoDaMaestra({ ciclo, anterior: sessao, nonce, ordinal: ordinal + 1, registro, raiz, raizNaArvore, herdeira: consentida === "sempre" ? herdeira.pergunta : null }),
       depois: "create_session com o texto, o modelo e o esforço da ação (model e effort; nunca o session_context.model desta sessão) e parar; a herdeira arquiva esta",
     };
   const responder = criar.tipo === "herdeira" && criar.de ? { para: criar.de, mensagem: `HERDEIRA <sessão criada> ${nonce} ${sessao}` } : null;
@@ -406,6 +445,10 @@ export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce
     ...(anterior ? { arquivarAnterior: anterior } : {}),
     linhagem: conta,
     ...(compactar ? { compactar } : {}),
+    // Só para o log, nada ao operador: o corte de hoje teria perguntado, e o experimento segurou.
+    ...(passouDaFracao && abaixoDoAutocompact && !criar.primeira
+      ? { experimentoAutocompact: { usados, corte: Math.ceil(corte * max), teto: experimento.teto, valeAte: experimento.valeAte, nota: "experimento de autocompact em vigor: abaixo do teto dele a maestra não pergunta a herdeira; só log, nada ao operador" } }
+      : {}),
     ...(passouDoCorte && !cabeOutra
       ? {
           ultimaMaestra: true,

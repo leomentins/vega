@@ -737,6 +737,7 @@ export async function abrir(entrada, { registro, destinatarios = carregarDestina
     throw new ErroComando(`chave fora da forma: ${e.message}`);
   }
   const r = await registro.gravar("abrir", [ev]);
+  if (!r.sem_registro && r.gravados > 0) await conferirQueRemonta(p, { registro, pecas: pecasDe(registro), destinatarios });
   // A sombra do Sistema 1 (T21, AC-VEGA19-6): depois de gravar a abertura, espera a previsão com o
   // teto duro de 5 s na espera do modelo (D-VEGA19-65); a releitura e a gravação da linha têm o
   // prazo do próprio registro, o mesmo da abertura: no banco, `TIMEOUT_REGISTRO_MS` (10 s) de
@@ -764,6 +765,47 @@ export async function bloco({ pergunta_id }, { registro, destinatarios = carrega
   const ab = (l.eventos ?? []).find((e) => e.pergunta_id === pergunta_id && e.evento === "abertura");
   if (!ab) throw new ErroComando(`pergunta ${pergunta_id} sem abertura no registro${l.sem_registro ? " (registro fora do ar)" : ""}: nada a mostrar`);
   if (ab.has_patient_data === true) throw new ErroComando(`pergunta ${pergunta_id} com dado de paciente: o registro não guarda o texto, e o bloco sai só pelo abrir`);
+  return blocoDaAbertura(pergunta_id, ab, { pecas, destinatarios });
+}
+
+/**
+ * Confere, logo depois de gravar, que a abertura relida remonta o bloco com a prosa de cada item
+ * (hotfix pergunta-campos-e-output-pasta, 17/12/2026): o registro aceitava a pergunta e perdia,
+ * calado, o título, o contexto, a recomendada e o motivo dos itens, e o `bloco` só falhava depois,
+ * na mão da maestra. Pergunta com paciente não guarda texto, e registro fora do ar (fila local) não
+ * se relê do banco: nos dois, não confere. A reabertura que não grava linha nova (`gravados` 0:
+ * a abertura já existia, talvez de antes deste conserto, sem a prosa) também não: o bloco sai da
+ * pergunta da entrada, como sempre saiu, e a condução viva segue. A releitura que falha avisa em
+ * stderr e não recusa (a gravação deu certo); a que lê e não remonta recusa alto, nunca devolve o
+ * bloco como se valesse. NUL some na gravação (`semNul`): a comparação o ignora dos dois lados.
+ */
+async function conferirQueRemonta(p, { registro, pecas, destinatarios }) {
+  if (p.has_patient_data !== false) return;
+  let l;
+  try {
+    l = await registro.ler({ pergunta_id: p.id });
+  } catch (e) {
+    process.stderr.write(`aviso: releitura-da-abertura: ${p.id} gravada e não relida (${e instanceof Error ? e.message : String(e)}); o bloco não foi conferido contra o registro\n`);
+    return;
+  }
+  if (l.sem_registro) return;
+  const ab = (l.eventos ?? []).find((e) => e.pergunta_id === p.id && e.evento === "abertura");
+  const recusa = (porque) => new ErroComando(`abrir: a abertura gravada não remonta o bloco (${porque}); a pergunta ${p.id} ficou no registro sem o texto dos itens: conserte o registro antes de mostrá-la`);
+  if (!ab) throw recusa("sem abertura na releitura");
+  try {
+    blocoDaAbertura(p.id, ab, { pecas, destinatarios });
+  } catch (e) {
+    throw recusa(e.message);
+  }
+  for (const it of p.itens) {
+    const g = (ab.itens ?? []).find((x) => x.numero === it.numero) ?? {};
+    const v = (x) => (x == null ? null : String(x).replace(/\u0000/g, ""));
+    for (const k of ["titulo", "contexto", "recomendada", "motivo"]) if (v(it[k]) !== v(g[k])) throw recusa(`D${it.numero}.${k} não voltou igual`);
+  }
+}
+
+/** O bloco a partir da abertura relida (sem paciente). */
+function blocoDaAbertura(pergunta_id, ab, { pecas, destinatarios }) {
   if (!Array.isArray(ab.itens) || ab.itens.length === 0 || ab.itens.some((it) => !Array.isArray(it?.opcoes) || it.opcoes.length === 0))
     throw new ErroComando(`pergunta ${pergunta_id}: o registro não guarda os itens com as opções: o bloco não se monta`);
   const item = (it) => {
