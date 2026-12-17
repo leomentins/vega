@@ -458,6 +458,13 @@ test("herdeira desmonta a árvore limpa da anterior arquivada", (t) => {
   assert.deepEqual([d.acao, d.caminho, d.nome], ["desmontar-anterior", a.anterior, "bridge-cse_anterior"], JSON.stringify(d));
   const lista = path.join(a.raiz, "state", "limpeza-arquivadas.txt");
   recusa(() => desmontarAnterior({ repo: a.herdeira, ciclo: CICLO, nonce: d.nonce, entrada: { agora: ISO(AGORA), ...arquivada } }), "uso");
+  // ae-atrm64-arvore-da-condutora-anterior-nao-desmonta: a ponte trava toda árvore de sessão
+  // (`claude agent <nome> (pid …)`). Trava de outro dono segue recusando; a da ponte, com a
+  // anterior arquivada, sai pelo `worktree unlock` e o desmonte segue.
+  a.g(a.principal, "worktree", "lock", "--reason", "outro processo", a.anterior);
+  recusa(() => desmontarAnterior({ repo: a.herdeira, ciclo: CICLO, nonce: d.nonce, entrada: { agora: ISO(AGORA), ...arquivada }, arquivadas: lista }), "desmonte-recusado");
+  a.g(a.principal, "worktree", "unlock", a.anterior);
+  a.g(a.principal, "worktree", "lock", "--reason", "claude agent bridge-cse_anterior (pid 8700 start 1820)", a.anterior);
   const feito = desmontarAnterior({ repo: a.herdeira, ciclo: CICLO, nonce: d.nonce, entrada: { agora: ISO(AGORA), ...arquivada }, arquivadas: lista });
   assert.equal(feito.acao, "anterior-desmontada");
   assert.equal(existsSync(a.anterior), false, "a árvore da anterior saiu");

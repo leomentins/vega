@@ -1,13 +1,12 @@
 /**
  * trazer-ponta-alheia.test.mjs — o `trazer` aceita a faixa que traz a ponta de outro ramo nomeada no
- * plano da task, com `--aprovado` do operador (D48a do ATRM-61, hotfix
+ * plano da task; desde o hotfix trazer-sem-pergunta (16/12/2026) o plano basta, sem `--aprovado` (D48a do ATRM-61, hotfix
  * conducao-trazer-ponta-de-outro-ciclo, 11/12/2026). Caso medido: a T39 do ATRM-61 mescla a ponta
  * `2e3ed6c6` do ramo do ATRM-60, e a faixa traz 129 marcas da condução do ATRM-60, que o ATRM-61 não
  * pode ler como suas.
  *
- *   aceito     plano nomeia a ponta + `--aprovado` ⇒ trazida por fast-forward, marca `ponta alheia`
+ *   aceito     plano nomeia a ponta ⇒ trazida por fast-forward, marca `ponta alheia`
  *              no ramo, e a leitura de marcas e de consentimentos descarta o que só vem da ponta
- *   recusa     sem `--aprovado` ⇒ `faixa-fora-do-marcador`, como antes
  *   recusa     ponta não nomeada no plano, mesmo com `--aprovado` ⇒ `faixa-fora-do-marcador`
  *   recusa     commit de um terceiro ramo junto da ponta nomeada ⇒ `faixa-fora-do-marcador`
  *
@@ -172,14 +171,11 @@ function ambiente(t, { steps }) {
 
 const nomeia = (ponta) => `\`git merge ${ponta.slice(0, 8)}\` (a ponta liberada do outro ramo)`;
 
-test("D48a: com a ponta nomeada no plano e --aprovado, trazida por fast-forward; as marcas da ponta não contam", (t) => {
+test("D48a: com a ponta nomeada no plano, trazida por fast-forward; as marcas da ponta não contam", (t) => {
   const a = ambiente(t, { steps: nomeia });
   const ponta = a.filhaTrabalha(a.alheia);
-  // Sem --aprovado, pergunta como antes, e diz o que o --aprovado desta ponta vai cobrir.
-  const p = a.pergunta("faixa-fora-do-marcador", "trazer", "T1", "--tentativa", "1");
-  assert.deepEqual(p.pontasCitadas, [a.alheia]);
-  assert.deepEqual(p.aprovadoCobreTambem, ["src/t1.mjs"]);
-  const s = a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "s1", "--aprovado", ponta);
+  // O plano basta: sem --aprovado, sem pergunta.
+  const s = a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "s1");
   assert.equal(s.acao, "trazida");
   assert.equal(s.modo, "fast-forward");
   // O que só veio da ponta alheia não entra no relato de fora dos Outputs.
@@ -187,6 +183,7 @@ test("D48a: com a ponta nomeada no plano e --aprovado, trazida por fast-forward;
   // A marca da ponta alheia fica logo acima da ponta da tentativa.
   assert.equal(a.g("rev-parse", "HEAD^"), ponta);
   assert.equal(a.g("log", "-1", "--format=%s"), "Conducao: T1 tentativa 1 ponta alheia");
+  assert.match(a.g("log", "-1", "--format=%b"), /nomeada no plano da task \(tentativa [0-9a-f]{8}\)/);
   assert.equal(a.g("log", "-1", "--format=%(trailers:key=Conducao-Ponta-Alheia,valueonly)").trim(), a.alheia);
   // A leitura do ciclo não vê a F2 autorizada, a T2 conferida nem o consentimento do outro ramo.
   const marcas = lerMarcas(a.condutora, "HEAD", CICLO);

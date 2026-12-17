@@ -27,6 +27,7 @@ import { TABELA_DE_DESTINATARIOS } from "./pergunta.mjs";
 import { camposDaPergunta, destinatarioDaPerguntaDaFilha } from "../pergunta/destinatarios.mjs";
 import { blocoDaTask } from "./verbos.mjs";
 import { tickerDoCiclo } from "./ticker.mjs";
+import { regraDoDespacho } from "../despacho/regra.mjs";
 
 /**
  * Motivo da espera depois do encerramento do ciclo (HN-29 T39): o comando de
@@ -168,6 +169,71 @@ export function modeloDaTask(t, modeloDaFase, tiers = {}) {
   return { modelo: mapeado, semMapa: false };
 }
 
+/** O par de uma condutora para a ação de criação: `modelo`, `esforco` e, com a regra, o tier e o motivo. */
+export function parDaCondutora(ctx, { legado = null, faseFalhou: falhou = false } = {}) {
+  const par = parDoDespacho(ctx, { papel: "condutora", faseFalhou: falhou, legado });
+  return {
+    modelo: par.modelo,
+    esforco: par.esforco,
+    ...(par.tierDoDespacho ? { tierDoDespacho: par.tierDoDespacho, motivoDoDespacho: par.motivoDoDespacho } : {}),
+    // Sem o par da regra, o aviso vai na ação: quem cria a sessão o passa ao operador.
+    ...(par.semRegra ? { avisoDoDespacho: `sessão criada sem o par da regra de despacho (${par.semRegra})` } : {}),
+  };
+}
+
+/** O degrau mais alto da escada de quem executa: a parada sai na terceira falha (D-VEGA40-5). */
+export const DEGRAUS_DA_ESCADA = 3;
+
+/** As coordenadas lidas do plano (`task.coordenadas`, caminhos `[coordenada, gênero, espécie?]`) na forma escrita (`gênero/espécie`). */
+export function coordenadasEscritas(caminhos) {
+  if (!caminhos || typeof caminhos !== "object") return null;
+  const escritas = {};
+  for (const [c, caminho] of Object.entries(caminhos)) if (Array.isArray(caminho) && caminho.length > 1) escritas[c] = caminho.slice(1).join("/");
+  return Object.keys(escritas).length ? escritas : null;
+}
+
+/**
+ * O degrau da escada de uma task: as falhas contadas mais um, no teto da escada. É a falha de
+ * trabalho que sobe o degrau (D-VEGA40-5), nunca o número da tentativa: a tentativa reaberta pelo
+ * reinício da ponte ou pela falha de ambiente não conta falha, e não sobe. A falha que a vigia acabou
+ * de pôr em `reabrir` com `coberta: "nao"` ainda não está gravada (quem a grava é o `abrir --falhou`,
+ * depois do `proximo`), e conta já aqui: sem ela a escada andaria uma tentativa atrasada.
+ */
+export function degrauDaTask(estado, task, reabrir = null) {
+  const falhas = estado?.falhas?.get?.(task) ?? 0;
+  const aGravar = reabrir?.get?.(task)?.coberta === "nao" ? 1 : 0;
+  return Math.min(falhas + aGravar + 1, DEGRAUS_DA_ESCADA);
+}
+
+/** A fase falhou na conferência: alguma task dela tem falha contada (D-VEGA40-6, a condutora sobe ao critico). */
+export function faseFalhou(plano, estado, faseId) {
+  const fase = plano?.fases?.find((f) => f.id === faseId);
+  return Boolean(fase?.tasks?.some((id) => (estado?.falhas?.get?.(id) ?? 0) > 0));
+}
+
+/**
+ * Modelo e esforço de toda sessão que a condução cria (VEGA-40 T5, D-VEGA40-4..6): o par sai de
+ * `regraDoDespacho` (corpo, `despacho/regra.mjs`) pelo papel, pelas coordenadas e pelo degrau, com o
+ * adaptador de despacho do projeto (`ctx.despacho`, a export `despachoDoProjeto`) e o host que serve
+ * a sessão (`despacho.hostDaConducao`, senão `ctx.host` da entrada). Nunca o modelo de quem cria. Projeto sem adaptador de despacho, ou task sem
+ * coordenadas, fica no `legado` (o modelo do tier da task ou da fase) com esforço nulo, e `semRegra`
+ * diz por quê: o `abrir` o leva ao aviso do operador.
+ *
+ * @returns {{ modelo: string|null, esforco: string|null, tierDoDespacho?: string, motivoDoDespacho?: string, semRegra?: string }}
+ */
+export function parDoDespacho(ctx, { papel, coordenadas = null, tentativa = 1, faseFalhou: falhou = false, legado = null }) {
+  const despacho = ctx?.despacho;
+  if (!despacho || typeof despacho.escadaDoHost !== "function") return { modelo: legado, esforco: null, semRegra: "o projeto não declara despachoDoProjeto" };
+  // O host que serve a sessão criada: o que o adaptador declara para a condução (o núcleo não nomeia host); a entrada só quando ele não declara.
+  const host = despacho.hostDaConducao ?? ctx.host ?? null;
+  if (!host) return { modelo: legado, esforco: null, semRegra: "nem a entrada nem o adaptador dizem o host da condução" };
+  const ehTarefa = papel === "executor";
+  if (ehTarefa && !coordenadas) return { modelo: legado, esforco: null, semRegra: "a task não declara Coordenadas" };
+  const r = regraDoDespacho({ papel, coordenadas: ehTarefa ? coordenadas : undefined, tentativa, host, adaptador: despacho, faseFalhou: falhou });
+  // A pergunta da troca de modelo (calibração no topo, D-VEGA40-14) segue com o par: quem despacha a abre.
+  return { modelo: r.modelo, esforco: r.esforco, tierDoDespacho: r.tier, motivoDoDespacho: r.motivo, ...(r.pergunta ? { perguntaDeModelo: r.pergunta } : {}) };
+}
+
 /**
  * Abrir as tasks de servidor prontas que cabem nas vagas, sem Outputs em
  * comum com as em voo nem entre si; as a reabrir vêm na frente de `servidor`.
@@ -206,27 +272,46 @@ export function regraAbrir(ctx) {
 
   const fase0 = plano.fases.find((f) => f.id === fase.id);
   const semMapa = [];
+  const semRegra = [];
   const tarefas = selecionadas.map((t) => {
     const tentativa = (maxTent.get(t.id) ?? 0) + 1;
     const anterior = reabrir.get(t.id);
+    // O par da regra de despacho (VEGA-40 T5); sem adaptador de despacho ou sem coordenadas, o legado.
     const m = modeloDaTask(t, fase0.modelo, tiers);
-    if (m.semMapa) semMapa.push(t);
+    const par = parDoDespacho(ctx, { papel: "executor", coordenadas: coordenadasEscritas(t.coordenadas), tentativa: degrauDaTask(ctx.estado, t.id, reabrir), legado: m.modelo });
+    if (par.semRegra) {
+      if (m.semMapa) semMapa.push(t);
+      if (ctx.despacho) semRegra.push([t, par.semRegra]);
+    }
     return {
       task: t.id,
       tentativa,
       nonce: nonce(ciclo, t.id, tentativa, head),
-      modelo: m.modelo,
-      prazoMin: t.prazoMin,
+      modelo: par.modelo,
+      esforco: par.esforco,
+      ...(par.tierDoDespacho ? { tierDoDespacho: par.tierDoDespacho, motivoDoDespacho: par.motivoDoDespacho } : {}),
+      ...(par.perguntaDeModelo ? { perguntaDeModelo: par.perguntaDeModelo } : {}),
+      prazoMin: ctx.planoHead?.porId?.get(t.id)?.prazoMin ?? t.prazoMin,
       posMerge: t.posMerge,
       classe: t.classe,
       // `abrir --falhou <n> --coberta <sim|nao|ambiente|pergunta>` grava a falha antes do marcador.
       ...(anterior ? { falhaAnterior: anterior } : {}),
     };
   });
+  // A troca de modelo da classe (AC-VEGA40-6): uma pergunta por classe × host × modelo, com as coordenadas dela,
+  // para a maestra abrir pelo `pergunta/comando.mjs abrir`. A task abre mesmo assim (o estrago volta no git).
+  const perguntasDeModelo = [];
+  for (const x of tarefas) {
+    const p = x.perguntaDeModelo;
+    if (p && !perguntasDeModelo.some((q) => q.classe === p.classe && q.host === p.host && q.modelo === p.modelo))
+      perguntasDeModelo.push({ tipo: "troca-de-modelo", task: x.task, ...p });
+  }
   const avisoOperador = tarefas
     .filter((x) => x.falhaAnterior?.coberta === "sim")
     .map((x) => `${x.task} tentativa ${x.falhaAnterior.tentativa} caiu no reinício da ponte; reaberta como ${x.tentativa}, sem contar falha`)
+    .concat(perguntasDeModelo.map((p) => `${p.texto} (pergunta troca-de-modelo, coordenadas ${Object.entries(p.coordenadas ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")})`))
     .concat(semMapa.map((t) => `${t.id} declara o tier ${t.tier}, que a declaração não mapeia; abre com o modelo da fase`))
+    .concat(semRegra.map(([t, porque]) => `${t.id} abre sem o par da regra de despacho (${porque}): modelo do tier ou da fase, sem esforço`))
     .concat(
       cobertaPelaFase
         ? []
@@ -246,6 +331,7 @@ export function regraAbrir(ctx) {
     ...(sensiveis.length && cobertaPelaFase ? { cobertasPelaFase: { autorizacao: ultimaAutorizacao.sha, tasks: sensiveis } } : {}),
     ...(sensiveis.length && !cobertaPelaFase && ultimaAutorizacao ? { cobertasPeloCiclo: { autorizacao: ultimaAutorizacao.sha, tasks: sensiveis } } : {}),
     largura: { prontas: servidor.length, ciclo: plano.largura, teto, vivas, emVoo: vooAtivo.length, abertas: tarefas.length },
+    ...(perguntasDeModelo.length ? { perguntasDeModelo } : {}),
     ...(avisoOperador.length ? { avisoOperador } : {}),
   });
 }
@@ -814,7 +900,8 @@ export function regraFecharCiclo(ctx) {
   return acao("fechar-ciclo", "fechar:ciclo", 0, {
     ...campos,
     texto: textoDoFechamento({ ciclo, repo, sessao, conduzidas, exigirEncerramentos }),
-    criar: acao("criar-condutora", "condutora:fechamento", 0, { fase: "fechamento", nome: nomeDaCondutora(ciclo, "fechamento"), modelo: null, tentativa: 1, sessaoLimpa: true, texto: prompt }),
+    // A condutora de fechamento passa pela regra (D-VEGA40-6): nasce no parecer, nunca com `modelo: null`.
+    criar: acao("criar-condutora", "condutora:fechamento", 0, { fase: "fechamento", nome: nomeDaCondutora(ciclo, "fechamento"), ...parDaCondutora(ctx, { legado: null }), tentativa: 1, sessaoLimpa: true, texto: prompt }),
   });
 }
 
@@ -984,7 +1071,9 @@ export function regraPassagem(ctx) {
       const tentativa = falhas + 1;
       const trazer = { ramo: a.ramo ?? null, passagem: a.sha, tentativa, nonce: nonce(ciclo, `herdeira:${a.sha}`, tentativa, a.sha) };
       const texto = textoDaHerdeira({ ciclo, fase: h.fase, sessao: entrada.sessaoMaestra ?? null, nota: a.nota ?? null, trazer, niveis: ctx.niveis ?? 2 });
-      return acao("criar-condutora", `herdeira:${a.sha}`, tentativa, { ...campos, fase: h.fase, faseDaPassagem: a.fase, nome: h.nome, ordinal: h.ordinal, modelo: h.modelo, tentativa, texto, trazer, prazoMin: prazoConfirmacaoMin });
+      // A herdeira passa pela regra (D-VEGA40-6): parecer, critico quando a fase dela falhou na conferência.
+      const par = parDaCondutora(ctx, { legado: h.modelo, faseFalhou: faseFalhou(plano, ctx.estado, h.fase) });
+      return acao("criar-condutora", `herdeira:${a.sha}`, tentativa, { ...campos, fase: h.fase, faseDaPassagem: a.fase, nome: h.nome, ordinal: h.ordinal, ...par, tentativa, texto, trazer, prazoMin: prazoConfirmacaoMin });
     }
     if (!vencido) return acao("esperar", `passagem:${a.sha}`, 0, { ...espera, motivo: "passagem-em-curso" });
     // Época parada: a posse nunca saiu da anterior. Uma nova tentativa; na segunda falha, o operador.
@@ -1083,7 +1172,9 @@ export function regraPassarNaFronteira(ctx) {
  */
 export function nomeDaCondutora(ciclo, fase, ordinal = 1) {
   const t = tickerDoCiclo(ciclo);
-  return ordinal > 1 ? `${t} · ${fase} · h${ordinal}` : `${t} · ${fase}`;
+  // A fase interna `planejamento` sai `plano` no nome (regra de nome do operador, 28/11/2026).
+  const f = fase === "planejamento" ? "plano" : fase;
+  return ordinal > 1 ? `${t} · ${f} · h${ordinal}` : `${t} · ${f}`;
 }
 
 /**
@@ -1391,7 +1482,12 @@ export function regraVigia(ctx) {
   const perguntasDaVigia = [];
   const cutucar = [];
   const reentregar = [];
-  const dentroDoPrazo = (t, r) => agora !== null && r.abertaEm != null && agora - r.abertaEm <= t.prazoMin * 60;
+  // Hotfix conducao-atrm64-seis-defeitos (debito ae-atrm64-replano-de-prazo-nao-chega-a-vigia): o
+  // Prazo e orcamento de tempo, nao muda o que a task faz, e por isso fica fora de `CAMPOS_DO_PLANO`
+  // (re-plano so de Prazo nao reautoriza). A vigia le o Prazo do plano do HEAD; sem a task no HEAD,
+  // o do plano autorizado.
+  const prazoDe = (t) => ctx.planoHead?.porId?.get(t.id)?.prazoMin ?? t.prazoMin;
+  const dentroDoPrazo = (t, r) => agora !== null && r.abertaEm != null && agora - r.abertaEm <= prazoDe(t) * 60;
   const registrar = (t, r) => ({ registrarFalha: { task: t.id, tentativa: r.tentativa, coberta: "nao" } });
   // Tempo da tentativa: o que passou desde que abriu, menos o que ela esperou o operador.
   const decorrido = (t, r) => agora - r.abertaEm - pausaDaTentativa(entrada.perguntasAbertas, t.id, r, agora, epoch);
@@ -1421,7 +1517,7 @@ export function regraVigia(ctx) {
     }
     // PASSADA fora do caso por arquivo não tem rodada de máquina que a feche: é falha.
     if (avisos.some(({ a }) => a.tipo === "FALHA" || (a.tipo === "PASSADA" && !temCasoPorArquivo(ctx, t)))) {
-      if (falhasDe(t.id) >= 1) perguntasDaVigia.push(["segunda-falha", t, r, registrar(t, r)]);
+      if (falhasDe(t.id) >= DEGRAUS_DA_ESCADA - 1) perguntasDaVigia.push(["terceira-falha", t, r, registrar(t, r)]);
       else reabrir.set(t.id, { tentativa: r.tentativa, coberta: "nao", motivo: "falha-avisada" });
       continue;
     }
@@ -1454,21 +1550,21 @@ export function regraVigia(ctx) {
         continue;
       }
     }
-    if (agora !== null && r.abertaEm != null && decorrido(t, r) > t.prazoMin * 60) {
+    if (agora !== null && r.abertaEm != null && decorrido(t, r) > prazoDe(t) * 60) {
       const pausaMin = Math.floor((agora - r.abertaEm - decorrido(t, r)) / 60);
-      perguntasDaVigia.push(["prazo-vencido", t, r, { prazoMin: t.prazoMin, abertaEm: r.abertaEm, ...(pausaMin > 0 ? { pausaMin } : {}), ...registrar(t, r) }]);
+      perguntasDaVigia.push(["prazo-vencido", t, r, { prazoMin: prazoDe(t), abertaEm: r.abertaEm, ...(pausaMin > 0 ? { pausaMin } : {}), ...registrar(t, r) }]);
     }
   }
   // Verificação vermelha: o `reverter-trazido` já tirou o trabalho; falta a falha.
   for (const t of tasks) {
     const rv = estado.revertidasSemFalha?.get(t.id);
     if (!rv || estado.emVoo.has(t.id)) continue;
-    if (falhasDe(t.id) >= 1) perguntasDaVigia.push(["segunda-falha", t, rv, registrar(t, rv)]);
+    if (falhasDe(t.id) >= DEGRAUS_DA_ESCADA - 1) perguntasDaVigia.push(["terceira-falha", t, rv, registrar(t, rv)]);
     else reabrir.set(t.id, { tentativa: rv.tentativa, coberta: "nao", motivo: "verificacao-vermelha" });
   }
-  // Teto de 2 tentativas contadas: a task fica parada até o operador decidir.
+  // Teto de 3 falhas contadas (D-VEGA40-5): com 2, a task fora de voo reabre a tentativa 3, o último degrau da escada; com 3, fica parada até o operador decidir.
   for (const t of tasks)
-    if (!feita(t.id) && !estado.emVoo.has(t.id) && falhasDe(t.id) >= 2)
+    if (!feita(t.id) && !estado.emVoo.has(t.id) && falhasDe(t.id) >= DEGRAUS_DA_ESCADA)
       perguntasDaVigia.push(["teto-de-falhas", t, { tentativa: estado.maxTent.get(t.id) ?? 0 }, { falhas: falhasDe(t.id) }]);
   // Teto próprio da falha de ambiente (P7 do ATRM-51): não conta no de cima, mas não reabre sem fim.
   for (const t of tasks) {

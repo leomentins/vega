@@ -220,7 +220,7 @@ test("regra de falha por tabela de casos", (t) => {
       },
     },
     {
-      nome: "pergunta da filha depois de uma falha contada: segue pergunta, nunca segunda-falha",
+      nome: "pergunta da filha depois de uma falha contada: segue pergunta, nunca falha contada",
       montar: (r) => {
         r.emVoo("T1", 1, "n1");
         r.falhou("T1", 1, "n1", "nao");
@@ -352,16 +352,32 @@ test("regra de falha por tabela de casos", (t) => {
       },
     },
     {
-      cli: true,
-      nome: "verificacao vermelha depois de uma falha contada: perguntar",
+      // D-VEGA40-5: a segunda falha sobe a escada e abre a tentativa 3; a parada é na terceira.
+      nome: "verificacao vermelha depois de uma falha contada: tentativa 3 com a falha a gravar",
       montar: (r) => {
         r.falhou("T1", 1, "n1");
         r.revertida("T1", 2, "n2");
       },
       entrada: { filhas: [] },
       espera: (a) => {
-        assert.equal(a.motivo, "segunda-falha");
-        assert.deepEqual(a.registrarFalha, { task: "T1", tentativa: 2, coberta: "nao" });
+        assert.equal(a.acao, "abrir");
+        const x = a.tarefas.find((y) => y.task === "T1");
+        assert.equal(x.tentativa, 3);
+        assert.deepEqual(x.falhaAnterior, { tentativa: 2, coberta: "nao", motivo: "verificacao-vermelha" });
+      },
+    },
+    {
+      cli: true,
+      nome: "verificacao vermelha depois de duas falhas contadas: perguntar terceira-falha",
+      montar: (r) => {
+        r.falhou("T1", 1, "n1");
+        r.falhou("T1", 2, "n2");
+        r.revertida("T1", 3, "n3");
+      },
+      entrada: { filhas: [] },
+      espera: (a) => {
+        assert.equal(a.motivo, "terceira-falha");
+        assert.deepEqual(a.registrarFalha, { task: "T1", tentativa: 3, coberta: "nao" });
       },
     },
   ];
@@ -418,7 +434,7 @@ test("reinicio-valido confirma pela hora de subida da ponte", (t) => {
   assert.equal(spawnSync(process.execPath, [SCRIPT, "reinicio-valido"], { encoding: "utf8" }).status, 2);
 });
 
-test("retomar em sessao nova preserva a contagem de falhas; a segunda falha avisada pergunta e a gravada para no teto", (t) => {
+test("retomar em sessao nova preserva a contagem de falhas; a segunda falha abre a tentativa 3, a terceira pergunta e a gravada para no teto", (t) => {
   const r = novoRepo([task("T1"), task("T2")], 2);
   t.after(r.limpar);
   r.emVoo("T1", 1, "n1");
@@ -432,19 +448,30 @@ test("retomar em sessao nova preserva a contagem de falhas; a segunda falha avis
   const estado = JSON.parse(ret.linhas[0]);
   assert.deepEqual(estado.falhas, { T1: 1 }, "falha coberta por reinício não entra na contagem");
   assert.deepEqual(estado.emVoo.map((x) => [x.task, x.tentativa]), [["T1", 2]]);
-  // Segunda falha avisada da mesma task: perguntar, nunca terceira tentativa.
+  // Segunda falha avisada da mesma task (D-VEGA40-5): a escada sobe, a tentativa 3 abre com a falha a gravar.
   const a = proximo(r.dir, { filhas: [filha({ tentativa: 2, nonce: "n2", estado: "IDLE", aviso: "T1-FALHA tsc n2" })] });
-  assert.equal(a.acao, "perguntar");
-  assert.equal(a.motivo, "segunda-falha");
-  assert.equal(a.falhas, 1);
-  assert.deepEqual(a.registrarFalha, { task: "T1", tentativa: 2, coberta: "nao" });
-  // A maestra grava a 2ª falha e arquiva a filha: a task fica parada no teto.
+  assert.equal(a.acao, "abrir");
+  const t3 = a.tarefas.find((y) => y.task === "T1");
+  assert.equal(t3.tentativa, 3);
+  assert.deepEqual(t3.falhaAnterior, { tentativa: 2, coberta: "nao", motivo: "falha-avisada" });
+  // Gravada a 2ª falha e arquivada a filha: fora de voo com 2 falhas, a tentativa 3 abre, nunca o teto.
   r.falhou("T1", 2, "n2");
   const b = proximo(r.dir, { filhas: [filha({ tentativa: 2, nonce: "n2", estado: "ARCHIVED", aviso: "T1-FALHA tsc n2" })] });
-  assert.equal(b.acao, "perguntar");
-  assert.equal(b.motivo, "teto-de-falhas");
-  assert.equal(b.falhas, 2);
-  assert.notEqual(b.acao, "abrir");
+  assert.equal(b.acao, "abrir");
+  assert.equal(b.tarefas.find((y) => y.task === "T1").tentativa, 3);
+  // Terceira falha avisada: perguntar, nunca quarta tentativa.
+  r.emVoo("T1", 3, "n3");
+  const c = proximo(r.dir, { filhas: [filha({ tentativa: 3, nonce: "n3", estado: "IDLE", aviso: "T1-FALHA tsc n3" })] });
+  assert.equal(c.acao, "perguntar");
+  assert.equal(c.motivo, "terceira-falha");
+  assert.equal(c.falhas, 2);
+  assert.deepEqual(c.registrarFalha, { task: "T1", tentativa: 3, coberta: "nao" });
+  // A maestra grava a 3ª falha e arquiva a filha: a task fica parada no teto.
+  r.falhou("T1", 3, "n3");
+  const d = proximo(r.dir, { filhas: [filha({ tentativa: 3, nonce: "n3", estado: "ARCHIVED", aviso: "T1-FALHA tsc n3" })] });
+  assert.equal(d.acao, "perguntar");
+  assert.equal(d.motivo, "teto-de-falhas");
+  assert.equal(d.falhas, 3);
 });
 
 // ── rede de arquivamento ────────────────────────────────────────────────────
@@ -1092,4 +1119,19 @@ test("id da era antiga (letras e número colados) passa o molde dos dois avisos;
   for (const ruim of ["L4 exames", "l4-x", "L4-Exames", "4L-x", "LABS-23-editor de laudo", ""])
     assert.throws(() => montarAvisoDePergunta({ ciclo: ruim, fase: null, silencioMin: 1 }), /ciclo fora do padrão/, ruim);
   assert.throws(() => montarAvisoDePergunta({ ciclo: "LABS-23-x", fase: "F2 texto", silencioMin: 1 }), /fase fora do padrão/);
+});
+
+test("re-plano que sobe so o Prazo chega a vigia: vale o Prazo do HEAD, nao o do plano autorizado (ae-atrm64-replano-de-prazo-nao-chega-a-vigia)", (t) => {
+  const r = novoRepo([task("T1", ["**Estação:** servidor", "**Independente:** sim", "**Prazo:** 120 min"]), task("T2")]);
+  t.after(r.limpar);
+  const texto = canonico([task("T1", ["**Estação:** servidor", "**Independente:** sim", "**Prazo:** 240 min"]), task("T2")]);
+  writeFileSync(path.join(r.dir, CAMINHO), texto);
+  r.g(["add", CAMINHO]);
+  r.g(["commit", "-q", "-m", `${CICLO}-F1/T1 — re-plano: Prazo da T1 sobe para 240 min`]);
+  r.emVoo("T1", 1, "n1");
+  const a = proximo(r.dir, { agora: ISO(ABERTA + 121 * 60), filhas: [filha()] });
+  assert.notEqual(a.motivo, "prazo-vencido", JSON.stringify(a));
+  const b = proximo(r.dir, { agora: ISO(ABERTA + 241 * 60), filhas: [filha()] });
+  assert.equal(b.motivo, "prazo-vencido", JSON.stringify(b));
+  assert.equal(b.prazoMin, 240);
 });

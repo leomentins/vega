@@ -345,8 +345,8 @@ const ORDEM = [
   {
     caso: "trazer vem antes da pergunta da vigia",
     tasks: [task("T1"), task("T2")],
-    estado: estado({ emVoo: [["T1", 2], ["T2", 1]], maxTent: [["T1", 2], ["T2", 1]], falhas: [["T1", 1]] }),
-    filhas: [filha("T1", 2, falha("T1", 2)), filha("T2", 1, ok("T2", 1))],
+    estado: estado({ emVoo: [["T1", 3], ["T2", 1]], maxTent: [["T1", 3], ["T2", 1]], falhas: [["T1", 2]] }),
+    filhas: [filha("T1", 3, falha("T1", 3)), filha("T2", 1, ok("T2", 1))],
     espera: "trazer",
   },
   {
@@ -359,8 +359,8 @@ const ORDEM = [
   {
     caso: "a pergunta da vigia vem antes de abrir",
     tasks: [task("T1"), task("T2")],
-    estado: estado({ emVoo: [["T1", 2]], maxTent: [["T1", 2]], falhas: [["T1", 1]] }),
-    filhas: [filha("T1", 2, falha("T1", 2))],
+    estado: estado({ emVoo: [["T1", 3]], maxTent: [["T1", 3]], falhas: [["T1", 2]] }),
+    filhas: [filha("T1", 3, falha("T1", 3))],
     espera: "perguntar",
   },
   {
@@ -531,9 +531,11 @@ const TABELA = {
     { caso: "filha arquivada sem aviso", ctx: { fases: [["F1", [task("T1")]]], estado: { emVoo: [["T1", 1]] }, entrada: { filhas: [filha("T1", 1, null, { estado: "ARCHIVED" })] } }, espera: "perguntar:filha-sumiu" },
     { caso: "pergunta da filha", ctx: { fases: [["F1", [task("T1")]]], estado: { emVoo: [["T1", 1]] }, entrada: { filhas: [filha("T1", 1, `T1-FALHA pergunta ${nT("T1", 1)}`)] } }, espera: "perguntar:pergunta-da-filha" },
     { caso: "primeira falha reabre", ctx: { fases: [["F1", [task("T1")]]], estado: { emVoo: [["T1", 1]] }, entrada: { filhas: [filha("T1", 1, falha("T1", 1))] } }, espera: null },
-    { caso: "segunda falha pergunta", ctx: { fases: [["F1", [task("T1")]]], estado: { emVoo: [["T1", 2]], falhas: [["T1", 1]] }, entrada: { filhas: [filha("T1", 2, falha("T1", 2))] } }, espera: "perguntar:segunda-falha" },
+    { caso: "segunda falha reabre a tentativa 3 (D-VEGA40-5)", ctx: { fases: [["F1", [task("T1")]]], estado: { emVoo: [["T1", 2]], falhas: [["T1", 1]] }, entrada: { filhas: [filha("T1", 2, falha("T1", 2))] } }, espera: null },
+    { caso: "terceira falha pergunta", ctx: { fases: [["F1", [task("T1")]]], estado: { emVoo: [["T1", 3]], falhas: [["T1", 2]] }, entrada: { filhas: [filha("T1", 3, falha("T1", 3))] } }, espera: "perguntar:terceira-falha" },
     { caso: "prazo vencido", ctx: { fases: [["F1", [task("T1", { prazoMin: 1 })]]], estado: { emVoo: [["T1", 1, { abertaEm: 0 }]] }, entrada: { filhas: [filha("T1", 1, null)] } }, agora: 3600, espera: "perguntar:prazo-vencido" },
-    { caso: "teto de falhas", ctx: { fases: [["F1", [task("T1")]]], estado: { falhas: [["T1", 2]], maxTent: [["T1", 2]] } }, espera: "perguntar:teto-de-falhas" },
+    { caso: "2 falhas fora de voo não param no teto: a tentativa 3 abre", ctx: { fases: [["F1", [task("T1")]]], estado: { falhas: [["T1", 2]], maxTent: [["T1", 2]] } }, espera: null },
+    { caso: "teto de falhas", ctx: { fases: [["F1", [task("T1")]]], estado: { falhas: [["T1", 3]], maxTent: [["T1", 3]] } }, espera: "perguntar:teto-de-falhas" },
     { caso: "teto de falhas de ambiente", ctx: { fases: [["F1", [task("T1")]]], estado: { falhasAmbiente: [["T1", 99]] } }, espera: "perguntar:teto-de-falhas-ambiente" },
   ],
   regraFazerCondutora: [
@@ -598,4 +600,40 @@ test("decidir não tem ramo próprio: o corpo é a fábrica de ações e o laço
   const corpo = src.slice(ini, src.indexOf("\n}\n", ini));
   assert.deepEqual(corpo.match(/\bif\b|\?\s|\bswitch\b|&&|\|\|/g), ["if"], corpo);
   assert.match(corpo, /for \(const regra of ORDEM_DAS_REGRAS\)/);
+});
+
+// ── a pergunta da troca de modelo na ação de abrir (VEGA-40 T22, D-VEGA40-14) ────────────────────
+
+test("regraAbrir — a pergunta da troca de modelo que a regra devolve sobe na ação, uma por classe, com as coordenadas", () => {
+  const ESC = ["low", "medium", "high"];
+  const mapa = { mecanico: { model: "h", effort: ESC }, parecer: { model: "sonnet", effort: ESC }, critico: { model: "opus", effort: ESC } };
+  const pergunta = {
+    classe: "C5", host: "claude", modelo: "sonnet", esforco: "high",
+    coordenadas: { estrago: "desfaz_no_git/ramo_do_ciclo", etapa: "execucao/task", quem_decide: "engenharia/operador_da_sessao", o_que_toca: "harness" },
+    numero: { medidas: 4, falhas_na_primeira: 4, falhou_em: "C-1/T9" },
+    texto: "A classe C5 falhou na primeira tentativa no topo do esforço (high) de sonnet no host claude: 4 falha(s) em 4 task(s) medida(s) com esse modelo. Trocar o modelo da classe?",
+  };
+  const despacho = (comPergunta) => ({
+    hostDaConducao: "claude",
+    especies: { o_que_toca: { harness: ["C5"] } },
+    tipoPorClasse: { C5: "mecanico" },
+    escadaDoHost: () => mapa,
+    calibracao: () => ({ esforco: "high", motivo: "calibrado", ...(comPergunta ? { pergunta } : {}) }),
+  });
+  const coord = (t) => ({ ...t, coordenadas: { estrago: ["", "desfaz_no_git", "ramo_do_ciclo"], etapa: ["", "execucao", "task"], quem_decide: ["", "engenharia", "operador_da_sessao"], o_que_toca: ["", "harness", "C5"] } });
+  const ts = [coord(task("T1")), coord(task("T2"))];
+
+  const com = regraAbrir({ ...abrirCtx({ tasks: ts }), despacho: despacho(true) });
+  assert.equal(com.acao, "abrir", "a task abre mesmo assim (o estrago volta no git)");
+  assert.equal(com.perguntasDeModelo.length, 1, "uma por classe × host × modelo, não por task");
+  const [p] = com.perguntasDeModelo;
+  assert.equal(p.tipo, "troca-de-modelo");
+  assert.deepEqual(p.coordenadas, pergunta.coordenadas);
+  assert.equal(p.texto, pergunta.texto);
+  assert.ok(com.tarefas.every((x) => x.perguntaDeModelo?.classe === "C5"));
+  assert.ok(com.avisoOperador.some((a) => a.includes("Trocar o modelo da classe?") && a.includes("troca-de-modelo")));
+
+  const sem = regraAbrir({ ...abrirCtx({ tasks: ts }), despacho: despacho(false) });
+  assert.equal(sem.perguntasDeModelo, undefined, "sem pergunta da regra, a ação não leva nenhuma");
+  assert.ok(sem.tarefas.every((x) => x.perguntaDeModelo === undefined));
 });

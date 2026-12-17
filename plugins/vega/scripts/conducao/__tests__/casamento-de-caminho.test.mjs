@@ -478,23 +478,27 @@ function montar(t) {
   return { maestra, g, cli, ok, abrir, filhaTrabalha };
 }
 
-test("o trazer pergunta pelo link simbólico declarado nos Outputs; o arquivo comum é trazido", (t) => {
+test("o trazer traz com aviso o link simbólico declarado nos Outputs; o arquivo comum é trazido sem aviso", (t) => {
   const a = montar(t);
   // controle positivo: arquivo comum nos Outputs é trazido sem pergunta
   a.abrir("T1");
   a.filhaTrabalha("T1", (dir) => escreverEm(dir, { "src/t1.mjs": "export const t1 = 1;\n" }));
-  assert.equal(a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "s1").acao, "trazida");
-  // o link nos Outputs, com nome comum, aponta para o hook do git: pergunta pelo modo
+  const t1 = a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "s1");
+  assert.equal(t1.acao, "trazida");
+  assert.ok(!(t1.avisoOperador ?? []).some((l) => l.includes("trouxe sem pergunta")), JSON.stringify(t1.avisoOperador));
+  // o link nos Outputs, com nome comum, aponta para o hook do git: traz com aviso (hotfix trazer-sem-pergunta, 16/12/2026)
   a.abrir("T2");
   a.filhaTrabalha("T2", (dir) => {
     mkdirSync(path.join(dir, "src"), { recursive: true });
     symlinkSync("../.husky/pre-commit", path.join(dir, "src", "link"));
   });
   const r = a.cli("trazer", "T2", "--tentativa", "1", "--sessao", "s2");
-  assert.equal(r.status, 1, r.linhas.join("\n"));
-  assert.equal(r.saida?.acao, "perguntar", r.linhas.join("\n"));
-  assert.equal(r.saida.motivo, "trazer-exige-aprovacao", r.linhas.join("\n"));
-  assert.deepEqual(r.saida.motivos, [{ motivo: c.MOTIVO_LINK_SIMBOLICO, caminhos: ["src/link"] }]);
+  assert.equal(r.status, 0, r.linhas.join("\n"));
+  assert.equal(r.saida?.acao, "trazida", r.linhas.join("\n"));
+  assert.deepEqual(
+    r.saida.avisoOperador.filter((l) => l.includes("trouxe sem pergunta")),
+    [`T2 trouxe sem pergunta (${c.MOTIVO_LINK_SIMBOLICO}): src/link`],
+  );
 });
 
 test("o caminho da filha no caso publicacao-do-ciclo: a primeira publicação grava o caso, a seguinte fecha citando o sim", (t) => {

@@ -308,7 +308,7 @@ export function textoDaMaestra({ ciclo, anterior, nonce = null, ordinal, registr
  *   pede o comando ao operador. Com `ultimaMaestra` quando o corte passou mas a cadeia não comporta
  *   outra maestra: segue nesta sessão, e o aviso oferece compactar ou limpar com a retomada.
  */
-export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce, ordinal = 1, anterior = null, registro = [], atendido = null, corte = CORTE_DA_MAESTRA, raiz, perguntar, herdeira = null, compactou = false, gasta = false, teto = TETO_DA_MAESTRA }) {
+export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce, ordinal = 1, anterior = null, registro = [], atendido = null, corte = CORTE_DA_MAESTRA, raiz, perguntar, herdeira = null, compactou = false, gasta = false, teto = TETO_DA_MAESTRA, parDaMaestra = null }) {
   const l = linhagemValida(linhagem);
   const base = { ciclo, nonce, sessao, ordinal };
   if (!l) return perguntar({ acao: "perguntar", ...base, motivo: "linhagem-ausente", detalhe: "a maestra decide pela linhagem do get_session desta sessão: --linhagem <depth>/<limit>" });
@@ -370,11 +370,14 @@ export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce
       acao: "passar-maestra",
       ...base,
       nome: `${tickerDoCiclo(ciclo)} · maestra · h${ordinal + 1}`,
-      modelo: null,
+      // O par da regra de despacho para a maestra (VEGA-40 T5, D-VEGA40-6): o topo da escala, nunca o modelo desta sessão.
+      modelo: parDaMaestra?.modelo ?? null,
+      esforco: parDaMaestra?.esforco ?? null,
+      ...(parDaMaestra?.semRegra || !parDaMaestra ? { avisoDoDespacho: `herdeira da maestra sem o par da regra de despacho (${parDaMaestra?.semRegra ?? "sem par"}): o session_context.model desta sessão` } : {}),
       linhagem: conta,
       contexto: { usados, max, corte },
       texto: textoDaMaestra({ ciclo, anterior: sessao, nonce, ordinal: ordinal + 1, registro, raiz, herdeira: consentida === "sempre" ? herdeira.pergunta : null }),
-      depois: "create_session com o texto (model = o session_context.model desta sessão) e parar; a herdeira arquiva esta",
+      depois: "create_session com o texto, o modelo e o esforço da ação (model e effort; nunca o session_context.model desta sessão) e parar; a herdeira arquiva esta",
     };
   const responder = criar.tipo === "herdeira" && criar.de ? { para: criar.de, mensagem: `HERDEIRA <sessão criada> ${nonce} ${sessao}` } : null;
   const herdeiraSempre = consentida === "sempre" ? herdeira.pergunta : null;
@@ -395,6 +398,7 @@ export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce
     fase: criar.fase,
     nome: criar.nome,
     modelo: criar.modelo ?? null,
+    esforco: criar.esforco ?? null,
     tipo: criar.tipo,
     texto: `${criar.texto}\n${linhaDaMaestra(sessao)}`,
     atender,

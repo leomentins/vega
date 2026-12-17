@@ -1052,6 +1052,9 @@ export const PONTEIRO_DO_AUTORIZAR = "autorizar-ciclo:";
 export const PARADAS_QUE_REPLANEJAM = Object.freeze([
   "ci-vermelho",
   "pergunta-da-filha",
+  // A parada por falha de quem executa sai na terceira falha (VEGA-40 T5, D-VEGA40-5); `segunda-falha`
+  // fica como histórico: a pergunta `conducao:segunda-falha:*` aberta antes do corte segue replanejando.
+  "terceira-falha",
   "segunda-falha",
   "teto-de-falhas",
   "teto-de-falhas-ambiente",

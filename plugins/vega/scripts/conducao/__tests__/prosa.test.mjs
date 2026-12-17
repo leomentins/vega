@@ -46,7 +46,11 @@ const DECLARACOES = [path.resolve(AQUI, "fixtures", "projeto-de-teste", ".altair
 // Hotfix conducao-trazer-ponta-de-outro-ciclo: o item do `trazer` para a ponta de outro ramo que o
 // plano da task nomeia, com o detalhe (marca, trailer, leitores) em scripts/conducao/contrato-atual.md,
 // fora da soma, e o que o `--aprovado` cobre na pergunta da faixa (66 palavras): 7037 → 7103. Teto ao medido.
-const FAIXA = { min: 5500, max: 7103 };
+// Hotfix trazer-sem-pergunta: o trazer avisa em vez de perguntar, e sai a prosa do `--aprovado`
+// e da tela dos Steps: 7103 → 7075. Teto ao medido.
+// VEGA-40 T5: o `abrir` e a `criar-condutora` levam o esforço junto do modelo, e a vigia reabre um
+// degrau acima até a terceira falha (3 palavras líquidas), absorvido junto com o main: 7075 → 7078. Teto ao medido.
+const FAIXA = { min: 5500, max: 7078 };
 // Gente que decide fora da condução e não é operador declarado.
 const OUTRAS_PESSOAS = ["Fulano", "Beltrano"];
 

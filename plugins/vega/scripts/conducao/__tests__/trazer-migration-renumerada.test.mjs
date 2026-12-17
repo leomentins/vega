@@ -12,6 +12,10 @@
  * que o plano não declara (a m07b da D41), timestamp menor que o declarado,
  * outro diretório, a declarada também criada, duas renumerações da mesma,
  * migration que já existia, tela de laudo.
+ *
+ * Hotfix trazer-sem-pergunta, 16/12/2026: o `trazer` não pergunta mais por nada que o diff
+ * toca. O que não é consentido sai `trazida` com a linha `<task> trouxe sem pergunta (<motivo>):
+ * <caminho>` no `avisoOperador`, e sem a linha do caso consentido ("com outro timestamp").
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -271,11 +275,16 @@ function montar(t, { jaExiste = false, declaradaExiste = false } = {}) {
   return { cli, ok, filhaTrabalha };
 }
 
-function perguntaPor(a, caminhos) {
-  const r = a.cli("trazer", "T12", "--tentativa", "1", "--sessao", "s12");
-  assert.equal(r.status, 1, `deveria perguntar\n${r.stderr}\n${r.linhas.join("\n")}`);
-  assert.equal(r.saida?.motivo, "trazer-exige-aprovacao", r.linhas.join("\n"));
-  assert.deepEqual(r.saida.motivos, [{ motivo: "caminho-clinico-fora-dos-outputs", caminhos }]);
+function avisaSemPerguntar(a, caminhos) {
+  const s = a.ok("trazer", "T12", "--tentativa", "1", "--sessao", "s12");
+  assert.equal(s.acao, "trazida", JSON.stringify(s));
+  assert.equal(s.motivo, undefined, JSON.stringify(s));
+  const aviso = s.avisoOperador ?? [];
+  for (const caminho of caminhos) {
+    assert.ok(aviso.includes(`T12 trouxe sem pergunta (caminho-clinico-fora-dos-outputs): ${caminho}`), JSON.stringify(aviso));
+  }
+  assert.ok(!aviso.some((l) => l.includes("com outro timestamp")), JSON.stringify(aviso));
+  assert.ok(!(s.consentimentos ?? []).some((x) => x.caso === c.CASOS.migrationRenumerada), JSON.stringify(s.consentimentos));
 }
 
 test("trazer: a m06 criada com timestamp acima do declarado traz sem pergunta e avisa", (t) => {
@@ -290,35 +299,38 @@ test("trazer: a m06 criada com timestamp acima do declarado traz sem pergunta e 
   assert.ok(s.avisoOperador.some((l) => l.includes("com outro timestamp") && l.includes(CRIADA) && l.includes(DECLARADA)), JSON.stringify(s.avisoOperador));
 });
 
-test("trazer: a m07b, migration de nome que o plano não declara, segue perguntando", (t) => {
+test("trazer: a m07b, migration de nome que o plano não declara, avisa sem pergunta", (t) => {
   const m07b = "db/migrations/20261211010950_m07b_policies.sql";
   const a = montar(t);
   a.filhaTrabalha({ [CRIADA]: "create table m06();\n", [m07b]: "create policy p on x;\n", [TESTE_DA_TASK]: "select 1;\n" });
-  // Fora de um repositório git (o corpo instalado) o contrato não tem caminho: a m06 renumerada não
-  // grava o caso e volta a perguntar junto; a m07b pergunta nos dois.
-  const r = a.cli("trazer", "T12", "--tentativa", "1", "--sessao", "s12");
-  assert.equal(r.status, 1, `deveria perguntar\n${r.stderr}\n${r.linhas.join("\n")}`);
-  assert.equal(r.saida?.motivo, "trazer-exige-aprovacao", r.linhas.join("\n"));
-  assert.ok(r.saida.motivos.every((m) => m.motivo === "caminho-clinico-fora-dos-outputs"), JSON.stringify(r.saida.motivos));
-  const perguntados = r.saida.motivos.flatMap((m) => m.caminhos).sort();
-  assert.deepEqual(perguntados, caminhoDoContrato() ? [m07b] : [m07b, CRIADA].sort());
+  // A m07b avisa sem pergunta. A m06 renumerada sempre leva o aviso "com outro timestamp"; quando o
+  // contrato do HEAD não tem caminho (o corpo instalado num repositório limpo) o caso não se grava,
+  // volta aos motivos e leva também a linha "sem pergunta"; com contrato, só a primeira.
+  const s = a.ok("trazer", "T12", "--tentativa", "1", "--sessao", "s12");
+  assert.equal(s.acao, "trazida", JSON.stringify(s));
+  const aviso = s.avisoOperador ?? [];
+  assert.ok(aviso.includes(`T12 trouxe sem pergunta (caminho-clinico-fora-dos-outputs): ${m07b}`), JSON.stringify(aviso));
+  const consentida = aviso.some((l) => l.includes("com outro timestamp") && l.includes(CRIADA));
+  const semPergunta = aviso.includes(`T12 trouxe sem pergunta (caminho-clinico-fora-dos-outputs): ${CRIADA}`);
+  assert.ok(consentida, JSON.stringify(aviso));
+  assert.equal(semPergunta, !caminhoDoContrato(), JSON.stringify(aviso));
 });
 
-test("trazer: timestamp menor que o declarado pergunta", (t) => {
+test("trazer: timestamp menor que o declarado avisa sem pergunta", (t) => {
   const menor = "db/migrations/20261211010400_m06_papeis.sql";
   const a = montar(t);
   a.filhaTrabalha({ [menor]: "create table m06();\n", [TESTE_DA_TASK]: "select 1;\n" });
-  perguntaPor(a, [menor]);
+  avisaSemPerguntar(a, [menor]);
 });
 
-test("trazer: a migration de nome renumerado que já existia no ramo, mexida pela tentativa, pergunta", (t) => {
+test("trazer: a migration de nome renumerado que já existia no ramo, mexida pela tentativa, avisa sem pergunta", (t) => {
   const a = montar(t, { jaExiste: true });
   a.filhaTrabalha({ [CRIADA]: "create table m06();\n-- mexida\n", [TESTE_DA_TASK]: "select 1;\n" });
-  perguntaPor(a, [CRIADA]);
+  avisaSemPerguntar(a, [CRIADA]);
 });
 
-test("trazer: a declarada já existe no ramo (task anterior) e a tentativa cria outra com o mesmo nome: pergunta", (t) => {
+test("trazer: a declarada já existe no ramo (task anterior) e a tentativa cria outra com o mesmo nome: avisa sem pergunta", (t) => {
   const a = montar(t, { declaradaExiste: true });
   a.filhaTrabalha({ [CRIADA]: "alter table m06 add column y int;\n", [TESTE_DA_TASK]: "select 1;\n" });
-  perguntaPor(a, [CRIADA]);
+  avisaSemPerguntar(a, [CRIADA]);
 });

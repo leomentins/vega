@@ -16,7 +16,7 @@ Alcance de cada conjunto:
 | ação | `o que a maestra faz` (cabeçalho antigo; hoje, o que a condutora faz) |
 | --- | --- |
 | `arquivar` | arquiva a sessão da filha cujo aviso já foi decidido; vem antes de toda outra ação e o nonce não depende do HEAD |
-| `abrir` | grava o marcador de cada task da leva (`abrir T<k>`) e cria a filha com a `partida` |
+| `abrir` | grava o marcador de cada task da leva (`abrir T<k>`) e cria a filha com a `partida`, o `modelo` e o `esforco` do item. O par sai da regra de despacho (`regraDoDespacho`, VEGA-40 T5) pelo papel `executor`, pelas coordenadas da task e pelo degrau da escada (falhas contadas + 1, até 3: a 2ª tentativa sobe o esforço, a 3ª o modelo); projeto sem `despachoDoProjeto`, ou task sem `**Coordenadas:**`, fica no modelo do tier ou da fase, sem esforço, com aviso em `avisoOperador` |
 | `trazer` | traz a tentativa avisada `OK` para o ramo do ciclo e confere |
 | `esperar` | não faz nada agora; o `motivo` diz pelo quê |
 | `perguntar` | leva a pergunta ao operador; o `motivo` diz qual |
@@ -30,7 +30,7 @@ Alcance de cada conjunto:
 | `encerrar-sessao` | grava o encerramento da fase anterior e, em `criar`, leva o `criar-condutora` da fase seguinte, que a própria condutora executa (VEGA-37 T8); `texto` é o prompt da sessão nova |
 | `fechar-ciclo` | entrega o texto do `/close-cycle` em sessão limpa |
 | `parar` | para a condução; o `motivo` diz por quê |
-| `criar-condutora` | só dentro do `encerrar-sessao` (campo `criar`), com CI verde: a condutora que encerra cria a da fase seguinte, com `fase`, `nome` pela fase (`<ciclo> · F<n>`, D-VEGA37-2, D-VEGA37-18), `modelo` do heading da fase, `tentativa` e `texto` da sessão como prompt; CI vermelho ou pendente não cria |
+| `criar-condutora` | só dentro do `encerrar-sessao` (campo `criar`), com CI verde: a condutora que encerra cria a da fase seguinte, com `fase`, `nome` pela fase (`<ciclo> · F<n>`, D-VEGA37-2, D-VEGA37-18), `modelo` e `esforco` da regra de despacho (papel `condutora`: `parecer`, `critico` quando a fase dela tem falha contada; a de fechamento do `fechar-ciclo` também, nunca `modelo: null`), `tentativa` e `texto` da sessão como prompt; sem `despachoDoProjeto`, o `modelo` do heading da fase e esforço nulo; CI vermelho ou pendente não cria |
 | `criar-fechamento` | `maestraCriarFechamento` (nome antigo), sem chamador no `proximo` desde a VEGA-37 T8 (a T10 a troca pelo `criar-condutora` de fase `fechamento`): depois de `Conducao-Encerrada: ciclo`, a sessão de fechamento com o `texto` do `/close-cycle` |
 | `passar` | ordem da troca (VEGA-37 T16), na fronteira: depois do encerramento gravado com `Conducao-Depois: passar`, a fase seguinte sem autorização e nenhuma passagem confirmada da fase anterior, a condutora escreve a nota no `molde` e roda `passar F<n> --nota`; `faseSeguinte` é a da herdeira, `tentativa` conta as desistências |
 | `desanexar-ramo` | a anterior em passagem com o ramo ainda anexado roda `desanexar-ramo --nonce` (`git switch --detach`) e fica com a posse |
@@ -68,12 +68,12 @@ A lista de ações do cabeçalho de `conducao.mjs` não cita `fazer-condutora`; 
 | `perguntar` | `sem-saida` | nenhuma regra decide: tasks pendentes com dependências não feitas |
 | `perguntar` | `marcador-invalido` | tentativa em voo sem nonce legível no marcador |
 | `perguntar` | `pergunta-da-filha` | a filha avisou `T<k>-FALHA pergunta <nonce>`; resposta com re-plano encerra a tentativa por `registrar-falha --coberta pergunta --motivo`, fora de todo teto |
-| `perguntar` | `segunda-falha` | falha avisada, ou Verificação vermelha revertida, numa task que já tem 1 falha contada |
+| `perguntar` | `terceira-falha` | falha avisada, ou Verificação vermelha revertida, numa task que já tem 2 falhas contadas (D-VEGA40-5: a segunda falha sobe a escada e abre a tentativa 3; `segunda-falha`, o motivo antigo, segue só no histórico e na lista que replaneja) |
 | `perguntar` | `filha-sumiu` | as filhas da tentativa estão `ARCHIVED` sem aviso, fora do reinício da ponte |
 | `perguntar` | `tentativa-sem-filha` | tentativa em voo sem filha nenhuma na entrada, fora do reinício da ponte e passado o `prazoMin` da task (dentro dele, `reentregar`) |
 | `perguntar` | `filha-esperando-clique` | filha viva da tentativa com `statusBucket` `BLOCKED` (ou estado `REQUIRES_ACTION`), sem aviso: no primeiro ciclo da vigia, sem falha a gravar (T18) |
 | `perguntar` | `prazo-vencido` | tentativa aberta há mais que o `prazoMin` da task, descontado o tempo em que ela esperou o operador (os itens de `perguntasAbertas` da mesma tentativa já respondidos, de `abertaEm` a `respondidaEm`; `pausaMin` quando descontou) |
-| `perguntar` | `teto-de-falhas` | task com 2 falhas contadas |
+| `perguntar` | `teto-de-falhas` | task com 3 falhas contadas; com 2, fora de voo, a tentativa 3 abre |
 | `perguntar` | `teto-de-falhas-ambiente` | task no teto próprio de falhas de ambiente (`BOTOES.tetoFalhasAmbiente`) |
 | `reentregar` | `operaria-nao-nasceu` | tentativa em voo sem filha nenhuma na entrada, dentro do `prazoMin` da task e fora do reinício da ponte: o `abrir` com o mesmo nonce devolve a mesma partida |
 | `cutucar` | `filha-caida` | todas as filhas vivas da tentativa com `statusBucket` `FAILED`, sem aviso e sem `cutucadaEm` desta queda (T40): a mensagem vem antes de contar falha de ambiente (T18) |
@@ -198,7 +198,7 @@ A marca `niveis` (hotfix vega-conducao-niveis) só conta com o trailer `Conducao
 | `Conducao-Iguais` | lerMarcas | o `n` da calibração na marca `aposentada`: a linha `seguiu sozinha: <motivo> (<n> iguais)` do relato |
 | `Conducao-Tentativa` | lerMarcas | a tentativa da task na marca `aposentada`: a mesma parada de volta para |
 | `Conducao-Niveis` | lerMarcas | precisa igualar o número do subject para a marca `niveis` valer |
-| `Conducao-Ponta-Alheia` | lerMarcas, shasAlheios, lerConsentimentos, commitsDoDesfazer, cicloEncerrado | na marca `alheia` (D48a do ATRM-61), lida só na linha principal (`--first-parent`): a ponta de outro ramo que o `trazer` trouxe com `--aprovado`; o que só vem dela (`ponta ^marcador`, com o `Conducao-Marcador` da mesma marca) não é histórico deste ciclo |
+| `Conducao-Ponta-Alheia` | lerMarcas, shasAlheios, lerConsentimentos, commitsDoDesfazer, cicloEncerrado | na marca `alheia` (D48a do ATRM-61), lida só na linha principal (`--first-parent`): a ponta de outro ramo que o plano da task nomeia e o `trazer` trouxe (com `--aprovado` até o hotfix trazer-sem-pergunta, 16/12/2026; hoje o plano basta); o que só vem dela (`ponta ^marcador`, com o `Conducao-Marcador` da mesma marca) não é histórico deste ciclo |
 | `Conducao-Ciclo-Id` | lerMarcas | o ciclo da marca (só o ciclo sem ramo a grava): com o `ciclo` pedido, a marca de outro ciclo não entra |
 
 `lerMarcas` guarda também o bloco inteiro de trailers em `conferida`, `falhou`, `revertida`, `rodada` e `carimbo`, para o `auditar` ler (`Conducao-Task`, `Conducao-Verificacao`, `Conducao-Publicacao`, `Conducao-Executor`, e `Conducao-Publicacao-Dispensada: operador` — a dispensa de publicação de task `nao-se-aplica` que o plano liga a publicação, T16; commit antigo sem ele vale pela frase que o adaptador lista em `publicacao.frasesLegadas`); a `conferida` leva também `Conducao-Fora-Dos-Outputs` e `Conducao-Canonico-Alterado`, copiados do registro `trazida`, de onde o `retomar` devolve o relato em `conferidas` e o ilegível em `avisosDoRelato` (D-VEGA20-26); a tabela lista só o que `lerMarcas` e `ultimaAutorizacao` consultam por nome.

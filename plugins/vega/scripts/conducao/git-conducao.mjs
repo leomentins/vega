@@ -828,7 +828,7 @@ export function registrarNiveis({ repo, ciclo, niveis, sim, pergunta = null }) {
 }
 
 /** Campos que o pedido de herdeira leva; o resto da ação não viaja. */
-const CAMPOS_DO_PEDIDO = Object.freeze(["tipo", "fase", "faseDaPassagem", "nome", "ordinal", "modelo", "tentativa", "texto", "trazer", "prazoMin", "sessaoLimpa", "de"]);
+const CAMPOS_DO_PEDIDO = Object.freeze(["tipo", "fase", "faseDaPassagem", "nome", "ordinal", "modelo", "esforco", "tentativa", "texto", "trazer", "prazoMin", "sessaoLimpa", "de"]);
 
 /**
  * O pedido de herdeira (3 níveis): a condutora não cria a herdeira; grava no
@@ -1714,8 +1714,8 @@ export function arquivosDaTentativa({ repo, ciclo, task, tentativa }) {
 
 /**
  * As pontas de outro ramo da faixa do `trazer` (D48a do ATRM-61): as que o plano congelado da task
- * cita nos Steps/Outputs e que a faixa traz (`verbos.pontasAlheiasAprovadas`). Só são aceitas com
- * `--aprovado` que confere com a ponta da tentativa; sem ele, vão na pergunta da faixa. Plano ilegível aqui ⇒ `[]`: a faixa pergunta, e o mesmo erro
+ * cita nos Steps/Outputs e que a faixa traz (`verbos.pontasAlheiasAprovadas`). O plano basta, sem
+ * `--aprovado` (hotfix trazer-sem-pergunta, 16/12/2026). Plano ilegível aqui ⇒ `[]`: a faixa recusa, e o mesmo erro
  * sai adiante, na leitura do plano que o `trazer` já faz.
  */
 function pontasAlheiasDoTrazer({ repo, ciclo, task, marcador, ponta }) {
@@ -1730,7 +1730,7 @@ function pontasAlheiasDoTrazer({ repo, ciclo, task, marcador, ponta }) {
   }
   return verbos.pontasAlheiasAprovadas({
     citadas,
-    aprovou: true, // quem chama decide: com `--aprovado` que confere, aceita; sem ele, só mostra na pergunta
+    aprovou: true, // o plano que nomeia a ponta basta (hotfix trazer-sem-pergunta)
     // Só objeto cujo sha começa pelo token: um ref (tag, ramo) de mesmo nome não resolve a ponta citada.
     resolver: (c) => {
       const sha = revOuNull(repo, c);
@@ -1746,8 +1746,9 @@ function pontasAlheiasDoTrazer({ repo, ciclo, task, marcador, ponta }) {
  * Traz a tentativa `<n>` da task. Recusa (`perguntar`) ponta que não descende
  * do marcador da referência local, faixa com commit que não descende dele
  * (merge de fora), commit com marca da condução, base do marcador fora do
- * ramo, ponta diferente da avisada,
- * diff que pede pergunta sem aprovação para aquele sha, e conflito. Traz por
+ * ramo, ponta diferente da avisada e conflito; o que o diff toca não pergunta,
+ * vira `avisoOperador` (hotfix trazer-sem-pergunta, 16/12/2026), e o `aprovado`
+ * (`--aprovado`) é aceito e ignorado. Traz por
  * fast-forward quando o HEAD é o pai do marcador, senão por
  * `cherry-pick -x marcador..ponta` (§2.2#23). Trazida, apaga a referência da
  * tentativa (origin e local) e grava o registro `trazida`. Quem recusa e
@@ -1784,9 +1785,9 @@ export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao
   const main = verbos.precisaDoMain({ faixa, caminho, merges }) ? buscarMain(repo, ciclo) : { sha: null, erro: null };
   const doMain = main.sha;
   const noMain = new Set(doMain ? linhas(rodar(repo, ["rev-list", `${marcador}..${doMain}`])) : []);
-  // D48a do ATRM-61: a ponta de outro ramo que o plano da task nomeia, com `--aprovado` da ponta da tentativa.
-  const citadas = verbos.precisaDoMain({ faixa, caminho, merges }) ? pontasAlheiasDoTrazer({ repo, ciclo, task, marcador, ponta }) : [];
-  const alheias = citadas.length && aprovado && aprovadoConfere(repo, aprovado, ponta) ? citadas : [];
+  // D48a do ATRM-61: a ponta de outro ramo que o plano da task nomeia. Desde o hotfix trazer-sem-pergunta
+  // (16/12/2026) o plano basta, sem `--aprovado`: o sim pedido era o mesmo do diff, e o trazer não pergunta.
+  const alheias = verbos.precisaDoMain({ faixa, caminho, merges }) ? pontasAlheiasDoTrazer({ repo, ciclo, task, marcador, ponta }) : [];
   const daAlheia = new Set(alheias.flatMap((a) => linhas(rodar(repo, ["rev-list", a, `^${marcador}`]))));
   const naFaixa = verbos.conferirFaixa({
     alheia: alheias.length ? { contem: (c) => daAlheia.has(c) } : null,
@@ -1802,25 +1803,7 @@ export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao
     comMarca: () => new Set(linhas(rodar(repo, ["rev-list", "--extended-regexp", "--grep=^Conducao: ", `${marcador}..${ponta}`]))),
     subjectDe: (c) => subject(repo, c),
   });
-  if (naFaixa) {
-    // Ponta que o plano nomeia, sem `--aprovado`: a pergunta já diz o que o `--aprovado` desta ponta
-    // cobre — a faixa e o diff que conta depois dela —, porque ele vale também em `exigirAprovacao`.
-    if (naFaixa.motivo === "faixa-fora-do-marcador" && citadas.length && !alheias.length) {
-      const cru = caminhosDoIntervalo(repo, marcador, ponta);
-      const cobre = verbos.caminhosDoDiff({
-        cru,
-        merges,
-        marcador,
-        ponta,
-        doMain,
-        baseComum: () => rodar(repo, ["merge-base", marcador, doMain]),
-        blob: (rev, p) => blobOuNull(repo, rev, p),
-        alheias: citadas.map((a) => ({ ponta: a, baseComum: () => rodar(repo, ["merge-base", marcador, a]) })),
-      });
-      return { ...naFaixa, pontasCitadas: citadas, aprovadoCobreTambem: cobre };
-    }
-    return naFaixa;
-  }
+  if (naFaixa) return naFaixa;
 
   const head = rodar(repo, ["rev-parse", "HEAD"]);
   const paiMarcador = rodar(repo, ["rev-parse", `${marcador}^`]);
@@ -1906,9 +1889,9 @@ export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao
     quem: nomeDoOperador(repo),
     quando: new Date().toISOString(),
   });
-  const motivos = devolverAosMotivos(porDecisao.motivos, doTrazer.voltam);
-  const semAprovacao = verbos.exigirAprovacao({ base, ponta, aprovado, motivos, confere: () => aprovadoConfere(repo, aprovado, ponta) });
-  if (semAprovacao) return semAprovacao;
+  // Hotfix trazer-sem-pergunta (16/12/2026, D1b): o que o diff toca não pergunta, em motivo nenhum —
+  // vira aviso ao operador. O `--aprovado` segue aceito na linha de comando e não muda nada aqui.
+  const avisosSemPergunta = verbos.avisosDoTrazer({ task, motivos: devolverAosMotivos(porDecisao.motivos, doTrazer.voltam) });
 
   const modo = verbos.modoDeTrazer({ head, paiMarcador });
   // Ciclo sem ramo, task que empurra no meio: o trabalho já está no principal do origin, e só o
@@ -1931,7 +1914,7 @@ export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao
     for (const a of alheias) {
       const msg = [
         `Conducao: ${task} tentativa ${tentativa} ponta alheia`,
-        `A faixa da ${task} trouxe a ponta ${a.slice(0, 8)} de outro ramo, nomeada no plano da task e aprovada pelo operador (--aprovado ${ponta.slice(0, 8)}). O que só vem dela não conta como histórico deste ciclo.`,
+        `A faixa da ${task} trouxe a ponta ${a.slice(0, 8)} de outro ramo, nomeada no plano da task (tentativa ${ponta.slice(0, 8)}). O que só vem dela não conta como histórico deste ciclo.`,
         Object.entries({ "Conducao-Task": task, "Conducao-Tentativa": String(tentativa), [TRAILER_PONTA_ALHEIA]: a, "Conducao-Marcador": marcador, ...trailerDoCiclo(repo, ciclo) })
           .map(([k, v]) => `${k}: ${v}`)
           .join("\n"),
@@ -1990,6 +1973,7 @@ export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao
   // D-VEGA20-26: uma linha do relato por arquivo de fora dos Outputs, e uma pelo canonico, nunca calado.
   const avisoOperador = [
     ...foraDosOutputsDaTask.map((c) => `${task} trouxe de fora dos Outputs: ${c}`),
+    ...avisosSemPergunta,
     // D56a do ATRM-60: o conserto de migration do ciclo não pergunta, mas o operador fica sabendo (nota de percalços).
     ...(decidido.consertadas ?? []).map((c) => `${task} consertou migration do ciclo ainda não publicada, sob carimbo que aprova: ${c}`),
     ...(decidido.renumeradas ?? []).map((r) => `${task} criou a migration dos Outputs com outro timestamp: ${r.caminho} (o plano dizia ${r.declarada})`),

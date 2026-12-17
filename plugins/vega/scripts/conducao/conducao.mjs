@@ -112,8 +112,8 @@
  *      caminho clínico de tela no segmento que os Steps nomeiam (C24 do VEGA-28, P21/P24 do ATRM-51)
  *      conflito do cherry-pick só em saída gerada declarada (`saidas_geradas` do `.vega/`) é regerado
  *      pelo comando dela e entra no commit, sem perguntar (`regeneradas`; HN-29 T23)
- *      `--aprovado` aceita o SHA inteiro ou prefixo único de 7+ caracteres da ponta;
- *      o que não confere sai `perguntar` com motivo `aprovado-nao-confere` (P24 do ATRM-51)
+ *      não pergunta pelo que o diff toca (hotfix trazer-sem-pergunta, 16/12/2026): cada motivo
+ *      vira linha de `avisoOperador`; `--aprovado` segue aceito e não muda nada
  *      registro de caso consentido que não se grava depois da trazida sai `perguntar consentimento-nao-gravado`
  *      com o trabalho trazido e `remedio: regravar-consentimentos` (D-VEGA37-36); o `proximo` repete a
  *      pergunta enquanto faltar registro
@@ -213,6 +213,10 @@
  *                    [--estado <e>] [--sha <sha>] [--nonce <x>] [--quando <ISO>]
  * com procedência `observado`. Falha ao gravar o log avisa no stderr e não
  * muda a saída nem o exit do verbo.
+ *   servido --sessao <id> --nonce <x> --modelo <m> [--modelo-do-turno <m>] [--esforco <e>]
+ * (VEGA-40 T6): logo depois de cada `create_session`, com o que o `get_session` reporta
+ * (`session_context.model`, `external_metadata.last_served_model`, o esforço); casa com a ação
+ * pelo nonce, grava pedido e servido lado a lado (evento `servido`) e devolve `aviso` quando divergem.
  *
  * A volta da parada aposentada (VEGA-20 T20): quando o operador diz na conversa que quer voltar a
  * ser perguntado, a sessão grava a frase dele por
@@ -302,6 +306,8 @@ import {
   regraVigia,
   regraWorkstation,
   nomeDaCondutora,
+  parDaCondutora,
+  parDoDespacho,
   vagasDoTeto,
   TRAILER_DA_APOSENTADA,
   TEXTO_DA_CALIBRACAO,
@@ -333,7 +339,9 @@ import {
   tasksQueMudaramDeClasse,
 } from "./ler-plano.mjs";
 
-import { ORDEM_DE_PESO } from "../coordenadas/coordenadas.mjs";
+import { ORDEM_DE_PESO, conferirCoordenadas } from "../coordenadas/coordenadas.mjs";
+import { acharSincrono, completarSincrono } from "../despacho/linha.mjs";
+import { NIVEIS as NIVEIS_DE_ESFORCO, TIERS as TIERS_DO_DESPACHO } from "../despacho/regra.mjs";
 
 const { parsePhaseCommit } = createRequire(import.meta.url)("../../hooks/lib/phase-commit-regex.js");
 
@@ -678,9 +686,9 @@ export function semSaidasGeradasNaVaga(ctx, geradas) {
  * `consentimentos` são os casos do ciclo no git (`lerConsentimentos`); `modelo` é o id do modelo
  * da sessão que chama (`proximo --modelo`), que o recibo da decisão do agente nomeia.
  */
-export function contextoDoProximo({ ciclo, head, plano, planoBlob, planoHead, planoHeadBlob, diffPlano, autorizacoes, estado, entrada = {}, agora = null, reinicioEm = null, encerradas = new Set(), repo = null, replanos = null, anteriores = [], planoHeadTexto = null, planoTexto = null, reconhecer = parsePhaseCommit, autorizacaoDoCiclo = null, conferencia = [], temCi = true, geradas = [], tiers = {}, passagem = null, consentimentos = [], niveis: arranjo = 2, emEspera = new Set(), modelo = null }, acao) {
+export function contextoDoProximo({ ciclo, head, plano, planoBlob, planoHead, planoHeadBlob, diffPlano, autorizacoes, estado, entrada = {}, agora = null, reinicioEm = null, encerradas = new Set(), repo = null, replanos = null, anteriores = [], planoHeadTexto = null, planoTexto = null, reconhecer = parsePhaseCommit, autorizacaoDoCiclo = null, conferencia = [], temCi = true, geradas = [], tiers = {}, passagem = null, consentimentos = [], niveis: arranjo = 2, emEspera = new Set(), modelo = null, despacho = null, host = null }, acao) {
   const ctx = contextoDaDecisao(
-    { ciclo, head, plano, planoBlob, planoHead, planoHeadBlob, diffPlano, autorizacoes, estado, entrada, agora, reinicioEm, encerradas, repo, replanos, anteriores, planoHeadTexto, planoTexto, reconhecer, autorizacaoDoCiclo, conferencia, temCi, tiers, passagem, consentimentos, niveis: arranjo, emEspera },
+    { ciclo, head, plano, planoBlob, planoHead, planoHeadBlob, diffPlano, autorizacoes, estado, entrada, agora, reinicioEm, encerradas, repo, replanos, anteriores, planoHeadTexto, planoTexto, reconhecer, autorizacaoDoCiclo, conferencia, temCi, tiers, passagem, consentimentos, niveis: arranjo, emEspera, despacho, host },
     {
       acao,
       nonce,
@@ -886,6 +894,16 @@ export function arvoresDoRepo(repo) {
     else if (l === "detached") atual.destacada = true;
   }
   return out;
+}
+
+/** O motivo da trava (`locked <motivo>`) da árvore em `git worktree list`; `null` sem trava. */
+function travaDaArvore(repo, caminho) {
+  let atual = null;
+  for (const l of git(repo, ["worktree", "list", "--porcelain"]).split("\n")) {
+    if (l.startsWith("worktree ")) atual = l.slice("worktree ".length);
+    else if (atual && mesmoCaminho(atual, caminho) && (l === "locked" || l.startsWith("locked "))) return l.slice("locked".length).trim();
+  }
+  return null;
 }
 
 function mesmoCaminho(a, b) {
@@ -1157,13 +1175,14 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
     const reservas = reservasDaArvore(anexada?.caminho ?? propria, ciclo);
     const slug = ramo.startsWith(`ciclo-${ciclo}-`) ? ramo.slice(`ciclo-${ciclo}-`.length) : null;
     const fase = alvo.situacao === "fechamento" ? "fechamento" : alvo.fase;
+    // A primeira condutora passa pela regra de despacho (VEGA-40 T5): parecer, nunca o modelo de quem cria.
     const modelo = plano?.fases.find((f) => f.id === fase)?.modelo ?? null;
     criar = {
       primeira: true,
       tipo: "primeira",
       fase,
       nome: nomeDaCondutora(ciclo, fase),
-      modelo,
+      ...parDaCondutora({ despacho: despachoDoRepo(repo) }, { legado: modelo }),
       texto: textoDaProximaSessao({
         ciclo,
         fase,
@@ -1216,6 +1235,8 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
     herdeira: herdeira ? escolhaDaHerdeira({ repo, ciclo, pergunta_id: herdeira, ordinal, ler: lerPergunta }) : null,
     compactou: Boolean(compactou) || compactadas.length > 0,
     gasta: Boolean(herdeira) && compactadas.includes(herdeira),
+    // A herdeira da maestra nasce com o par da regra (D-VEGA40-6), nunca o session_context.model desta sessão.
+    parDaMaestra: parDoDespacho({ despacho: despachoDoRepo(repo) }, { papel: "maestra" }),
   });
   // A reserva antes do create_session: só a maestra que a grava cria a condutora deste pedido.
   if (decidida.acao === "criar-condutora" && !criar.primeira) {
@@ -1444,9 +1465,29 @@ export function desmontarAnterior({ repo, ciclo, nonce: n, entrada, arquivadas }
     mkdirSync(path.dirname(arquivadas), { recursive: true });
     appendFileSync(arquivadas, `${lista && !lista.endsWith("\n") ? "\n" : ""}${arvore.nome}\n`);
   }
+  // A ponte do host trava toda árvore de sessão com um motivo que cita o nome da árvore e o pid
+  // dela (`<host> agent <nome> (pid …)`) e não solta a da sessão arquivada (débito
+  // ae-atrm64-arvore-da-condutora-anterior-nao-desmonta). Com a anterior arquivada e a árvore limpa,
+  // reconferidas acima, a trava cujo motivo cita ESTA árvore e um pid sai por `worktree unlock`;
+  // trava de outro dono segue recusando (o operador decide).
+  const trava = travaDaArvore(repo, arvore.caminho);
+  const destravada = trava !== null && trava.includes(` ${arvore.nome} (pid `);
+  if (destravada) {
+    const u = tentarGit(repo, ["worktree", "unlock", arvore.caminho]);
+    if (u.status !== 0) throw new ErroPlano("desmonte-recusado", `git worktree unlock ${arvore.caminho}: ${u.erro} — o nome ficou na lista de arquivadas, a limpeza a solta`);
+  }
   const rm = tentarGit(repo, ["worktree", "remove", arvore.caminho]);
-  if (rm.status !== 0) throw new ErroPlano("desmonte-recusado", `git worktree remove ${arvore.caminho}: ${rm.erro} — o nome ficou na lista de arquivadas, a limpeza a solta`);
+  if (rm.status !== 0) throw new ErroPlano("desmonte-recusado", `git worktree remove ${arvore.caminho}: ${rm.erro}${destravada ? " (a trava da ponte ja saiu)" : ""} — o nome ficou na lista de arquivadas, a limpeza a solta`);
   return { acao: "anterior-desmontada", ciclo, fase: p.fase, caminho: arvore.caminho, nome: arvore.nome, arquivadas, nonce: n };
+}
+
+/**
+ * As coordenadas da condutora de uma fase (VEGA-39 AC-VEGA39-2): ela conduz sobre o ramo do ciclo
+ * (estrago que se desfaz no git, decide a engenharia, toca o harness); a etapa vem da fase.
+ */
+export function coordenadasDaCondutora(fase) {
+  const etapa = fase === "planejamento" ? "planejamento/write_plan" : fase === "fechamento" ? "fechamento/close_cycle" : "execucao/fechamento_de_fase";
+  return { estrago: "desfaz_no_git/ramo_do_ciclo", etapa, quem_decide: "engenharia/operador_da_sessao", o_que_toca: "harness" };
 }
 
 /**
@@ -1471,6 +1512,7 @@ export function textoDaProximaSessao({ ciclo, fase, repo, sessao, peloCiclo = fa
     ...(fase === "planejamento" ? textoDoPlanejamento(ciclo, verbos) : []),
   ]
     .concat(fase === "planejamento" ? [] : linhasDoLaco({ ciclo, fase, arvore, sessao, peloCiclo, anterior, primeira, autorizada, verbos, operador }))
+    .concat(linhaDeCoordenadas(conferirCoordenadas(coordenadasDaCondutora(fase)).caminhos))
     .join("\n");
 }
 
@@ -1564,6 +1606,20 @@ export function reservasDaArvore(caminho, ciclo) {
     if (m?.ciclo !== ciclo) return null;
     return { banda: m.banda ?? null, lane: m.lane ?? null };
   } catch {
+    return null;
+  }
+}
+
+/**
+ * O adaptador de despacho do projeto de `repo` (a export nomeada `despachoDoProjeto` do código do
+ * adaptador, VEGA-40 T2), que dá à regra de despacho o tipo de cada classe e a escada por host;
+ * sem `repo`, o da árvore do núcleo; o projeto que não o declara, ou ilegível, `null` (com o erro no stderr).
+ */
+export function despachoDoRepo(repo = null) {
+  try {
+    return (repo ? adaptador.codigoDoAdaptador(repo) : adaptador.codigoDoNucleo()).despacho ?? null;
+  } catch (e) {
+    process.stderr.write(`conducao: despachoDoProjeto ilegível, as sessões nascem com o modelo do tier ou da fase e sem esforço — ${e.codigo ?? e.name}: ${e.message}\n`);
     return null;
   }
 }
@@ -1683,6 +1739,32 @@ function encerradaNaCopiaRemota(repo, ciclo, fase, n) {
     if (sha && enc?.trim() === fase && non?.trim() === n) return { sha, copia };
   }
   return null;
+}
+
+/**
+ * As marcas que o `limpar` lê: as do HEAD e as do ramo do ciclo (local `ciclo-<id>[-<slug>]` e o
+ * espelho dele no origin), sem repetir sha. O Step 10.0 roda da árvore principal depois do squash
+ * (ATRM-61, 16/12/2026): o `main` não tem marca nenhuma, e toda tentativa que perdeu para outra
+ * aparecia em voo. A recusa segue: tentativa de task sem `conferida` em ramo nenhum continua viva.
+ */
+export function marcasDoFechamento(repo, ciclo) {
+  const r = tentarGit(repo, ["for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/"]);
+  const ramos = (r.status === 0 ? r.saida ?? "" : "")
+    .split("\n")
+    .map((x) => x.trim())
+    .filter((x) => {
+      const curto = x.replace(/^refs\/heads\//, "").replace(/^refs\/remotes\/origin\//, "");
+      return curto !== x && ehRamoDoCiclo(curto, ciclo);
+    });
+  const vistos = new Set();
+  const out = [];
+  for (const ref of ["HEAD", ...ramos])
+    for (const m of lerMarcas(repo, ref, ciclo)) {
+      if (vistos.has(m.sha)) continue;
+      vistos.add(m.sha);
+      out.push(m);
+    }
+  return out;
 }
 
 /** Ramo do ciclo, com ou sem slug — a mesma regra do `adotar` (VEGA-26 T7). */
@@ -2176,6 +2258,10 @@ export function proximo({ repo, ciclo, entrada = {}, entradaErro = null, reinici
     consentimentos: lerConsentimentos(repo, { ciclo }),
     // O modelo da sessão que chama (`--modelo`), para o recibo da decisão do agente.
     modelo,
+    // Modelo e esforço de toda sessão criada saem da regra de despacho (VEGA-40 T5), com o
+    // adaptador de despacho do projeto e o host da entrada (sem ele, o da condução).
+    despacho: despachoDoRepo(repo),
+    host: typeof entrada.host === "string" && entrada.host.trim() ? entrada.host.trim() : null,
   });
   // Os passos do ramo no fechamento (T9) vêm depois da ordem das regras, sobre a ação que ela decidiu.
   const comRamo = comAEntradaDoVerbo(comPassosDoRamo(decidida, { ramo: gitConducao.ramoNoOrigin(repo, ciclo), temCi: temCi !== false, entrada, niveis: arranjo }), arranjo);
@@ -3603,7 +3689,7 @@ function verboDeGit(verbo, resto, { repo, ciclo }) {
     case "desistir-da-passagem":
       return gitConducao.desistirDaPassagem({ repo, ciclo, fase: resto.find((a) => /^F\d{1,2}$/.test(a)), motivo: flag(resto, "--motivo") ?? null });
     case "limpar": {
-      const estado = estadoDasTasks(lerMarcas(repo, "HEAD", ciclo), lerRefsLocais(repo, ciclo), gitConducao.lerTrazidas(repo, ciclo));
+      const estado = estadoDasTasks(marcasDoFechamento(repo, ciclo), lerRefsLocais(repo, ciclo), gitConducao.lerTrazidas(repo, ciclo));
       return gitConducao.limpar({ repo, ciclo, emVoo: [...estado.emVoo.values()], trazidas: [...estado.trazidas.values()] });
     }
   }
@@ -3658,6 +3744,205 @@ function registrarEvento(resto, ciclo, decl) {
   if (n !== undefined) saida.tentativa = n;
   const r = logEventos.registrar(saida, { procedencia: "observado", quando: flag(resto, "--quando"), pasta: decl.pastaDoLog });
   return { acao: "evento-registrado", ciclo, ...r };
+}
+
+// ── servido contra pedido (VEGA-40 T6, AC-VEGA40-4) ─────────────────────────
+
+/** `T3:<modelo>+T5:<modelo>` → Map task → valor. */
+function porTask(texto) {
+  const m = new Map();
+  for (const par of String(texto ?? "").split("+")) {
+    const i = par.indexOf(":");
+    if (i > 0) m.set(par.slice(0, i), par.slice(i + 1));
+  }
+  return m;
+}
+
+/**
+ * O pedido de uma ação de criação de sessão, achado no log pelo nonce: a ação com `nonce` próprio
+ * (`criar-condutora` e as da troca) leva `modelo` e `esforco`; o `abrir` leva `nonces` na ordem das
+ * tasks da leva, que é a ordem dos objetos `task` do evento, e o par por task em `modelos`/`esforcos`.
+ * Vale a última intenção com o nonce que leva o par; a repetida sem par (`responder-de-novo`, a
+ * pergunta do mesmo nonce) não apaga o pedido, e só sem nenhuma com par vale a última sem ele.
+ * Sem achar, `null`.
+ */
+export function pedidoDoNonce(linhas, nonce) {
+  const eventos = linhas.filter((l) => l.linha === "evento" && l.procedencia === "intencao");
+  let semPar = null;
+  for (let k = eventos.length - 1; k >= 0; k--) {
+    const ev = eventos[k];
+    const a = ev.atributos ?? {};
+    const sufixo = (tipo) => ev.objetos?.filter((o) => o.tipo === tipo).map((o) => o.id.slice(o.id.lastIndexOf("/") + 1)) ?? [];
+    const fase = sufixo("fase")[0] ?? null;
+    if (a.nonce === nonce) {
+      const p = { acao: ev.acao, fase, task: sufixo("task")[0] ?? null, tentativa: null, modelo: a.modelo ?? null, esforco: a.esforco ?? null };
+      if (p.modelo || p.esforco) return p;
+      semPar ??= p;
+      continue;
+    }
+    const i = typeof a.nonces === "string" ? a.nonces.split("+").indexOf(nonce) : -1;
+    if (i < 0) continue;
+    const task = sufixo("task")[i] ?? null;
+    const tent = ev.objetos?.find((o) => o.tipo === "tentativa" && task && o.id.includes(`/${task}/`));
+    return {
+      acao: ev.acao,
+      fase,
+      task,
+      tentativa: tent ? Number(tent.id.slice(tent.id.lastIndexOf("/") + 1)) : null,
+      modelo: porTask(a.modelos).get(task) ?? null,
+      esforco: porTask(a.esforcos).get(task) ?? null,
+    };
+  }
+  return semPar;
+}
+
+/**
+ * O degrau de um modelo na escada do host (`{ mecanico: { model }, parecer, critico }`): o índice
+ * do tier em `TIERS_DO_DESPACHO` cujo `model` é o id ou está contido nele (o apelido do tier
+ * contido no id completo que o host reporta). Fora da escada, -1: não se compara, só se diz diferente.
+ */
+export function degrauDoModelo(modelo, escada) {
+  if (typeof modelo !== "string" || !modelo || !escada) return -1;
+  const m = modelo.toLowerCase();
+  return TIERS_DO_DESPACHO.findIndex((t) => {
+    const alias = typeof escada[t]?.model === "string" ? escada[t].model.toLowerCase() : "";
+    return alias && alias !== "inherit" && (m === alias || m.includes(alias));
+  });
+}
+
+function mesmoModelo(a, b, escada) {
+  if (a === b) return true;
+  const x = a.toLowerCase();
+  const y = b.toLowerCase();
+  if (x.includes(y) || y.includes(x)) return true;
+  const da = degrauDoModelo(a, escada);
+  return da >= 0 && da === degrauDoModelo(b, escada);
+}
+
+const PESO_DA_DIVERGENCIA = Object.freeze({ "sem-leitura": 1, acima: 2, diferente: 3, abaixo: 4 });
+
+/**
+ * Pedido contra servido. Pura. Modelo: o servido (`session_context.model`) e o do turno
+ * (`last_served_model`, que pega o fallback de um turno) contra o pedido; vale o pior dos dois.
+ * Esforço: na ordem global `NIVEIS_DE_ESFORCO`; pedido com esforço e servido sem leitura é
+ * `sem-leitura`. Pedido nulo não se confere. Toda divergência leva aviso — nunca passa calada
+ * (AC-VEGA40-4); a abaixo do pedido é o rebaixamento.
+ *
+ * @returns {{ divergencia: string[], aviso: string|null }}
+ */
+export function conferirServido({ pedido, servido, escada = null, sessao = null }) {
+  const divergencia = [];
+  if (pedido?.modelo) {
+    let pior = null;
+    for (const m of [servido?.modelo, servido?.modeloDoTurno].filter((x) => typeof x === "string" && x)) {
+      if (mesmoModelo(pedido.modelo, m, escada)) continue;
+      const dp = degrauDoModelo(pedido.modelo, escada);
+      const ds = degrauDoModelo(m, escada);
+      const tipo = dp >= 0 && ds >= 0 ? (ds < dp ? "abaixo" : "acima") : "diferente";
+      if (!pior || PESO_DA_DIVERGENCIA[tipo] > PESO_DA_DIVERGENCIA[pior]) pior = tipo;
+    }
+    if (!servido?.modelo && !servido?.modeloDoTurno) pior = "sem-leitura";
+    if (pior) divergencia.push(`modelo-${pior}`);
+  }
+  if (pedido?.esforco) {
+    const e = servido?.esforco;
+    if (!e) divergencia.push("esforco-sem-leitura");
+    else if (e !== pedido.esforco) {
+      const ip = NIVEIS_DE_ESFORCO.indexOf(pedido.esforco);
+      const is = NIVEIS_DE_ESFORCO.indexOf(e);
+      divergencia.push(`esforco-${ip >= 0 && is >= 0 ? (is < ip ? "abaixo" : "acima") : "diferente"}`);
+    }
+  }
+  if (!divergencia.length) return { divergencia, aviso: null };
+  const lado = (m, e) => `${m ?? "?"}/${e ?? "?"}`;
+  const servidoTexto = lado(servido?.modelo, servido?.esforco) + (servido?.modeloDoTurno && servido.modeloDoTurno !== servido?.modelo ? ` (turno em ${servido.modeloDoTurno})` : "");
+  const rebaixou = divergencia.some((d) => d.endsWith("-abaixo"));
+  return {
+    divergencia,
+    aviso:
+      `${rebaixou ? "rebaixamento" : "servido diferente do pedido"}: a sessão ${sessao ?? "criada"} pediu ${lado(pedido.modelo, pedido.esforco)} ` +
+      `e foi servida em ${servidoTexto} (${divergencia.join(", ")}) — mostrar ao operador`,
+  };
+}
+
+/**
+ * `servido --sessao <id> --nonce <x> --modelo <session_context.model> [--modelo-do-turno <last_served_model>]
+ * [--esforco <e>]`: a maestra o chama logo depois de cada `create_session`, com o que o `get_session`
+ * reporta. Casa com a ação pelo nonce no log do ciclo, grava o evento `servido` (procedência
+ * `observado`) com pedido e servido lado a lado e devolve o aviso quando divergem.
+ */
+/** Completa a linha do despacho com o servido; `{ perdida: "linha-perdida: <motivo>" }` quando não dá. Nunca lança. */
+function completarLinhaDoServido({ raiz, nonce, servido }) {
+  try {
+    const achada = acharSincrono(nonce, { raiz });
+    if (!achada?.ok || !achada.despacho_id) return { perdida: `linha-perdida: nenhuma linha de despacho com o nonce ${nonce}` };
+    const feito = completarSincrono(
+      achada.despacho_id,
+      {
+        "gen_ai.response.model": servido.modelo,
+        "gen_ai.response.reasoning.level": servido.esforco ?? null,
+      },
+      { raiz },
+    );
+    return feito?.ok ? { perdida: null } : { perdida: `linha-perdida: ${feito?.motivo ?? "destino"}` };
+  } catch (e) {
+    return { perdida: `linha-perdida: ${e?.name ?? "throw"}` };
+  }
+}
+
+function registrarServido(resto, ciclo, decl, repo) {
+  const sessao = flag(resto, "--sessao");
+  const nonce = flag(resto, "--nonce");
+  const modelo = flag(resto, "--modelo");
+  if (!sessao || !nonce || !modelo) throw new ErroPlano("uso", "servido exige --sessao <id> --nonce <x> --modelo <m> [--modelo-do-turno <m>] [--esforco <e>]");
+  const servido = { modelo, modeloDoTurno: flag(resto, "--modelo-do-turno") ?? null, esforco: flag(resto, "--esforco") ?? null };
+  const pedido = pedidoDoNonce(logEventos.lerLog(logEventos.arquivoDoLog(ciclo, decl.pastaDoLog)), nonce);
+  let escada = null;
+  // A declaração mora na raiz da árvore: chamado de uma subpasta, o verbo sobe até ela.
+  const raiz = tentarGit(repo, ["rev-parse", "--show-toplevel"]);
+  const despacho = despachoDoRepo(raiz.status === 0 && raiz.saida ? raiz.saida : repo);
+  if (despacho?.hostDaConducao) {
+    try {
+      escada = despacho.escadaDoHost(despacho.hostDaConducao);
+    } catch (e) {
+      process.stderr.write(`conducao: escada do host ilegível, o servido só se compara por igualdade — ${e.message}\n`);
+    }
+  }
+  const { divergencia, aviso } = pedido
+    ? conferirServido({ pedido, servido, escada, sessao })
+    : { divergencia: [], aviso: `o nonce ${nonce} não casa com nenhuma ação no log do ciclo: o servido da sessão ${sessao} fica gravado sem o pedido ao lado — mostrar ao operador` };
+  const evento = {
+    acao: "servido",
+    ciclo,
+    fase: pedido?.fase ?? undefined,
+    task: pedido?.task ?? undefined,
+    tentativa: pedido?.tentativa ?? undefined,
+    sessao,
+    nonce,
+    modelo: pedido?.modelo ?? undefined,
+    esforco: pedido?.esforco ?? undefined,
+    modeloServido: servido.modelo,
+    modeloDoTurno: servido.modeloDoTurno ?? undefined,
+    esforcoServido: servido.esforco ?? undefined,
+    divergencia: divergencia.length ? divergencia.join("+") : undefined,
+  };
+  const r = logEventos.registrar(evento, { procedencia: "observado", quando: flag(resto, "--quando"), pasta: decl.pastaDoLog });
+  // O log vem primeiro. Depois a linha do despacho (VEGA-40 T12): acha-se pelo nonce da ação e completa-se pelo
+  // `despacho_id` dela (o id só vai ao filho; quem conduz não o vê). Não achar, ou o destino falhar, é aviso
+  // `linha-perdida` e nunca muda a saída do `servido`.
+  const linha = completarLinhaDoServido({ raiz: raiz.status === 0 && raiz.saida ? raiz.saida : repo, nonce, servido });
+  return {
+    ...(linha.perdida ? { avisoLinha: linha.perdida } : {}),
+    acao: "servido",
+    ciclo,
+    sessao,
+    nonce,
+    pedido: pedido ? { acao: pedido.acao, task: pedido.task, modelo: pedido.modelo, esforco: pedido.esforco } : null,
+    servido,
+    divergencia,
+    aviso,
+    ...r,
+  };
 }
 
 /**
@@ -3809,6 +4094,10 @@ export function main(argv) {
     const decl = adaptador.lerAdaptador(repo);
     if (verbo === "registrar-evento") {
       process.stdout.write(`${JSON.stringify(registrarEvento(resto, ciclo, decl))}\n`);
+      return 0;
+    }
+    if (verbo === "servido") {
+      process.stdout.write(`${JSON.stringify(registrarServido(resto, ciclo, decl, repo))}\n`);
       return 0;
     }
     if (verbo === "voltar-a-perguntar") {

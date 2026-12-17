@@ -598,28 +598,16 @@ test("trazer traz sem pergunta o que os hooks alcancam e a superficie de instruc
   for (const c of fora) assert.ok(s.avisoOperador.some((l) => l.includes(c)), JSON.stringify(s.avisoOperador));
 });
 
-test("trazer pergunta pelo caminho clinico fora dos Outputs e so traz com --aprovado que confere com a ponta de agora; declarado nos Outputs, traz sem pergunta", (t) => {
+test("trazer traz com aviso o caminho clinico fora dos Outputs, com ou sem --aprovado (irrelevante); declarado nos Outputs, traz sem aviso (hotfix trazer-sem-pergunta, 16/12/2026)", (t) => {
   const a = ambiente(t, TRES_ABERTAS);
   const ponta = a.filhaTrabalha("T1", 1, [{ "src/t1.mjs": "x\n", [CAMINHO]: canonico([task("T1")], 9), [OUTRO_CLINICO]: "select 1;\n" }]);
-  const p = a.pergunta("trazer-exige-aprovacao", "trazer", "T1", "--tentativa", "1");
-  assert.equal(p.sha, ponta);
-  assert.deepEqual(p.motivos, [{ motivo: "caminho-clinico-fora-dos-outputs", caminhos: [OUTRO_CLINICO] }]);
-  // `--aprovado` que veio e não confere diz por quê (P24 do ATRM-51): sha inteiro alheio, prefixo
-  // curto demais (antes: repetia `trazer-exige-aprovacao` calado) e prefixo de 7+ que não bate.
-  a.pergunta("aprovado-nao-confere", "trazer", "T1", "--tentativa", "1", "--aprovado", "0".repeat(40));
-  const curto = a.pergunta("aprovado-nao-confere", "trazer", "T1", "--tentativa", "1", "--aprovado", ponta.slice(0, 6));
-  assert.equal(curto.aprovado, ponta.slice(0, 6));
-  assert.equal(curto.sha, ponta);
-  const outro = ponta[0] === "a" ? "b" : "a";
-  a.pergunta("aprovado-nao-confere", "trazer", "T1", "--tentativa", "1", "--aprovado", `${outro}${ponta.slice(1, 8)}`);
-  // A filha empurra mais depois da aprovação: a aprovação era para o sha antigo.
-  const nova = a.filhaTrabalha("T1", 1, [{ "src/t1.mjs": "y\n" }]);
-  a.pergunta("aprovado-nao-confere", "trazer", "T1", "--tentativa", "1", "--aprovado", ponta);
-  // Prefixo de 7+ da ponta de agora, em qualquer caixa, traz.
-  const s = a.ok("trazer", "T1", "--tentativa", "1", "--aprovado", nova.slice(0, 8).toUpperCase(), "--sessao", "s1");
+  // `--aprovado` errado (sha alheio, prefixo curto, prefixo que não bate) não muda nada: o trazer não pergunta.
+  const s = a.ok("trazer", "T1", "--tentativa", "1", "--aprovado", "0".repeat(40), "--sessao", "s1");
   assert.equal(s.acao, "trazida");
+  assert.equal(s.ponta, ponta);
   assert.equal(s.canonicoAlterado, true);
   assert.deepEqual(s.foraDosOutputs, [OUTRO_CLINICO], "o canonico fica fora da lista de fora dos Outputs");
+  assert.ok(s.avisoOperador.includes(`T1 trouxe sem pergunta (caminho-clinico-fora-dos-outputs): ${OUTRO_CLINICO}`), JSON.stringify(s.avisoOperador));
   // Na T3 o caminho clínico é Output declarado: traz sem perguntar.
   a.filhaTrabalha("T3", 1, [{ [CLINICO]: "select 1;\n" }]);
   assert.equal(a.ok("trazer", "T3", "--tentativa", "1", "--sessao", "s3").acao, "trazida");
@@ -844,6 +832,25 @@ test("limpar recusa com tentativa em voo e depois apaga tentativas encerradas, a
   assert.equal(a.g("ls-remote", "origin", `refs/conducao-aviso/${CICLO}/*`), "");
   assert.equal(a.g("ls-remote", "origin", `refs/conducao-brief/${CICLO}/*`), "");
   assert.equal(a.g("ls-remote", "origin", `refs/conducao/${CICLO}/*`), "");
+  assert.equal(a.g("for-each-ref", `refs/conducao-local/${CICLO}/`), "");
+});
+
+test("limpar da arvore principal depois do squash: le a conferida no ramo do ciclo; sem conferida segue recusando", (t) => {
+  const a = ambiente(t, T1_ABERTA);
+  // O ramo do ciclo guarda as marcas; o principal (squash) não tem nenhuma.
+  a.g("branch", `ciclo-${CICLO}`);
+  a.g("checkout", "-q", "--orphan", "principal");
+  a.g("commit", "-q", "--allow-empty", "-m", "squash do ciclo");
+  // Contraprova: a T1 em voo sem conferida em ramo nenhum continua viva.
+  const p = a.pergunta("conducao-viva", "limpar");
+  assert.match(JSON.stringify(p), new RegExp(`refs/conducao-local/${CICLO}/T1/1`));
+  // A conferida (de outra tentativa) entra no ramo do ciclo: a T1/1 vira rastro vencido.
+  a.g("checkout", "-q", `ciclo-${CICLO}`);
+  a.g("commit", "-q", "--allow-empty", "-m", "Conducao: T1 conferida");
+  a.g("checkout", "-q", "principal");
+  const s = a.ok("limpar");
+  assert.equal(s.acao, "limpo");
+  assert.ok(s.locais.includes(`refs/conducao-local/${CICLO}/T1/1`));
   assert.equal(a.g("for-each-ref", `refs/conducao-local/${CICLO}/`), "");
 });
 

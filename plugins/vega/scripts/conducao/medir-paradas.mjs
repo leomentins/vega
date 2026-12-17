@@ -51,6 +51,7 @@ export const MOTIVOS_DE_JULGAMENTO = Object.freeze([
   "task-sensivel",
   "pergunta-da-filha",
   "conferencia-do-operador",
+  // Só no histórico: desde o hotfix trazer-sem-pergunta (16/12/2026) o `trazer` avisa e não abre esta parada.
   "trazer-exige-aprovacao",
   "trazida-sem-conferencia",
   "approval-fora-do-rito",
@@ -61,6 +62,9 @@ export const MOTIVOS_DE_JULGAMENTO = Object.freeze([
   "fechar-fase",
   "replano",
   "intra-plan",
+  // A parada por falha de quem executa sai na terceira falha (VEGA-40 T5, D-VEGA40-5); `segunda-falha` fica
+  // como histórico, para o log de antes do corte seguir contado como julgamento.
+  "terceira-falha",
   "segunda-falha",
   "teto-de-falhas",
   "teto-de-rodadas",

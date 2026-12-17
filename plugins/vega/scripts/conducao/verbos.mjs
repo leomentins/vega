@@ -470,7 +470,23 @@ export function comCanonico({ cru, caminhos, canonico }) {
 }
 
 /**
- * Diff que pede pergunta só traz com `--aprovado` que confere com a ponta;
+ * O trazer não pergunta pelo que o diff toca (hotfix trazer-sem-pergunta, 16/12/2026, pedido do
+ * operador: "nao quero que me peça mais esses trazer"; D1b da mesma data: nem pelo gate de
+ * publicação). Trazer é git no ramo do ciclo e se desfaz (`reverter-trazido`); o freio que fica é o
+ * da publicação no ato (`publicacao-gate`, `conferir-carimbo`, sim da primeira publicação) e o do
+ * merge. Cada motivo que perguntava — `define-a-parada` (`.vega/`, o gate de publicação), caminho
+ * protegido ou clínico fora dos Outputs, link simbólico — vira uma linha do `avisoOperador`, que
+ * quem conduz passa ao operador. O caminho clínico não é decisão clínico-regulatória no trazer
+ * (teste do regulatório: trazer ao ramo não muda laudo assinado). As recusas de integridade do git
+ * (`conferirPonta`, `conferirFaixa`, `conferirBase`) não passam por aqui e seguem.
+ */
+export function avisosDoTrazer({ task, motivos }) {
+  return motivos.flatMap((m) => m.caminhos.map((c) => `${task} trouxe sem pergunta (${m.motivo}): ${c}`));
+}
+
+/**
+ * Legado (até o hotfix trazer-sem-pergunta, 16/12/2026, o `trazer` chamava isto): diff que pedia
+ * pergunta só trazia com `--aprovado` que confere com a ponta;
  * `--aprovado` que veio e não confere diz por quê (P24 do ATRM-51): antes,
  * repetia a pergunta calado.
  */

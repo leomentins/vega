@@ -325,7 +325,7 @@ test("P19: abrir exige --modo-maestra auto; outro modo pergunta sem gravar nada"
 
 // ── 6. caminho clínico nos segmentos dos Steps ───────────────────────────────
 
-test("P21/P24: trazer aceita caminho clinico no segmento que os Steps nomeiam e pergunta pelo resto", (t) => {
+test("P21/P24: trazer nao avisa pelo caminho clinico no segmento que os Steps nomeiam e traz com aviso o resto (hotfix trazer-sem-pergunta, 16/12/2026)", (t) => {
   const steps = `muda a tela \`${TELA}/page.tsx\` e o teste dela`;
   const a = ambiente(t, { tasks: [task("T1", { steps }), task("T2", { steps })] });
   a.autorizar();
@@ -344,20 +344,22 @@ test("P21/P24: trazer aceita caminho clinico no segmento que os Steps nomeiam e 
 
   a.filhaParte("T2", 1);
   a.filhaCommita("T2", {
-    [`${TELA}/page.tsx`]: "export default 3;\n",
+    [`${TELA}/__tests__/outro.test.tsx`]: "test 2\n",
     "app/telas/agenda/pacientes/page.tsx": "export default 4;\n",
     "db/migrations/20261028000000_x.sql": "select 1;\n",
   });
   a.filhaEmpurra("T2", 1);
-  const p = a.pergunta("trazer-exige-aprovacao", "trazer", "T2", "--tentativa", "1");
-  const clin = p.motivos.find((m) => m.motivo === "caminho-clinico-fora-dos-outputs");
-  assert.deepEqual(clin.caminhos.sort(), [
-    "app/telas/agenda/pacientes/page.tsx",
-    "db/migrations/20261028000000_x.sql",
+  const p = a.ok("trazer", "T2", "--tentativa", "1", "--sessao", "s2");
+  assert.equal(p.acao, "trazida");
+  const aviso = p.avisoOperador.filter((l) => l.includes("trouxe sem pergunta"));
+  assert.deepEqual([...aviso].sort(), [
+    "T2 trouxe sem pergunta (caminho-clinico-fora-dos-outputs): app/telas/agenda/pacientes/page.tsx",
+    "T2 trouxe sem pergunta (caminho-clinico-fora-dos-outputs): db/migrations/20261028000000_x.sql",
   ]);
+  assert.ok(!aviso.some((l) => l.includes(`${TELA}/`)), "o segmento dos Steps não leva aviso de pergunta");
 });
 
-test("P21/P24 contraprova: Steps que nomeiam a raiz do modulo ou uma migration nao liberam nada", (t) => {
+test("P21/P24 contraprova: Steps que nomeiam a raiz do modulo ou uma migration nao liberam nada: traz com aviso dos dois", (t) => {
   const steps = "mexe em `app/telas/agenda/` e em `db/migrations/20261028000000_x.sql`";
   const a = ambiente(t, { tasks: [task("T1", { steps })] });
   a.autorizar();
@@ -368,8 +370,12 @@ test("P21/P24 contraprova: Steps que nomeiam a raiz do modulo ou uma migration n
     "db/migrations/20261028000000_x.sql": "select 1;\n",
   });
   a.filhaEmpurra("T1", 1);
-  const p = a.pergunta("trazer-exige-aprovacao", "trazer", "T1", "--tentativa", "1");
-  assert.equal(p.motivos.find((m) => m.motivo === "caminho-clinico-fora-dos-outputs").caminhos.length, 2);
+  const p = a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "s1");
+  assert.equal(p.acao, "trazida");
+  assert.deepEqual(p.avisoOperador.filter((l) => l.includes("trouxe sem pergunta")).sort(), [
+    `T1 trouxe sem pergunta (caminho-clinico-fora-dos-outputs): ${TELA}/page.tsx`,
+    "T1 trouxe sem pergunta (caminho-clinico-fora-dos-outputs): db/migrations/20261028000000_x.sql",
+  ]);
 });
 
 test("C24 contraprova: commit do main com subject de marca da conducao segue recusado no merge", (t) => {
@@ -411,7 +417,7 @@ test("C24 contraprova: resolucao do merge que devolve arquivo sensivel ao estado
   assert.deepEqual(s.foraDosOutputs, [".claude/rules/do-ciclo.md"]);
 });
 
-test("P21/P24 contraprova: server action e rota de API no segmento dos Steps seguem perguntando", (t) => {
+test("P21/P24 contraprova: server action e rota de API no segmento dos Steps trazem com aviso; a tela nomeada nao", (t) => {
   const steps = `muda a tela \`${TELA}/page.tsx\``;
   const a = ambiente(t, { tasks: [task("T1", { steps })] });
   a.autorizar();
@@ -419,8 +425,12 @@ test("P21/P24 contraprova: server action e rota de API no segmento dos Steps seg
   a.filhaParte("T1", 1);
   a.filhaCommita("T1", { [`${TELA}/page.tsx`]: "1\n", [`${TELA}/actions.ts`]: "2\n", [`${TELA}/api/route.ts`]: "3\n" });
   a.filhaEmpurra("T1", 1);
-  const p = a.pergunta("trazer-exige-aprovacao", "trazer", "T1", "--tentativa", "1");
-  assert.deepEqual(p.motivos.find((m) => m.motivo === "caminho-clinico-fora-dos-outputs").caminhos.sort(), [`${TELA}/actions.ts`, `${TELA}/api/route.ts`]);
+  const p = a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "s1");
+  assert.equal(p.acao, "trazida");
+  assert.deepEqual(p.avisoOperador.filter((l) => l.includes("trouxe sem pergunta")).sort(), [
+    `T1 trouxe sem pergunta (caminho-clinico-fora-dos-outputs): ${TELA}/actions.ts`,
+    `T1 trouxe sem pergunta (caminho-clinico-fora-dos-outputs): ${TELA}/api/route.ts`,
+  ]);
 });
 
 test("C24 contraprova: arquivo que ciclo e main mudaram, resolvido pela versao do main, segue na lista de fora dos Outputs", (t) => {

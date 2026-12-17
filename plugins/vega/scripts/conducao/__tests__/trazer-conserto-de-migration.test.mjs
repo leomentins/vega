@@ -13,6 +13,10 @@
  * fora do ciclo (veio pelo main), nova na tentativa, tela de laudo, carimbo
  * ausente ou com bloqueante.
  *
+ * Hotfix trazer-sem-pergunta, 16/12/2026: o `trazer` não pergunta mais por nada que o diff
+ * toca. O que não é consentido sai `trazida` com a linha `<task> trouxe sem pergunta (<motivo>):
+ * <caminho>` no `avisoOperador`, e sem a linha do caso consentido ("consertou migration do ciclo").
+ *
  * Duas camadas: a função pura (`consertoDeMigrationDoCiclo`, a cadeia do
  * `decidirNoTrazer` e do registro) e o `trazer` de verdade sobre um origin
  * bare com `main` e o ramo do ciclo, como em `trazer-sem-parada-de-arquivo`.
@@ -355,11 +359,16 @@ const aprova = (sha) => `---\nsha: ${sha}\nreviewers: database-reviewer · secur
 const comCritico = (sha) => aprova(sha).replace("security-reviewer=C0", "security-reviewer=C1");
 const CONSERTO = { "docs/revisao-t22.md": "revisão\n", [DO_CICLO]: "create table m09();\nalter table m09 enable row level security;\n" };
 
-function perguntaPor(a, caminhos) {
-  const r = a.cli("trazer", "T22", "--tentativa", "1", "--sessao", "s22");
-  assert.equal(r.status, 1, `deveria perguntar\n${r.stderr}\n${r.linhas.join("\n")}`);
-  assert.equal(r.saida?.motivo, "trazer-exige-aprovacao", r.linhas.join("\n"));
-  assert.deepEqual(r.saida.motivos, [{ motivo: "caminho-clinico-fora-dos-outputs", caminhos }]);
+function avisaSemPerguntar(a, caminhos) {
+  const s = a.ok("trazer", "T22", "--tentativa", "1", "--sessao", "s22");
+  assert.equal(s.acao, "trazida", JSON.stringify(s));
+  assert.equal(s.motivo, undefined, JSON.stringify(s));
+  const aviso = s.avisoOperador ?? [];
+  for (const caminho of caminhos) {
+    assert.ok(aviso.includes(`T22 trouxe sem pergunta (caminho-clinico-fora-dos-outputs): ${caminho}`), JSON.stringify(aviso));
+  }
+  assert.ok(!aviso.some((l) => l.includes("consertou migration do ciclo")), JSON.stringify(aviso));
+  assert.ok(!(s.consentimentos ?? []).some((x) => x.caso === c.CASOS.consertoDeMigrationDoCiclo), JSON.stringify(s.consentimentos));
 }
 
 test("trazer: o conserto da m09 do ciclo, sob carimbo que aprova, traz sem pergunta e avisa", (t) => {
@@ -379,64 +388,64 @@ test("trazer: o conserto da m09 do ciclo, sob carimbo que aprova, traz sem pergu
   assert.ok(s.avisoOperador.some((l) => l.includes("consertou migration do ciclo") && l.includes(DO_CICLO)), JSON.stringify(s.avisoOperador));
 });
 
-test("trazer: sem carimbo, o conserto da m09 pergunta", (t) => {
+test("trazer: sem carimbo, o conserto da m09 avisa sem pergunta", (t) => {
   const a = montar(t);
   a.filhaTrabalha(CONSERTO);
-  perguntaPor(a, [DO_CICLO]);
+  avisaSemPerguntar(a, [DO_CICLO]);
 });
 
-test("trazer: carimbo com crítico pergunta", (t) => {
+test("trazer: carimbo com crítico avisa sem pergunta", (t) => {
   const a = montar(t);
   a.filhaTrabalha(CONSERTO, comCritico);
-  perguntaPor(a, [DO_CICLO]);
+  avisaSemPerguntar(a, [DO_CICLO]);
 });
 
-test("trazer: migration já publicada no ciclo pergunta", (t) => {
+test("trazer: migration já publicada no ciclo avisa sem pergunta", (t) => {
   const a = montar(t, { publicada: true });
   a.filhaTrabalha(CONSERTO, aprova);
-  perguntaPor(a, [DO_CICLO]);
+  avisaSemPerguntar(a, [DO_CICLO]);
 });
 
-test("trazer: migration de antes do ciclo (veio pelo main) pergunta", (t) => {
+test("trazer: migration de antes do ciclo (veio pelo main) avisa sem pergunta", (t) => {
   const a = montar(t);
   a.filhaTrabalha({ "docs/revisao-t22.md": "r\n", [ANTIGA]: "create table antiga();\n-- conserto\n" }, aprova);
-  perguntaPor(a, [ANTIGA]);
+  avisaSemPerguntar(a, [ANTIGA]);
 });
 
-test("trazer: migration nova na tentativa pergunta", (t) => {
+test("trazer: migration nova na tentativa avisa sem pergunta", (t) => {
   const a = montar(t);
   a.filhaTrabalha({ "docs/revisao-t22.md": "r\n", [NOVA]: "create table nova();\n" }, aprova);
-  perguntaPor(a, [NOVA]);
+  avisaSemPerguntar(a, [NOVA]);
 });
 
-test("trazer: a tela de laudo segue perguntando, mesmo com carimbo", (t) => {
+test("trazer: a tela de laudo avisa sem pergunta, mesmo com carimbo", (t) => {
   const a = montar(t);
   a.filhaTrabalha({ "docs/revisao-t22.md": "r\n", [TELA]: "export default 2;\n" }, aprova);
-  perguntaPor(a, [TELA]);
+  avisaSemPerguntar(a, [TELA]);
 });
 
-test("trazer: outra task que publica, aberta e não conferida, faz a m09 perguntar", (t) => {
+test("trazer: outra task que publica, aberta e não conferida, avisa sem pergunta", (t) => {
   const a = montar(t, { emVoo: true });
   a.filhaTrabalha(CONSERTO, aprova);
-  perguntaPor(a, [DO_CICLO]);
+  avisaSemPerguntar(a, [DO_CICLO]);
 });
 
-test("trazer: m09 publicada, apagada e recriada com o mesmo nome pergunta", (t) => {
+test("trazer: m09 publicada, apagada e recriada com o mesmo nome avisa sem pergunta", (t) => {
   const a = montar(t, { recriada: true });
   a.filhaTrabalha(CONSERTO, aprova);
-  perguntaPor(a, [DO_CICLO]);
+  avisaSemPerguntar(a, [DO_CICLO]);
 });
 
-test("trazer: o mesmo caminho já no main (squash de outro ramo) pergunta", (t) => {
+test("trazer: o mesmo caminho já no main (squash de outro ramo) avisa sem pergunta", (t) => {
   const a = montar(t, { noMain: true });
   a.filhaTrabalha(CONSERTO, aprova);
-  perguntaPor(a, [DO_CICLO]);
+  avisaSemPerguntar(a, [DO_CICLO]);
 });
 
-test("trazer: carimbo sem a linha de achados pergunta", (t) => {
+test("trazer: carimbo sem a linha de achados avisa sem pergunta", (t) => {
   const a = montar(t);
   a.filhaTrabalha(CONSERTO, (sha) => aprova(sha).replace(/^achados:.*\n/m, ""));
-  perguntaPor(a, [DO_CICLO]);
+  avisaSemPerguntar(a, [DO_CICLO]);
 });
 
 test("trazer: a T5 que publica, aberta e conferida antes da m09, não trava o conserto", (t) => {
@@ -447,20 +456,20 @@ test("trazer: a T5 que publica, aberta e conferida antes da m09, não trava o co
   assert.equal(s.acao, "trazida", JSON.stringify(s));
 });
 
-test("trazer: a T5 que publica, conferida e reaberta depois da m09, faz perguntar", (t) => {
+test("trazer: a T5 que publica, conferida e reaberta depois da m09, avisa sem pergunta", (t) => {
   const a = montar(t, { t5Reaberta: true });
   a.filhaTrabalha(CONSERTO, aprova);
-  perguntaPor(a, [DO_CICLO]);
+  avisaSemPerguntar(a, [DO_CICLO]);
 });
 
-test("trazer: migration criada pela própria task (não de task anterior) pergunta", (t) => {
+test("trazer: migration criada pela própria task (não de task anterior) avisa sem pergunta", (t) => {
   const a = montar(t, { daPropria: true });
   a.filhaTrabalha({ "docs/revisao-t22.md": "r\n", [M10]: "create table m10();\n-- conserto\n" }, aprova);
-  perguntaPor(a, [M10]);
+  avisaSemPerguntar(a, [M10]);
 });
 
-test("trazer: migration criada depois de um marcador anterior da própria task pergunta", (t) => {
+test("trazer: migration criada depois de um marcador anterior da própria task avisa sem pergunta", (t) => {
   const a = montar(t, { depoisDoMarcador: true });
   a.filhaTrabalha({ "docs/revisao-t22.md": "r\n", [M10]: "create table m10();\n-- conserto\n" }, aprova);
-  perguntaPor(a, [M10]);
+  avisaSemPerguntar(a, [M10]);
 });

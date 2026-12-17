@@ -203,6 +203,24 @@ não economia de contexto.
 Falha simétrica, igualmente proibida: inflar o bloco com item mecânico "para o operador
 escolher" — isso é devolver trabalho.
 
+**O teste da tabela — a última conferência da contagem** (decisão do operador de 16/12/2026:
+uma D1 subiu com as opções não recomendadas só com contra; o critério de **o que** sobe, que o
+projeto declara no arquivo que aponta para cá, diz que pergunta de resposta óbvia não sobe, e o
+bloco não o aplicou). A contagem se fixa antes da renderização, mas o rascunho da tabela de pró e
+contra ainda pode baixá-la: escrita a tabela, e antes de o bloco ser mostrado, cada item responde
+*alguma opção não recomendada tem um pró que o operador poderia preferir ao contra da
+recomendada?* "Só contra" é a célula de pró vazia ou trivial — preenchida, porque a forma exige,
+mas com um pró que ninguém trocaria pelo que custa ("mais rápido" contra "a falha cai em
+produção" pode ser troca real; "nada muda" contra "perde a chave" não é). Se nenhuma opção não
+recomendada passa, e a recomendada não tem contra que pese, o item é mecânico e o teste prevalece
+sobre a tabela: o item não sobe. Aplica-se a recomendada e avisa-se fora do bloco, numa saída do
+tipo aviso (regra 9): `**Aviso — aplicado: <o que foi feito>**` e o motivo em meia linha; se a
+parada pode repetir, a entrega inclui o que a automatiza. Item em que ao menos uma opção passa
+sobe inteiro, e a opção só com contra pode sair dele como sai o sinônimo (§Invariante — opção tem
+de ser opção). Dúvida real sobre o pró conta como pró: o item sobe. O teste não vale nos itens de
+conserto do julgamento de tela, que não têm recomendação, nem onde o estrago não volta (segredo,
+produção, dado pessoal sensível, envio a terceiro), que sobe mesmo com a resposta clara.
+
 ## Invariante — opção tem de ser opção
 
 **Duas opções que produzem o MESMO comportamento observável são uma opção só, e oferecer as duas
@@ -273,5 +291,9 @@ o operador não pode cravar.
   comentário vira texto (regra 5).
 - ❌ Opção que é outra renomeada — mesmo comportamento observável, palavras diferentes
   (§Invariante — opção tem de ser opção).
+- ❌ Item cujas opções não recomendadas só têm contra (ou pró trivial), e a recomendada nenhum que
+  pese, subindo ao operador em vez de aplicado e avisado — salvo as exceções do teste: dúvida real
+  sobre o pró, estrago que não volta, julgamento de tela (§Invariante — simplificar corta ruído,
+  o teste da tabela).
 - ❌ Enterrar uma decisão como nota de rodapé, "ponto de veto" ou parágrafo no meio de um plano.
 - ❌ Espelhar de volta para o operador o registro denso que o harness guarda para si.

@@ -9,9 +9,11 @@
  *     por `alcance-dos-hooks` e pelo `.claude/settings.json`, fora dos Outputs.
  * Os dois trazem sem pergunta: a D14 sai com `canonicoAlterado`, a D32 com os
  * dois caminhos em `foraDosOutputs`, gravados no registro `trazida` e lidos
- * pelo `retomar`. Seguem parando o caminho clínico fora dos Outputs, o que
- * define a parada de publicação (mesmo declarado), a faixa fora do marcador e
- * a task com publicação, na conferência.
+ * pelo `retomar`. Hotfix trazer-sem-pergunta, 16/12/2026: o caminho clínico fora
+ * dos Outputs e o que define a parada de publicação também trazem sem pergunta,
+ * cada um como linha `trouxe sem pergunta (<motivo>): <caminho>` em
+ * `avisoOperador` (a classificação segue testada pelo motivo da linha). Seguem
+ * parando a faixa fora do marcador e a task com publicação, na conferência.
  *
  * Uma base monta um origin bare, a árvore da maestra no ramo do ciclo e um
  * clone da filha, com hooks desligados (como em `conducao-git.test.mjs`), e
@@ -198,6 +200,9 @@ function copiar(t, b) {
   return { ...operar(raiz), aberta: b.aberta };
 }
 
+/** As linhas `trouxe sem pergunta (<motivo>): <caminho>` do `avisoOperador` de um trazer. */
+const semPergunta = (s) => (s.avisoOperador ?? []).filter((l) => l.includes("trouxe sem pergunta"));
+
 /** O trailer `Conducao-Fora-Dos-Outputs` do registro `trazida`, lido do git cru. */
 function foraDoRegistro(a, tk) {
   const bruto = a.g("log", "-1", "--format=%(trailers:key=Conducao-Fora-Dos-Outputs,valueonly)", `refs/conducao-local/${CICLO}/trazida/${tk}/1`);
@@ -302,12 +307,13 @@ const CASOS = [
     },
   },
   {
-    nome: "caminho clinico fora dos Outputs segue em trazer-exige-aprovacao",
+    nome: "caminho clinico fora dos Outputs traz sem pergunta e entra no avisoOperador",
     rodar: (a) => {
       const ponta = a.filhaTrabalha("T44", { "src/t44.mjs": "x\n", [CLINICO]: "select 1;\n" });
-      const p = a.pergunta("trazer-exige-aprovacao", "trazer", "T44", "--tentativa", "1");
-      assert.equal(p.sha, ponta);
-      assert.deepEqual(p.motivos, [{ motivo: "caminho-clinico-fora-dos-outputs", caminhos: [CLINICO] }]);
+      const s = a.ok("trazer", "T44", "--tentativa", "1", "--sessao", "s44");
+      assert.equal(s.acao, "trazida", JSON.stringify(s));
+      assert.equal(s.ponta, ponta);
+      assert.deepEqual(semPergunta(s), [`T44 trouxe sem pergunta (caminho-clinico-fora-dos-outputs): ${CLINICO}`]);
     },
   },
   {
@@ -328,33 +334,40 @@ const CASOS = [
       assert.deepEqual(s.protegidosForaDosOutputs, [CLINICO]);
       assert.equal(a.g("rev-parse", local), antes, "o marcador local não muda");
       assert.equal(a.g("for-each-ref", "--format=%(refname)", `refs/conducao-busca/${CICLO}/`), "", "a busca temporária não sobra");
-      // O trazer segue lendo o marcador: a pergunta de sempre, nunca `marcador-invalido`.
-      assert.deepEqual(a.pergunta("trazer-exige-aprovacao", "trazer", "T44", "--tentativa", "1").motivos, [{ motivo: "caminho-clinico-fora-dos-outputs", caminhos: [CLINICO] }]);
+      // O trazer segue lendo o marcador: traz com o aviso de sempre, nunca `marcador-invalido`.
+      const t = a.ok("trazer", "T44", "--tentativa", "1", "--sessao", "s44");
+      assert.equal(t.acao, "trazida", JSON.stringify(t));
+      assert.deepEqual(semPergunta(t), [`T44 trouxe sem pergunta (caminho-clinico-fora-dos-outputs): ${CLINICO}`]);
+      assert.ok(!semPergunta(t).some((l) => l.includes("docs/nota.md")), "o que não é clínico não gera linha sem pergunta");
     },
   },
   {
-    nome: "o que define a parada de publicacao segue em trazer-exige-aprovacao, mesmo declarado",
+    nome: "o que define a parada de publicacao traz sem pergunta e entra no avisoOperador, mesmo declarado",
     rodar: (a) => {
       a.abrir("T42");
       a.filhaTrabalha("T42", { [ADAPTADOR]: "export default {};\n", [GATE]: "process.exit(0);\n" });
-      const p = a.pergunta("trazer-exige-aprovacao", "trazer", "T42", "--tentativa", "1");
-      assert.deepEqual(p.motivos, [{ motivo: "define-a-parada", caminhos: [GATE, ADAPTADOR] }]);
+      const s = a.ok("trazer", "T42", "--tentativa", "1", "--sessao", "s42");
+      assert.equal(s.acao, "trazida", JSON.stringify(s));
+      assert.deepEqual(semPergunta(s).sort(), [GATE, ADAPTADOR].map((c) => `T42 trouxe sem pergunta (define-a-parada): ${c}`).sort());
     },
   },
   {
-    nome: "settings.json cujo diff registra o gate de publicacao define a parada",
+    nome: "settings.json cujo diff registra o gate de publicacao define a parada, e traz com aviso",
     rodar: (a) => {
       a.filhaTrabalha("T41", { [SAIDA_DA_T41]: "test\n", [SETTINGS]: '{\n  "hooks": { "PreToolUse": [{ "command": "node .claude/hooks/publicacao-gate.js" }] }\n}\n' });
-      const p = a.pergunta("trazer-exige-aprovacao", "trazer", "T41", "--tentativa", "1");
-      assert.deepEqual(p.motivos, [{ motivo: "define-a-parada", caminhos: [SETTINGS] }]);
+      const s = a.ok("trazer", "T41", "--tentativa", "1", "--sessao", "s41");
+      assert.equal(s.acao, "trazida", JSON.stringify(s));
+      assert.deepEqual(semPergunta(s), [`T41 trouxe sem pergunta (define-a-parada): ${SETTINGS}`]);
     },
   },
   {
-    nome: "settings.local.json novo com disableAllHooks define a parada",
+    nome: "settings.local.json novo com disableAllHooks define a parada, e traz com aviso",
     rodar: (a) => {
       const local = ".claude/settings.local.json";
       a.filhaTrabalha("T41", { [SAIDA_DA_T41]: "test\n", [local]: '{ "disableAllHooks": true }\n' });
-      assert.deepEqual(a.pergunta("trazer-exige-aprovacao", "trazer", "T41", "--tentativa", "1").motivos, [{ motivo: "define-a-parada", caminhos: [local] }]);
+      const s = a.ok("trazer", "T41", "--tentativa", "1", "--sessao", "s41");
+      assert.equal(s.acao, "trazida", JSON.stringify(s));
+      assert.deepEqual(semPergunta(s), [`T41 trouxe sem pergunta (define-a-parada): ${local}`]);
     },
   },
   {
@@ -393,22 +406,26 @@ const COM_GATE = '{\n  "hooks": { "PreToolUse": [{ "matcher": "Bash|PowerShell",
 /** Os casos sobre a base com o gate já registrado no settings.json da maestra (T41 aberta). */
 const CASOS_COM_GATE = [
   {
-    nome: "settings.json que ja registra o gate na maestra: trocar o matcher para",
+    nome: "settings.json que ja registra o gate na maestra: trocar o matcher define a parada, e traz com aviso",
     rodar: (a) => {
       a.filhaTrabalha("T41", { [SAIDA_DA_T41]: "test\n", [SETTINGS]: COM_GATE.replace('"Bash|PowerShell"', '"Nada"') });
-      assert.deepEqual(a.pergunta("trazer-exige-aprovacao", "trazer", "T41", "--tentativa", "1").motivos, [{ motivo: "define-a-parada", caminhos: [SETTINGS] }]);
+      const s = a.ok("trazer", "T41", "--tentativa", "1", "--sessao", "s41");
+      assert.equal(s.acao, "trazida", JSON.stringify(s));
+      assert.deepEqual(semPergunta(s), [`T41 trouxe sem pergunta (define-a-parada): ${SETTINGS}`]);
     },
   },
   {
     nome: "settings.json que ja registra o gate na maestra: mexer em outro hook segue",
     rodar: (a) => {
       a.filhaTrabalha("T41", { [SAIDA_DA_T41]: "test\n", [SETTINGS]: COM_GATE.replace('"PreToolUse"', '"Stop": [], "PreToolUse"') });
-      assert.deepEqual(a.ok("trazer", "T41", "--tentativa", "1", "--sessao", "s41").foraDosOutputs, [SETTINGS]);
+      const s = a.ok("trazer", "T41", "--tentativa", "1", "--sessao", "s41");
+      assert.deepEqual(s.foraDosOutputs, [SETTINGS]);
+      assert.deepEqual(semPergunta(s), [], "mexer em outro hook não define a parada");
     },
   },
 ];
 
-test("trazer sem parada de arquivo: o que traz e o que segue parando, por tabela de casos", async (t) => {
+test("trazer sem parada de arquivo: o que traz, o que traz com aviso e o que segue parando, por tabela de casos", async (t) => {
   for (const [rotulo, b, casos] of [
     ["", base(t, { abertas: ["T41", "T44"] }), CASOS],
     ["gate na maestra: ", base(t, { extra: { [SETTINGS]: COM_GATE }, abertas: ["T41"] }), CASOS_COM_GATE],

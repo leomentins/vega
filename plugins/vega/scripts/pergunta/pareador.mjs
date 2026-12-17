@@ -71,6 +71,17 @@ export const EVENTOS_DO_PAREADOR = Object.freeze(["autoria", "resposta"]);
 /** CPF e CNS, fora de palavra: a forma, nunca o valor, vai à mensagem. */
 const FORMAS_DE_PACIENTE = Object.freeze([/(?<![\d.])\d{3}\.?\d{3}\.?\d{3}-?\d{2}(?!\d)/, /(?<!\d)\d{3}[ .]?\d{4}[ .]?\d{4}[ .]?\d{4}(?!\d)/]);
 
+/**
+ * A folha que é, inteira, um id de pergunta (`p-<16 hex>`, sha256 cortado) — sozinho ou depois de um
+ * prefixo só de letras e hífen com `:` (o ponteiro que cita outra pergunta) — fica fora da varredura
+ * de CPF/CNS: 16 hex trazem 11 dígitos seguidos em ~0,9% dos ids, e o id do consentimento muda a cada
+ * execução (leva o sha do commit), então a varredura recusava pergunta legítima ao acaso (run
+ * 49404854296 da main, 14/12/2026). Folha com qualquer outra coisa além do id segue varrida inteira:
+ * CPF colado no id, ou id no meio de texto livre, recusa como antes.
+ */
+const FOLHA_QUE_E_ID_DE_PERGUNTA_RE = /^(?:[a-z][a-z-]*:)?p-[0-9a-f]{16}$/;
+const temFormaDePaciente = (t) => !FOLHA_QUE_E_ID_DE_PERGUNTA_RE.test(t) && FORMAS_DE_PACIENTE.some((re) => re.test(t));
+
 /** Texto bruto de uma entrada, com o de `tool_result` (a saída do `comando.mjs abrir`). */
 export function textoBrutoDe(e) {
   const c = e?.message?.content;
@@ -503,7 +514,7 @@ export function gravarNoRegistro(pasta, eventos) {
     const { chave: _c, versao_esquema: _v, has_patient_data: _h, evento, pergunta_id, carimbo, ...resto } = e;
     const linha = { chave: chaveDoEvento(e), versao_esquema: VERSAO_DO_ESQUEMA, evento, pergunta_id, carimbo, ...resto };
     const { chave: _k, ...varrido } = linha;
-    if (folhasDe(varrido).some((t) => FORMAS_DE_PACIENTE.some((re) => re.test(t)))) throw new Error(`a pergunta ${pergunta_id} tem dado com a forma de CPF/CNS: nada gravado`);
+    if (folhasDe(varrido).some(temFormaDePaciente)) throw new Error(`a pergunta ${pergunta_id} tem dado com a forma de CPF/CNS: nada gravado`);
     const arquivo = path.join(pasta, `${PREFIXO_DA_SESSAO}${e.sessao}.jsonl`);
     porArquivo.set(arquivo, [...(porArquivo.get(arquivo) ?? []), linha]);
   }

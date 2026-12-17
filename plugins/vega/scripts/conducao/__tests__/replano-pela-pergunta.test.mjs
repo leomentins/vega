@@ -122,6 +122,25 @@ test("a resposta do trazer-exige-aprovacao citada no re-plano autoriza a fase", 
   autorizou(e, id);
 });
 
+// VEGA-40 T5 (D-VEGA40-5): a parada por falha passou a `terceira-falha`; `segunda-falha` fica na lista como
+// histórico, para a pergunta aberta antes do corte seguir replanejando ao ser respondida.
+test("terceira-falha replaneja, e segunda-falha segue replanejando como histórico", () => {
+  assert.ok(PARADAS_QUE_REPLANEJAM.includes("terceira-falha"));
+  assert.ok(PARADAS_QUE_REPLANEJAM.includes("segunda-falha"));
+});
+
+for (const motivo of ["terceira-falha", "segunda-falha"])
+  test(`a resposta da ${motivo} citada no re-plano autoriza a fase`, (t) => {
+    const e = exemplo(t);
+    autorizar(e, doAutorizar(e));
+    const id = pergunta(e, { abertura: { ponteiro: `conducao:${motivo}:T1` } });
+    assert.throws(() => autorizar(e, id), recusa("pergunta-de-outra-fase"));
+    e.replano(`Replano-Pergunta: ${id}`);
+    const r = autorizar(e, id);
+    assert.ok(["autorizada", "registrado-sem-copia"].includes(r.acao), JSON.stringify(r));
+    autorizou(e, id);
+  });
+
 test("a pergunta registrada do ciclo, de ponteiro livre, citada no re-plano autoriza a fase", (t) => {
   for (const abertura of [LIVRE, { ponteiro: null }]) {
     const e = exemplo(t);

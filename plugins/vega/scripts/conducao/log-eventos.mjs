@@ -79,7 +79,8 @@ export const ATRIBUTOS = Object.freeze([
   "recomendada",
   "destinatario",
   "textoSha256",
-  // O porquê da parada que junta vários (`trazer-exige-aprovacao`): só os nomes, `a+b`, nunca os caminhos
+  // O porquê da parada que junta vários (`trazer-exige-aprovacao`, só no histórico desde o hotfix
+  // trazer-sem-pergunta, 16/12/2026): só os nomes, `a+b`, nunca os caminhos
   // (hotfix conducao-corta-paradas-de-regra: as 156 paradas medidas até 20/11/2026 não o traziam).
   "motivos",
   // Vigia por estado (VEGA-37 T21, `vigia.mjs`): eventos `vida`, `queda` e
@@ -103,6 +104,14 @@ export const ATRIBUTOS = Object.freeze([
   "modelo",
   "esforco",
   "modelos",
+  // Esforço pedido a cada task da leva do `abrir`, `T3:<esforco>+T5:<esforco>` (VEGA-40 T6): o par de `modelos`.
+  "esforcos",
+  // Servido contra pedido (VEGA-40 T6, verbo `servido`): o que a sessão criada reporta ao lado do
+  // pedido (`modelo`/`esforco`), e a divergência em tokens (`modelo-abaixo+esforco-diferente`).
+  "modeloServido",
+  "modeloDoTurno",
+  "esforcoServido",
+  "divergencia",
 ]);
 
 /** Id de modelo como token do log: o que o token não aceita (`[1m]`) vira `_`. */
@@ -218,7 +227,7 @@ export function filtrarAtributos(saida) {
     // `copia` dos verbos de git é `{ copia, anterior, empurrada }`: vale o sha.
     if (k === "copia" && v && typeof v === "object") v = v.copia;
     if (ignorar.has(k) || v === null || v === undefined) continue;
-    if (k === "modelo" || k === "esforco") v = comoToken(v);
+    if (["modelo", "esforco", "modeloServido", "modeloDoTurno", "esforcoServido"].includes(k)) v = comoToken(v);
     if (ATRIBUTOS.includes(k) && token(v)) atributos[k] = v;
     else descartados.push(k);
   }
@@ -228,6 +237,9 @@ export function filtrarAtributos(saida) {
     const m = saida.tarefas.filter((x) => x?.task && x?.modelo).map((x) => `${x.task}:${comoToken(x.modelo)}`).join("+");
     if (token(m)) atributos.modelos = m;
     else if (m) descartados.push("modelos");
+    const e = saida.tarefas.filter((x) => x?.task && x?.esforco).map((x) => `${x.task}:${comoToken(x.esforco)}`).join("+");
+    if (token(e)) atributos.esforcos = e;
+    else if (e) descartados.push("esforcos");
   }
   return { atributos, descartados: descartados.sort() };
 }

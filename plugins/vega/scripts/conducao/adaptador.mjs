@@ -953,9 +953,26 @@ function carregarCodigo(caminho) {
     }
     // VEGA-39 T5: as espécies próprias do projeto vêm da export nomeada `especies` do módulo, nunca de campo do
     // default — o adaptador do ramo segue válido sob o `validarCodigo` de `main`.
-    CODIGOS.set(caminho, Object.freeze({ ...validarCodigo(mod?.default, caminho), especies: especiesDoModulo(mod?.especies, caminho), registrosDeHook: registrosDoModulo(mod?.registrosDeHook, caminho) }));
+    // VEGA-40 T5: o adaptador de despacho (`despachoDoProjeto`) também é export nomeada, pelo mesmo motivo.
+    CODIGOS.set(caminho, Object.freeze({ ...validarCodigo(mod?.default, caminho), especies: especiesDoModulo(mod?.especies, caminho), registrosDeHook: registrosDoModulo(mod?.registrosDeHook, caminho), despacho: despachoDoModulo(mod?.despachoDoProjeto, caminho) }));
   }
   return CODIGOS.get(caminho);
+}
+
+/**
+ * Export nomeada `despachoDoProjeto` (VEGA-40 T2): `{ tipoPorClasse, escadaDoHost(host), especies?,
+ * hostDaConducao? }` (`hostDaConducao`, VEGA-40 T5: o host que serve as sessões que a condução cria),
+ * o próprio do projeto que a regra de despacho do corpo lê; ausente vale `null` (a condução cria
+ * sessão com o modelo do tier ou da fase, sem esforço); forma errada recusa.
+ */
+function despachoDoModulo(bruto, onde) {
+  if (bruto === undefined) return null;
+  const o = objeto(bruto, `${onde}.despachoDoProjeto`);
+  funcao(o.escadaDoHost, `${onde}.despachoDoProjeto.escadaDoHost`);
+  objeto(o.tipoPorClasse, `${onde}.despachoDoProjeto.tipoPorClasse`);
+  if (o.hostDaConducao !== undefined && (typeof o.hostDaConducao !== "string" || !o.hostDaConducao.trim()))
+    throw new ErroAdaptador(`${onde}.despachoDoProjeto.hostDaConducao: esperado texto`);
+  return o;
 }
 
 /**
