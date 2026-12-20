@@ -53,7 +53,12 @@ const DECLARACOES = [path.resolve(AQUI, "fixtures", "projeto-de-teste", ".altair
 // Folga declarada (hotfix passagem-a-herdeira): o teto estava no medido exato, e qualquer nota somava e quebrava.
 // 28 = mediana dos sete acréscimos líquidos registrados acima (30, 28, 5, 29, 16, 66, 3), sem a introdução do
 // papel de 3 níveis (275) e sem a poda (-28): 7078 + 28 = 7106. Daqui em diante o teto sobe ao medido + 28.
-const FAIXA = { min: 5500, max: 7106 };
+// Hotfix conducao-prazo-com-progresso: o campo `andamentoEm` da filha na entrada (18 palavras): 7106 → 7124; teto ao medido + 28 = 7152.
+// T36 (VEGA-42): a tentativa refeita por rebase sobre a cópia do ramo, na skill (22 palavras): 7124 → 7176 (a conta da skill 7148 + 28 de antes já passava do teto); teto ao medido + 28 = 7204.
+// Hotfix vega-sessao-da-marca: a conferência grava a sessão da operária, nunca a de quem conduz, e o
+// `corrigir-sessao` (46 palavras): 7151 → 7197; teto ao medido + 28 = 7225.
+// Mescla da main no ramo da VEGA-42: as duas notas acima somadas medem 7239; teto ao medido + 28 = 7267.
+const FAIXA = { min: 5500, max: 7267 };
 // Gente que decide fora da condução e não é operador declarado.
 const OUTRAS_PESSOAS = ["Fulano", "Beltrano"];
 

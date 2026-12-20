@@ -125,7 +125,9 @@ test("PAR: o mesmo despacho com model e effort escritos passa", async () => {
     const r = await decidirNoCorpo({ ...c, transcript_path: tp });
     assert.equal(r.code, 0, `${JSON.stringify(c)}: ${r.stderr}`);
     assert.equal(r.stderr, "");
-    assert.ok(JSON.parse(r.stdout).hookSpecificOutput.updatedInput, "anota o modelo de nascimento");
+    const o = JSON.parse(r.stdout).hookSpecificOutput;
+    assert.equal(o.updatedInput, undefined, "nunca reescreve a entrada");
+    assert.ok(o.additionalContext.includes(g.MARCA), "a nota de nascimento vai a quem despacha");
   }
   rmSync(dir, { recursive: true, force: true });
 });
@@ -142,7 +144,11 @@ test("esforço em advisory avisa por additionalContext e sai 0; off cala", async
   assert.ok(adv.log.some((l) => l.acao === "avisou" && l.motivo === "sem-esforco"));
   const off = await decidirNoCorpo(stdin, { esforco: "off" });
   assert.equal(off.code, 0);
-  assert.equal(JSON.parse(off.stdout).hookSpecificOutput.additionalContext, undefined);
+  {
+    const ctx = JSON.parse(off.stdout).hookSpecificOutput.additionalContext;
+    assert.doesNotMatch(ctx, /DESPACHO-/, "sem aviso");
+    assert.ok(ctx.includes(g.MARCA), "só a nota de nascimento");
+  }
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -276,7 +282,11 @@ test("sem-repasse: create_session com modelo e esforço e sem a cláusula avisa 
     { esforco: "advisory" },
   );
   assert.equal(com.code, 0, com.stderr);
-  assert.equal(JSON.parse(com.stdout).hookSpecificOutput.additionalContext, undefined);
+  {
+    const ctx = JSON.parse(com.stdout).hookSpecificOutput.additionalContext;
+    assert.doesNotMatch(ctx, /DESPACHO-/, "sem aviso");
+    assert.ok(ctx.includes(g.MARCA), "só a nota de nascimento");
+  }
   assert.ok(!com.log.some((l) => l.motivo === "sem-repasse"));
   rmSync(dir, { recursive: true, force: true });
 });
@@ -304,14 +314,22 @@ test("sem-repasse: SISTOLI_DESPACHO_ESFORCO_MODE=hard sai 2; off cala; Agent sem
   assert.match(hard.stderr, /DESPACHO-REPASSE recusa — sem-repasse/);
   const off = await decidirNoCorpo(stdin, { esforco: "off" });
   assert.equal(off.code, 0);
-  assert.equal(JSON.parse(off.stdout).hookSpecificOutput.additionalContext, undefined);
+  {
+    const ctx = JSON.parse(off.stdout).hookSpecificOutput.additionalContext;
+    assert.doesNotMatch(ctx, /DESPACHO-/, "sem aviso");
+    assert.ok(ctx.includes(g.MARCA), "só a nota de nascimento");
+  }
   const agent = await decidirNoCorpo({
     tool_name: AGENT,
     transcript_path: tp,
     tool_input: { subagent_type: "general-purpose", prompt: `x\n${COORD}`, model: "haiku", effort: "low" },
   });
   assert.equal(agent.code, 0, agent.stderr);
-  assert.equal(JSON.parse(agent.stdout).hookSpecificOutput.additionalContext, undefined);
+  {
+    const ctx = JSON.parse(agent.stdout).hookSpecificOutput.additionalContext;
+    assert.doesNotMatch(ctx, /DESPACHO-/, "sem aviso");
+    assert.ok(ctx.includes(g.MARCA), "só a nota de nascimento");
+  }
   rmSync(dir, { recursive: true, force: true });
 });
 

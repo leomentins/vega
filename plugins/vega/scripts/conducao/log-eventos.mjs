@@ -83,6 +83,8 @@ export const ATRIBUTOS = Object.freeze([
   // trazer-sem-pergunta, 16/12/2026): só os nomes, `a+b`, nunca os caminhos
   // (hotfix conducao-corta-paradas-de-regra: as 156 paradas medidas até 20/11/2026 não o traziam).
   "motivos",
+  // Prazo vencido com andamento: `T16+T17`, as tasks cuja espera a vigia estendeu (conducao-prazo-com-progresso).
+  "prazoEstendido",
   // Vigia por estado (VEGA-37 T21, `vigia.mjs`): eventos `vida`, `queda` e
   // `aviso-da-vigia`. Só tokens, números e o dia `America/Sao_Paulo`.
   "despertador",

@@ -123,7 +123,7 @@ function ambiente(t, canonico = CANONICO) {
   const proximo = (entrada) => {
     g("push", "-q", "origin", "HEAD:refs/heads/ciclo-teste");
     const comInscricao = { inscrita: true, ...(entrada ?? {}) };
-    const r = cli("proximo", "--entrada", JSON.stringify(comInscricao));
+    const r = cli("proximo", "--entrada", JSON.stringify(comInscricao), "--consertos", '{"entrada-invalida":99,"trazida-sem-conferencia":99}');
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout.trim());
   };
@@ -308,9 +308,12 @@ test("ultima fase fechada com CI verde no HEAD emite fechar-ciclo com o texto da
   // O projeto de teste não declara `fechamentoDoCiclo` (HN-29 T39): o pedido neutro.
   assert.equal(linhas[0], `feche o ciclo ${CICLO} numa sessão limpa`);
   assert.match(f.texto, /archive_session da maestra anterior session_maestra_f2/);
-  assert.ok(f.texto.includes(`auditar --repo ${a.dir} --ciclo ${CICLO} --ref HEAD --exigir-fases F1,F2 --exigir-encerramentos F1,ciclo`), f.texto);
-  assert.ok(f.texto.includes(`limpar --repo ${a.dir} --ciclo ${CICLO}`), f.texto);
-  assert.match(f.texto, /Rodar os verbos da condução por esta árvore/);
+  // A auditoria e a limpeza rodam pela árvore da sessão de fechamento, que traz o ramo (hotfix fechamento-audita-a-propria-arvore).
+  assert.ok(f.texto.includes(`auditar --repo <árvore> --ciclo ${CICLO} --ref HEAD --exigir-fases F1,F2 --exigir-encerramentos F1,ciclo`), f.texto);
+  assert.ok(f.texto.includes(`limpar --repo <árvore> --ciclo ${CICLO}`), f.texto);
+  // O ramo da fixture (`ciclo-teste`) não é o do ciclo: o texto manda parar e perguntar, sem trazer ramo nenhum.
+  assert.ok(f.texto.includes(`git -C ${a.dir} branch --show-current`), f.texto);
+  assert.match(f.texto, /Rodar os verbos da condução pela <árvore>/);
 
   // A maestra grava o encerramento do ciclo e para; daí em diante, nada a emitir.
   const r = a.cli("encerrar-sessao", "--fase", "ciclo", "--nonce", f.nonce);
@@ -616,7 +619,8 @@ test("passar com a fase trocada da emitida pelo proximo recusa e nada grava", (t
 test("passar com a fase que o proximo emitiu grava a passagem com o rótulo da fase de quem sai", (t) => {
   const { a, p, nota } = fronteiraDePassagem(t);
   assert.equal(p.acao, "passar");
-  const r = a.cli("passar", p.fase, "--nota", nota);
+  // A filha conferida da fase vai na entrada, arquivada: sem ela, o passar a conta viva pelo git.
+  const r = a.cli("passar", p.fase, "--nota", nota, "--entrada", JSON.stringify({ filhas: [{ sessao: "s", estado: "archived" }] }));
   assert.equal(r.status, 0, r.stderr);
   assert.equal(a.g("log", "-1", "--format=%s"), "Conducao: F1 em passagem");
 });

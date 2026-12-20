@@ -139,7 +139,7 @@ test("cada forma errada da entrada vira um problema nomeado", () => {
 
 test("proximo com chave trocada (filha) pergunta entrada-invalida, sem decidir", () => {
   const repo = novoRepo();
-  const r = cli(["proximo", "--repo", repo.dir, "--ciclo", CICLO, "--entrada", '{"filha":[]}']);
+  const r = cli(["proximo", "--repo", repo.dir, "--ciclo", CICLO, "--entrada", '{"filha":[]}', "--consertos", '{"entrada-invalida":99,"trazida-sem-conferencia":99}']);
   assert.equal(r.status, 0, r.erro);
   assert.equal(r.saida.acao, "perguntar");
   assert.equal(r.saida.motivo, "entrada-invalida");

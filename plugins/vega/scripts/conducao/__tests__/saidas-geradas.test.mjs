@@ -268,26 +268,26 @@ const CASOS = [
     },
   },
   {
-    nome: "conflito na saída gerada e em outro caminho segue sendo pergunta",
+    nome: "conflito na saída gerada e em outro caminho reabre a task",
     t2: () => [{ "src/t2.mjs": "export const t2 = 2;\n", [GERADA]: "T2\n", "README.md": "T2\n" }],
     espera: (a, r, head) => {
-      assert.equal(r.status, 1, r.linhas.join("\n"));
-      assert.equal(r.saida.motivo, "conflito");
+      assert.equal(r.status, 0, r.linhas.join("\n"));
+      assert.equal(r.saida.acao, "conflito-reabre");
       assert.deepEqual([...r.saida.conflitos].sort(), ["README.md", GERADA].sort());
       assert.equal(r.saida.abortado, true);
-      assert.equal(a.g("rev-parse", "HEAD"), head);
+      assert.equal(a.g("rev-parse", "HEAD^"), head, "só a marca da falha entrou no ramo");
       assert.equal(a.g("status", "--porcelain"), "");
     },
   },
   {
-    nome: "comando de regeneração que falha aborta e pergunta",
+    nome: "comando de regeneração que falha aborta e reabre a task",
     saidas: [{ caminho: GERADA, comando: "node -e 'process.exit(3)'" }],
     t2: () => [{ "src/t2.mjs": "export const t2 = 2;\n", [GERADA]: "à mão pela T2\n" }],
     espera: (a, r, head) => {
-      assert.equal(r.status, 1, r.linhas.join("\n"));
-      assert.equal(r.saida.motivo, "conflito");
+      assert.equal(r.status, 0, r.linhas.join("\n"));
+      assert.equal(r.saida.acao, "conflito-reabre");
       assert.match(r.saida.detalhe, /saiu 3/);
-      assert.equal(a.g("rev-parse", "HEAD"), head);
+      assert.equal(a.g("rev-parse", "HEAD^"), head);
       assert.equal(a.g("status", "--porcelain"), "");
     },
   },
@@ -318,14 +318,14 @@ const CASOS = [
     },
   },
   {
-    nome: "gerador que suja outro arquivo aborta e pergunta, nomeando o arquivo",
+    nome: "gerador que suja outro arquivo aborta e reabre a task, nomeando o arquivo",
     saidas: [{ caminho: GERADA, comando: "node gerar.mjs && echo sujo > README.md" }],
     t2: () => [{ "src/t2.mjs": "export const t2 = 2;\n", [GERADA]: "à mão pela T2\n" }],
     espera: (a, r, head) => {
-      assert.equal(r.status, 1, r.linhas.join("\n"));
-      assert.equal(r.saida.motivo, "conflito");
+      assert.equal(r.status, 0, r.linhas.join("\n"));
+      assert.equal(r.saida.acao, "conflito-reabre");
       assert.match(r.saida.detalhe, /fora do índice: README\.md/);
-      assert.equal(a.g("rev-parse", "HEAD"), head);
+      assert.equal(a.g("rev-parse", "HEAD^"), head);
     },
   },
   {
@@ -343,12 +343,12 @@ const CASOS = [
     },
   },
   {
-    nome: "contraprova: sem a saída declarada, o conflito nela é pergunta",
+    nome: "contraprova: sem a saída declarada, o conflito nela reabre a task",
     saidas: null,
     t2: () => [{ "src/t2.mjs": "export const t2 = 2;\n", [GERADA]: "à mão pela T2\n" }],
     espera: (a, r) => {
-      assert.equal(r.status, 1, r.linhas.join("\n"));
-      assert.equal(r.saida.motivo, "conflito");
+      assert.equal(r.status, 0, r.linhas.join("\n"));
+      assert.equal(r.saida.acao, "conflito-reabre");
     },
   },
 ];

@@ -293,7 +293,7 @@ function lerComando(comando, registro) {
 test("todo registro de hook e todo despachante de guard seguem perguntando", (t) => {
   const raiz = raizDoRepo();
   if (!raiz) return t.skip("fora de um repositório git: sem registros para achar");
-  const arquivos = execFileSync("git", ["ls-files"], { cwd: raiz, encoding: "utf8" }).split("\n").filter(Boolean);
+  const arquivos = execFileSync("git", ["ls-files"], { cwd: raiz, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n").filter(Boolean);
   // Corpo fora da fonte (`corpo-fora-da-fonte.test.mjs`): o repositório só tem o
   // plugin, e os registros do projeto não vêm junto. Ali o caso confere o
   // registro do próprio plugin e o casador; piso, despachante morto e guard do

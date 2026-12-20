@@ -15,7 +15,7 @@ Alcance de cada conjunto:
 
 | ação | `o que a maestra faz` (cabeçalho antigo; hoje, o que a condutora faz) |
 | --- | --- |
-| `arquivar` | arquiva a sessão da filha cujo aviso já foi decidido; vem antes de toda outra ação e o nonce não depende do HEAD |
+| `arquivar` | arquiva a sessão da filha cujo aviso já foi decidido; vem antes de toda outra ação e o nonce não depende do HEAD. Também a filha que o git decidiu (marca `conferida`, `rodada` ou `carimbo` com `Conducao-Sessao-Filha`), das fases não encerradas, que a entrada não traz como `archived` — sem aviso, ou fora da entrada que declara `filhas` (lista, ou `{}`; `foraDaEntrada: true`, com a lista `faltando` e o `remedio`): quem conduz arquiva cada uma e a põe na entrada seguinte com o estado do `get_session` e o nonce em `arquivamentos`. Enquanto houver uma, nada mais sai (nem `encerrar-sessao`). O verbo `passar` confere pelo próprio git a fase que passa e as não encerradas, com a ausente contando como viva, e recusa `fronteira-suja`. A herdeira não herda a conta da anterior (hotfix conducao-filha-conferida-arquivada). A marca `corrigida` (`Conducao: T<k> sessao corrigida`) troca a sessão gravada da task pela da operária real (`corrigir-sessao`); a conferência e a rodada de operária recusam a sessão de quem conduz (`sessao-da-condutora`), hotfix vega-sessao-da-marca. A sessão de quem conduz (o `sessaoMaestra` da entrada e a da árvore do ciclo, pela pasta da ponte, nas grafias `session_<X>` e `cse_<X>`) nunca recebe `arquivar` nem conta como viva no `passar`: a marca que a grava como operária sai em `avisoQuemConduz` na ação seguinte, com o `corrigir-sessao` de remédio, hotfix condutora-nao-se-arquiva |
 | `abrir` | grava o marcador de cada task da leva (`abrir T<k>`) e cria a filha com a `partida`, o `modelo` e o `esforco` do item. O par sai da regra de despacho (`regraDoDespacho`, VEGA-40 T5) pelo papel `executor`, pelas coordenadas da task e pelo degrau da escada (falhas contadas + 1, até 3: a 2ª tentativa sobe o esforço, a 3ª o modelo); projeto sem `despachoDoProjeto`, ou task sem `**Coordenadas:**`, fica no modelo do tier ou da fase, sem esforço, com aviso em `avisoOperador` |
 | `trazer` | traz a tentativa avisada `OK` para o ramo do ciclo e confere |
 | `esperar` | não faz nada agora; o `motivo` diz pelo quê |
@@ -28,7 +28,7 @@ Alcance de cada conjunto:
 | `fazer-condutora` | executa ela mesma a task de estação `condutora` (`maestra`, o nome antigo, lido igual) e registra com `--condutora` (`--maestra` aceito), trailer `Conducao-Executor: condutora` |
 | `fechar-fase` | conduz a task de fechamento da fase |
 | `encerrar-sessao` | grava o encerramento da fase anterior e, em `criar`, leva o `criar-condutora` da fase seguinte, que a própria condutora executa (VEGA-37 T8); `texto` é o prompt da sessão nova |
-| `fechar-ciclo` | entrega o texto do `/close-cycle` em sessão limpa |
+| `fechar-ciclo` | entrega o texto do `/close-cycle` em sessão limpa; a marca do ciclo leva o par da posse da dona, e o texto manda a sessão de fechamento tomá-la (`posse-do-fechamento` + `passar-posse`) antes de arquivar a anterior, e depois trazer o ramo para a árvore dela (a anterior o solta por `switch --detach`; o projeto que declara posse adota a árvore), onde rodam o `auditar` e o `limpar` (`--repo <árvore>`) |
 | `parar` | para a condução; o `motivo` diz por quê |
 | `criar-condutora` | só dentro do `encerrar-sessao` (campo `criar`), com CI verde: a condutora que encerra cria a da fase seguinte, com `fase`, `nome` pela fase (`<ciclo> · F<n>`, D-VEGA37-2, D-VEGA37-18), `modelo` e `esforco` da regra de despacho (papel `condutora`: `parecer`, `critico` quando a fase dela tem falha contada; a de fechamento do `fechar-ciclo` também, nunca `modelo: null`), `tentativa` e `texto` da sessão como prompt; sem `despachoDoProjeto`, o `modelo` do heading da fase e esforço nulo; CI vermelho ou pendente não cria |
 | `criar-fechamento` | `maestraCriarFechamento` (nome antigo), sem chamador no `proximo` desde a VEGA-37 T8 (a T10 a troca pelo `criar-condutora` de fase `fechamento`): depois de `Conducao-Encerrada: ciclo`, a sessão de fechamento com o `texto` do `/close-cycle` |
@@ -53,6 +53,7 @@ A lista de ações do cabeçalho de `conducao.mjs` não cita `fazer-condutora`; 
 | ação | motivo | quando |
 | --- | --- | --- |
 | `perguntar` | `autorizar-ciclo` | fase seguinte sem autorização (ou nenhuma autorização ainda, com `sugestao`) e sem sim do ciclo que a cubra — inclusive task que mudou de classe ou de sensibilidade desde o sim, quando a fase tem verbo de publicação (fase sem publicação, com o plano igual ao da última autorização e nenhuma task dela mudada desde o sim, herda pelo sim do ciclo e só avisa, ruling de 24/11/2026); pede o sim do ciclo, porque o `autorizar-fase` foi aposentado (T13); o sim entra com `--pergunta <p-…>`, a pergunta registrada de origem humana (VEGA-19 T16) |
+| `perguntar` | `adotar-ciclo` | nenhuma autorização nem marca de task (salvo conferência de adoção interrompida), e o ramo tem commit no subject das tasks do plano, do começo até o meio de uma fase (`adocaoPendente` com `meioDaFase`, hotfix vega-adota-ciclo-manual): o ciclo andou fora do laço. Na fronteira de fase segue o `autorizar-ciclo` com a fase sugerida. Vem antes do `autorizar-ciclo`, com a lista proposta (`tasks`: task, título, sha do último commit, subject, publicação), `proxima`, `fase`, `parada`, `depois`, `sim` e o `comando` do `adotar-ciclo`; o ponteiro é o do sim do ciclo (`autorizar-ciclo:<fase>`), e o verbo confere a pergunta como o `autorizar-ciclo` |
 | `perguntar` | `entrada-invalida` | a entrada de quem conduz (`--entrada`) não se lê ou tem forma errada (`problemasDaEntrada`: campo de cima desconhecido, lista que não é lista, tipo errado); vem antes de toda decisão, com `problemas` (T17). Objeto vazio no lugar de lista vale como lista vazia, e `statusBucket` e `nonce` a mais na herdeira ou na anterior passam (outro campo a mais segue parando) (hotfix conducao-corta-paradas-de-regra) |
 | `perguntar` | `consentimento-nao-gravado` | tentativa trazida com caso que seguiu sem pergunta ainda sem registro no git (o `trazer` não o gravou); vem antes de toda decisão, com `remedio: regravar-consentimentos` — a task não segue enquanto faltar (D-VEGA37-36, VEGA-37 T34) |
 | `perguntar` | `trazida-ilegivel` | registro `trazida` cujos casos não se leem (trailer `Conducao-Consentidos` ilegível, ou sem `Conducao-Base` no regravar); vem antes de toda decisão, com `remedio: operador` e sem o comando do regravar, que releria o mesmo trailer (VEGA-19 T16) |
@@ -72,7 +73,7 @@ A lista de ações do cabeçalho de `conducao.mjs` não cita `fazer-condutora`; 
 | `perguntar` | `filha-sumiu` | as filhas da tentativa estão `ARCHIVED` sem aviso, fora do reinício da ponte |
 | `perguntar` | `tentativa-sem-filha` | tentativa em voo sem filha nenhuma na entrada, fora do reinício da ponte e passado o `prazoMin` da task (dentro dele, `reentregar`) |
 | `perguntar` | `filha-esperando-clique` | filha viva da tentativa com `statusBucket` `BLOCKED` (ou estado `REQUIRES_ACTION`), sem aviso: no primeiro ciclo da vigia, sem falha a gravar (T18) |
-| `perguntar` | `prazo-vencido` | tentativa aberta há mais que o `prazoMin` da task, descontado o tempo em que ela esperou o operador (os itens de `perguntasAbertas` da mesma tentativa já respondidos, de `abertaEm` a `respondidaEm`; `pausaMin` quando descontou) |
+| `perguntar` | `prazo-vencido` | tentativa aberta há mais que o `prazoMin` da task, **sem andamento** na janela de um `prazoMin` (a filha da entrada traz `andamentoEm`; com andamento dentro da janela a vigia não pergunta e o `esperar` `filhas-em-voo` leva `prazoEstendido`, hotfix conducao-prazo-com-progresso), descontado o tempo em que ela esperou o operador (os itens de `perguntasAbertas` da mesma tentativa já respondidos, de `abertaEm` a `respondidaEm`; `pausaMin` quando descontou) |
 | `perguntar` | `teto-de-falhas` | task com 3 falhas contadas; com 2, fora de voo, a tentativa 3 abre |
 | `perguntar` | `teto-de-falhas-ambiente` | task no teto próprio de falhas de ambiente (`BOTOES.tetoFalhasAmbiente`) |
 | `reentregar` | `operaria-nao-nasceu` | tentativa em voo sem filha nenhuma na entrada, dentro do `prazoMin` da task e fora do reinício da ponte: o `abrir` com o mesmo nonce devolve a mesma partida |
@@ -81,6 +82,8 @@ A lista de ações do cabeçalho de `conducao.mjs` não cita `fazer-condutora`; 
 | `esperar` | `ci-pendente` | sem veredito de CI no HEAD antes do `encerrar-sessao` ou do `fechar-ciclo` |
 | `esperar` | `filhas-em-voo` | nada a abrir agora e há filhas em voo na fase |
 | `esperar` | `condutora-viva` | `maestraCriarFechamento` (nome antigo, sem chamador desde a T8): a sessão de fechamento ainda vive |
+| `esperar` | `aguardando-conferencia` | tentativa trazida cuja conferência de máquina ainda não foi gravada, dentro do teto de consertos da fase (D-VEGA42-2): o `proximo` espera a conferência em vez de perguntar; passado o teto, ou sem a conta da fase, pergunta `trazida-sem-conferencia` como antes |
+| `esperar` | `refazer-entrada` | a entrada do `proximo` não se lê e veio da saída de um agente, dentro do teto de consertos da fase (D-VEGA42-2): o `esperar` leva `problemas` e `conserto` e pede a entrada refeita; passado o teto, ou sem a conta da fase, pergunta `entrada-invalida` como antes |
 | `esperar` | `sem-vaga` | há task pronta no servidor e nenhuma vaga (largura do ciclo ou teto da ponte) |
 | `parar` | `publicacao-recusada` | a fase tem task com `Conducao: T<k> publicacao recusada` |
 | `parar` | `workstation` | só resta task de estação `workstation` |
@@ -108,7 +111,8 @@ Não são motivos de ação: vão no campo `falhaAnterior` de cada tarefa do `ab
 
 | motivo | quando |
 | --- | --- |
-| `falha-avisada` | a filha avisou `FALHA` (que não é pergunta) e a task não tinha falha contada |
+| `falha-avisada` | a filha avisou `FALHA` (que não é pergunta nem espera) e a task não tinha falha contada |
+| `espera-cumprida` | a filha avisou `FALHA espera ate:<ISO>` com o instante dentro do prazo da tentativa, e o instante chegou; `coberta: sim`, não conta falha (instante fora do prazo, ou ilegível, é `pergunta-da-filha` `define-a-parada`) |
 | `reinicio-da-ponte` | a filha sumiu numa tentativa aberta antes do reinício confirmado da ponte; `coberta: sim`, não conta falha |
 | `filha-caida-em-silencio` | a filha caída seguiu `FAILED` por `BOTOES.silencioFilhaCaidaMin` depois do `cutucadaEm` desta queda (T40); `coberta: ambiente`, conta no teto de ambiente (T18) |
 | `verificacao-vermelha` | a tentativa trazida foi revertida pela Verificação vermelha e a task não tinha falha contada |
@@ -162,6 +166,7 @@ O subject inteiro casa a regex; o corpo não conta (o `--grep` do git só filtra
 | `niveis` | `^Conducao: ciclo niveis ([23])$` | lerMarcas |
 | `aposentada` | `^Conducao: (T\d{1,3}) aposentada ([a-z0-9][a-z0-9-]{0,63})$` | lerMarcas |
 | `alheia` | `^Conducao: (T\d{1,3}) tentativa (\d+) ponta alheia$` | lerMarcas, shasAlheios |
+| `corrigida` | `^Conducao: (T\d{1,3}) sessao corrigida$` | lerMarcas, decididasComSessaoDasMarcas |
 
 A marca `encerrada` só conta com o trailer `Conducao-Encerrada` igual à fase do subject. As três de passagem (VEGA-37 T15) só contam com o trailer `Conducao-Passagem` igual à fase do subject; a última das três ser `passagem` é o estado "em passagem", em que `abrir` e `registrar-conferencia --publicacao feita` recusam.
 
@@ -180,12 +185,13 @@ A marca `niveis` (hotfix vega-conducao-niveis) só conta com o trailer `Conducao
 | `coberta-por-reinicio` | lerMarcas | `sim` ⇒ a falha caiu no reinício da ponte e não conta no teto |
 | `Conducao-Falha-Ambiente` | lerMarcas | `sim` ⇒ falha de ambiente: não conta no teto de falhas, conta no próprio |
 | `Conducao-Falha-Pergunta` | lerMarcas | `sim` ⇒ tentativa encerrada por pergunta da filha respondida com re-plano: não conta em teto nenhum |
+| `Conducao-Falha-Espera` | lerMarcas | `sim` ⇒ tentativa reaberta pela espera da filha cumprida (`--motivo espera-cumprida`): não conta falha, e conta em `esperasCumpridas`, que a vigia limita a uma por task |
 | `Conducao-Rodada` | lerMarcas | o não do operador gravado na marca `rodada` (`nao`, ou `needs-rework` no caso `(live-ux-gate)`) |
 | `Conducao-Encerrada` | lerMarcas | precisa igualar a fase do subject para a marca `encerrada` valer |
 | `Conducao-Passagem` | lerMarcas | precisa igualar a fase do subject para as marcas `passagem`, `confirmada` e `desistida` valerem |
 | `Conducao-Nota` | lerMarcas | caminho da nota de passagem gravada com a marca `passagem` |
-| `Conducao-Epoca` | lerMarcas | a época da posse lida pela cerca no `passar`; na `confirmada`, a época nova da herdeira |
-| `Conducao-Lock` | lerMarcas | o `lock_id` da posse no `passar`, que a herdeira usa no `passar-posse` |
+| `Conducao-Epoca` | lerMarcas | a época da posse lida pela cerca no `passar`; na `confirmada`, a época nova da herdeira; na `encerrada` do ciclo, a época da dona, que a condutora de fechamento usa no `passar-posse` (hotfix posse-no-fechamento) |
+| `Conducao-Lock` | lerMarcas | o `lock_id` da posse no `passar`, que a herdeira usa no `passar-posse`; na `encerrada` do ciclo, o da dona, que o `posse-do-fechamento` devolve à condutora de fechamento |
 | `Conducao-Ponta` | lerMarcas | o HEAD do ramo no momento da passagem |
 | `Conducao-Desistida` | lerMarcas | o sha da marca `passagem` desistida |
 | `Conducao-Ramo` | lerMarcas | o ramo da marca `passagem`, que a anterior desanexa e a herdeira traz (T16) |
@@ -200,5 +206,9 @@ A marca `niveis` (hotfix vega-conducao-niveis) só conta com o trailer `Conducao
 | `Conducao-Niveis` | lerMarcas | precisa igualar o número do subject para a marca `niveis` valer |
 | `Conducao-Ponta-Alheia` | lerMarcas, shasAlheios, lerConsentimentos, commitsDoDesfazer, cicloEncerrado | na marca `alheia` (D48a do ATRM-61), lida só na linha principal (`--first-parent`): a ponta de outro ramo que o plano da task nomeia e o `trazer` trouxe (com `--aprovado` até o hotfix trazer-sem-pergunta, 16/12/2026; hoje o plano basta); o que só vem dela (`ponta ^marcador`, com o `Conducao-Marcador` da mesma marca) não é histórico deste ciclo |
 | `Conducao-Ciclo-Id` | lerMarcas | o ciclo da marca (só o ciclo sem ramo a grava): com o `ciclo` pedido, a marca de outro ciclo não entra |
+| `Conducao-Task` | lerMarcas | precisa igualar a task do subject para a marca `corrigida` valer |
+| `Conducao-Sessao-De` | lerMarcas, decididasComSessaoDasMarcas | na `corrigida`: a sessão que a marca da task gravou; só a vigente da task se troca |
+| `Conducao-Sessao-Para` | lerMarcas, decididasComSessaoDasMarcas | na `corrigida`: a sessão da operária real, que passa a valer para a rede de arquivamento; igual à `De`, a marca não vale |
+| `Conducao-Corrige` | lerMarcas | na `corrigida`: o sha da marca cuja sessão se corrige (registro; a troca é pela `De` vigente) |
 
-`lerMarcas` guarda também o bloco inteiro de trailers em `conferida`, `falhou`, `revertida`, `rodada` e `carimbo`, para o `auditar` ler (`Conducao-Task`, `Conducao-Verificacao`, `Conducao-Publicacao`, `Conducao-Executor`, e `Conducao-Publicacao-Dispensada: operador` — a dispensa de publicação de task `nao-se-aplica` que o plano liga a publicação, T16; commit antigo sem ele vale pela frase que o adaptador lista em `publicacao.frasesLegadas`); a `conferida` leva também `Conducao-Fora-Dos-Outputs` e `Conducao-Canonico-Alterado`, copiados do registro `trazida`, de onde o `retomar` devolve o relato em `conferidas` e o ilegível em `avisosDoRelato` (D-VEGA20-26); a tabela lista só o que `lerMarcas` e `ultimaAutorizacao` consultam por nome.
+`lerMarcas` guarda também o bloco inteiro de trailers em `conferida`, `falhou`, `revertida`, `rodada` e `carimbo`, para o `auditar` ler (`Conducao-Task`, `Conducao-Verificacao`, `Conducao-Publicacao`, `Conducao-Executor`, e `Conducao-Publicacao-Dispensada: operador` — a dispensa de publicação de task `nao-se-aplica` que o plano liga a publicação, T16; commit antigo sem ele vale pela frase que o adaptador lista em `publicacao.frasesLegadas`); a `conferida` leva também `Conducao-Fora-Dos-Outputs` e `Conducao-Canonico-Alterado`, copiados do registro `trazida`, de onde o `retomar` devolve o relato em `conferidas` e o ilegível em `avisosDoRelato` (D-VEGA20-26); a `conferida` gravada pelo `adotar-ciclo` (hotfix vega-adota-ciclo-manual) leva `Conducao-Adotada: <sha do último commit da task>`, com `Conducao-Verificacao` e `Conducao-Publicacao` iguais a `adotada`, gravada antes da autorização da fase; o `auditar` a aceita só com prova (a marca vem antes da primeira autorização, o sha é ancestral dela e o subject dele é da task; sem prova, `adotada-sem-prova`), sem os trailers da filha, sem a regra de estação e sem a ordem da autorização; a `autorizada` da adoção leva `Conducao-Adotada: sim`, sem efeito na leitura (é o sim do ciclo, `Conducao-Ciclo: sim`, com a `Conducao-Pergunta` conferida); a tabela lista só o que `lerMarcas` e `ultimaAutorizacao` consultam por nome.

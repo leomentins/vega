@@ -194,6 +194,69 @@ export const BOTOES = Object.freeze({
    */
   tetoAvisosPerguntaPorDia: 8,
 
+  /**
+   * Carência do primeiro aviso de pergunta aberta (D-VEGA42-9): a pergunta que
+   * segue aberta depois deste tempo avisa; a que o operador responde antes
+   * não precisava do aviso. Só o primeiro aviso espera; o lembrete segue o
+   * `lembretePerguntaMin`.
+   * Origem: `.agents/ciclo/vega/closed/VEGA-42-passe-que-conserta/notes/linha-de-base-T2.md`,
+   * bloco "Carência do primeiro aviso de pergunta aberta" (19/12/2026, T2 do
+   * VEGA-42): p50 do tempo de resposta das perguntas avulsas, 7,9 min nos cinco
+   * ciclos (n 82) e 7,8 em dezembro (n 122), arredondado para cima ao minuto.
+   * Muda quando: o p50 das avulsas passar de 8 min em duas medidas seguidas.
+   */
+  carenciaPerguntaMin: 8,
+
+  /**
+   * Janela de agrupamento (min): as perguntas abertas cuja abertura cai dentro
+   * desta distância da primeira do grupo sobem num aviso só (D-VEGA42-5).
+   * Origem: `.agents/ciclo/vega/closed/VEGA-42-passe-que-conserta/notes/linha-de-base-T2.md`,
+   * bloco "Janela de agrupamento de perguntas abertas" (19/12/2026, T2 do
+   * VEGA-42): p90 do intervalo entre a primeira e a última abertura dos lotes
+   * respondidos em dezembro (n 23), 2,4 min, arredondado para cima ao minuto.
+   * Muda quando: a F3 medir aviso agrupado que o operador respondeu em separado.
+   */
+  janelaAgrupamentoPerguntaMin: 3,
+
+  /**
+   * Teto de avisos da vigia por OPERADOR por dia `America/Sao_Paulo`, somados
+   * todos os ciclos e as duas espécies (queda e pergunta); passado o teto, o
+   * aviso espera o dia seguinte e fica no log. Soma-se ao teto por ciclo.
+   * Origem: `.agents/ciclo/vega/closed/VEGA-42-passe-que-conserta/notes/linha-de-base-T2.md`,
+   * bloco "Teto de avisos por operador por dia" (19/12/2026, T2 do VEGA-42):
+   * p75 diário dos 258 avisos de dezembro (19 dias), 19; o p90 (24) é o máximo e não cortaria dia nenhum.
+   * Muda quando: um dia passar de 19 avisos já com o agrupamento ligado.
+   */
+  tetoAvisosPorOperadorPorDia: 19,
+
+  /**
+   * Prioridade do aviso no celular (escala de 1 a 5 do ntfy, 3 é o padrão),
+   * pela espécie da pergunta: a que para a fase inteira soa acima da que para
+   * uma task, e o lembrete de pergunta já avisada desce abaixo das duas.
+   * Origem: fonte externa, documentação do ntfy ("Message priority", 19/12/2026,
+   * T16 do VEGA-42): 5 max, 4 high, 3 default, 2 low, 1 min; high vibra e
+   * low não soa. A medida de dezembro não separa espécie, então os degraus são
+   * os vizinhos do padrão, sem número próprio.
+   * Muda quando: o operador disser que o aviso da fase soa igual ao da task, ou que o lembrete soa demais.
+   */
+  prioridadePerguntaDaFase: 4,
+  prioridadePerguntaDaTask: 3,
+  prioridadeLembrete: 2,
+
+  /**
+   * Consertos automáticos da cauda de protocolo por espécie e por fase
+   * (D-VEGA42-2): marcador da tentativa sobrescrito, posse alheia transitória e
+   * trazida sem conferência tentam de novo até este teto; no seguinte a condução
+   * pergunta como antes.
+   * Origem: ocorrências por (ciclo, motivo) das paradas de protocolo desde a
+   * base de 20/11/2026, 30 ciclos do log, p90 = 2 e máximo 2 (linha de base
+   * `notes/linha-de-base-T2.md`, bloco "Teto de consertos de protocolo", 19/12/2026,
+   * T2 do VEGA-42). A contagem da fase é no máximo a do ciclo.
+   * Muda quando: um ciclo conduzido tiver uma espécie de protocolo com 3 ou mais
+   * ocorrências numa fase.
+   */
+  tetoConsertoDeProtocolo: 2,
+
   // Publicação, caminhos clínicos e telas dos Steps são do projeto: vêm do
   // código do adaptador (`publicacao`, `caminhosProtegidos`,
   // `telasProtegidasDosSteps`, `foraDasTelasDosSteps`; T20).

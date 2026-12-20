@@ -21,6 +21,7 @@
  *   e os campos próprios de cada regra, no comentário dela.
  */
 
+import { BOTOES } from "./botoes.mjs";
 import { CASOS, RESTRICAO_PERGUNTA, linhaDeConsentimentos, pedidoDeCaso, sensivelAditivaNaOrdem, simDaPublicacaoDoCiclo } from "./consentimento.mjs";
 import { casaAlgum, publicaNaConducao } from "./ler-plano.mjs";
 import { TABELA_DE_DESTINATARIOS } from "./pergunta.mjs";
@@ -56,21 +57,108 @@ function intersecta(a, b) {
  * darem sempre o mesmo `arquivar`; `arquivamentos` é a lista de nonces de
  * `arquivar` que a maestra já executou nela.
  *
- * Lê: `filhas` (com `estado` já normalizado), `decididos` (Set de nonces).
+ * Segunda fonte, o git (hotfix conducao-filha-conferida-arquivada): a filha cuja
+ * tentativa uma marca decidiu com `Conducao-Sessao-Filha` (`decididasComSessao`)
+ * arquiva mesmo sem aviso na entrada, e mesmo fora dela quando a entrada
+ * declara `filhas` (`foraDaEntrada: true`, com a lista `faltando`;
+ * `filhasDeclaradas`). Só sai dessa conta a filha
+ * que a entrada traz como `ARCHIVED`. Vale para as fases não encerradas: a
+ * condutora não encerra a fase com filha conferida viva, e o `passar` confere
+ * a fase que passa pelo próprio git (`filhasVivasDoGit`). A herdeira não herda
+ * a conta: as operárias da anterior não são dela nem estão na lista dela.
+ *
+ * Lê: `filhas` (com `estado` já normalizado), `decididos` (Set de nonces),
+ * `decididasComSessao`, `plano` e `encerradas` (o alcance por fase).
  */
 export function regraArquivar(ctx) {
   const { ciclo, head, planoBlob, acao, nonce, lerAviso, filhas, decididos } = ctx;
+  // Quem conduz nunca é arquivado pela rede (hotfix condutora-nao-se-arquiva): a marca que a gravou
+  // como filha decidida sai no aviso de `decidir` (`avisoQuemConduz`), e o laço segue.
+  const quemConduz = sessoesQueConduzem(ctx);
+  const arquivar = (f, sessao, nonceTentativa, campos) => {
+    const n = nonce(ciclo, `arquivar:${sessao}`, nonceTentativa, "");
+    const vezes = (Array.isArray(f?.arquivamentos) ? f.arquivamentos : []).filter((x) => x === n).length;
+    if (vezes >= 2) return acao("perguntar", `arquivar:${sessao}`, nonceTentativa, { ...campos, motivo: "falha-de-arquivamento", nonceArquivar: n, vezes });
+    return { acao: "arquivar", nonce: n, ciclo, head, plano: planoBlob, ...campos };
+  };
   for (const f of filhas) {
-    if (f.estado === "ARCHIVED" || !f.sessao) continue;
+    if (f.estado === "ARCHIVED" || !f.sessao || quemConduz.has(f.sessao)) continue;
     const a = lerAviso(f.aviso);
     if (!a || a.nonce !== f.nonce || !decididos.has(a.nonce)) continue;
-    const n = nonce(ciclo, `arquivar:${f.sessao}`, a.nonce, "");
-    const campos = { sessao: f.sessao, task: a.task, tentativa: f.tentativa ?? null, nonceTentativa: a.nonce, aviso: a.tipo };
-    const vezes = (Array.isArray(f.arquivamentos) ? f.arquivamentos : []).filter((x) => x === n).length;
-    if (vezes >= 2) return acao("perguntar", `arquivar:${f.sessao}`, a.nonce, { ...campos, motivo: "falha-de-arquivamento", nonceArquivar: n, vezes });
-    return { acao: "arquivar", nonce: n, ciclo, head, plano: planoBlob, ...campos };
+    return arquivar(f, f.sessao, a.nonce, { sessao: f.sessao, task: a.task, tentativa: f.tentativa ?? null, nonceTentativa: a.nonce, aviso: a.tipo });
+  }
+  const naEntrada = (sessao) => filhas.find((f) => f.sessao === sessao) ?? null;
+  // A ausência só conta quando a entrada declara a lista (`filhas`, mesmo vazia): o verbo que refaz
+  // o proximo por dentro sem entrada (`empurrar-ramo`, `herdar-autorizacao`) não declara filha nenhuma.
+  const vivas = filhasVivasDoGit({ ...ctx, declaradas: ctx.filhasDeclaradas === true, quemConduz });
+  const faltando = vivas.filter((d) => !naEntrada(d.sessao)).map((d) => d.sessao);
+  for (const d of vivas) {
+    const f = naEntrada(d.sessao);
+    const campos = { sessao: d.sessao, task: d.task, tentativa: f?.tentativa ?? d.tentativa ?? null, nonceTentativa: d.nonce, aviso: null, marca: d.marca };
+    return arquivar(f, d.sessao, d.nonce, f ? campos : { ...campos, foraDaEntrada: true, faltando, remedio: "archive_session de cada uma em faltando e, na entrada seguinte, a filha com o estado do get_session e o nonce em arquivamentos" });
   }
   return null;
+}
+
+/**
+ * As filhas decididas no git (`decididasComSessao`) das fases não encerradas,
+ * mais as de `incluir` (a fase que o `passar` passa, já encerrada). Task fora
+ * do plano (sem fase) conta, no lado seguro. Sem plano, todas.
+ */
+export function decididasNoAlcance({ decididasComSessao = [], plano = null, encerradas = new Set(), incluir = null }) {
+  if (!plano?.fases || !plano?.porId) return decididasComSessao;
+  return decididasComSessao.filter((d) => {
+    const fase = plano.porId.get(d.task)?.fase ?? null;
+    return !fase || !encerradas.has(fase) || fase === incluir;
+  });
+}
+
+/**
+ * As decididas no alcance que a entrada não traz como `ARCHIVED` (estado já
+ * normalizado). A ausente só conta com `declaradas` (a entrada declara a lista).
+ */
+export function filhasVivasDoGit({ filhas = [], declaradas = true, quemConduz = new Set(), ...alcance }) {
+  return decididasNoAlcance(alcance).filter((d) => {
+    if (quemConduz.has(d.sessao)) return false;
+    const f = filhas.find((x) => x.sessao === d.sessao);
+    return f ? f.estado !== "ARCHIVED" : declaradas;
+  });
+}
+
+/**
+ * As sessões de quem conduz, que a rede de arquivamento nunca arquiva (hotfix
+ * condutora-nao-se-arquiva, F2 do VEGA-42): o `sessaoMaestra` da entrada (o id da sessão que
+ * chama) e `ctx.quemConduz` (a sessão da árvore do ciclo, que o `proximo` lê da pasta da ponte),
+ * cada id nas duas grafias (`session_<X>`, `cse_<X>`). Puro.
+ */
+export function sessoesQueConduzem(ctx) {
+  const out = new Set();
+  const por = (s) => {
+    if (typeof s !== "string" || !s.trim() || s.trim() === "-") return;
+    const v = s.trim();
+    out.add(v);
+    const m = /^(?:session|cse)_([A-Za-z0-9]+)$/.exec(v);
+    if (m) for (const f of [`session_${m[1]}`, `cse_${m[1]}`]) out.add(f);
+  };
+  por(ctx?.entrada?.sessaoMaestra);
+  for (const s of Array.isArray(ctx?.quemConduz) ? ctx.quemConduz : []) por(s);
+  return out;
+}
+
+/**
+ * As marcas do alcance que gravam como filha decidida uma sessão de quem conduz: a rede não as
+ * arquiva, e `decidir` as diz no aviso `avisoQuemConduz`, com o remédio (`corrigir-sessao`).
+ */
+export function decididasDeQuemConduz(ctx) {
+  const quemConduz = sessoesQueConduzem(ctx);
+  if (!quemConduz.size) return [];
+  return decididasNoAlcance(ctx).filter((d) => quemConduz.has(d.sessao));
+}
+
+/** A entrada declara a lista de filhas: lista, ou o objeto vazio que o validador lê como lista vazia. */
+export function declaraFilhas(entrada) {
+  const v = entrada?.filhas;
+  return Array.isArray(v) || (v !== null && typeof v === "object" && !Object.keys(v).length);
 }
 
 /**
@@ -308,7 +396,11 @@ export function regraAbrir(ctx) {
   }
   const avisoOperador = tarefas
     .filter((x) => x.falhaAnterior?.coberta === "sim")
-    .map((x) => `${x.task} tentativa ${x.falhaAnterior.tentativa} caiu no reinício da ponte; reaberta como ${x.tentativa}, sem contar falha`)
+    .map((x) =>
+      x.falhaAnterior.motivo === "espera-cumprida"
+        ? `${x.task} tentativa ${x.falhaAnterior.tentativa} esperou a pré-condição do plano se cumprir; reaberta como ${x.tentativa}, sem contar falha`
+        : `${x.task} tentativa ${x.falhaAnterior.tentativa} caiu no reinício da ponte; reaberta como ${x.tentativa}, sem contar falha`,
+    )
     .concat(perguntasDeModelo.map((p) => `${p.texto} (pergunta troca-de-modelo, coordenadas ${Object.entries(p.coordenadas ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")})`))
     .concat(semMapa.map((t) => `${t.id} declara o tier ${t.tier}, que a declaração não mapeia; abre com o modelo da fase`))
     .concat(semRegra.map(([t, porque]) => `${t.id} abre sem o par da regra de despacho (${porque}): modelo do tier ou da fase, sem esforço`))
@@ -575,6 +667,8 @@ export function contextoDaDecisao(params, injetados) {
     aprovacoes,
     trazidas,
     decididos: estado.decididos ?? new Set(),
+    decididasComSessao: estado.decididasComSessao ?? [],
+    filhasDeclaradas: declaraFilhas(entrada),
     cicloCobre,
     replanoSoDeRuling,
     semMudarAlcance,
@@ -589,6 +683,8 @@ export function contextoDaDecisao(params, injetados) {
     cobertaPelaFase,
     voo,
     reabrir,
+    estendidos: [],
+    esperas: [],
     maxTent: estado.maxTent,
     tetoPonte: entrada.tetoPonte,
     get vooAtivo() {
@@ -769,8 +865,9 @@ function replanoQueSegueSozinho(ctx, f, campos = {}) {
 function replanoPreautorizado(ctx, f, autorizacao, campos = {}) {
   const { acao, ciclo, plano, planoHead, planoHeadBlob, planoBlob, replanos, reconhecer, planoHeadTexto, planoTexto, diferencaDoPlano, tasksQueMudaramDeClasse, trazidas } = ctx;
   if (!autorizacao || !planoHead || !planoHeadBlob || !Array.isArray(replanos) || !replanos.length) return null;
-  // Merge que traz o canonico de fora (merge de main, C24) não é re-plano do ciclo: segue perguntando.
-  if (replanos.some((c) => c.merge)) return null;
+  // Merge que traz o canonico de fora (merge de main, C24) não é re-plano do ciclo: segue perguntando,
+  // salvo o que o verbo `juntar-main` fez (trailer `Conducao-Junta-Main`: a junção é passo da condução, VEGA-42 T13).
+  if (replanos.some((c) => c.merge && !c.juntaMain)) return null;
   // Tentativa trazida e não conferida na fase: a conferência dela é do operador, sob o plano que ele vê.
   const idsDaFase = new Set([...(plano.fases.find((x) => x.id === f.id)?.tasks ?? []), ...(planoHead.fases.find((x) => x.id === f.id)?.tasks ?? [])]);
   if (trazidas instanceof Map && [...trazidas.keys()].some((id) => idsDaFase.has(id))) return null;
@@ -1192,8 +1289,9 @@ export function nomeDaOperaria(ciclo, fase, task, tentativa) {
  * o operador; fora dele (nenhum sim do ciclo, ou task que mudou de classe ou de
  * sensibilidade desde o sim), pede o sim do ciclo de novo: o sim por fase
  * foi aposentado (D-VEGA29-14). Exceção (ruling de 24/11/2026): fase sem verbo
- * de publicação, com o plano igual ao da última autorização, herda pelo sim do
- * ciclo e só avisa.
+ * de publicação (ou com ela, e o caso `publicacao-do-ciclo` já gravado no
+ * ciclo), com o plano igual ao da última autorização, herda pelo sim do ciclo
+ * e só avisa.
  *
  * Lê: `fase`, `autorizadas`, `cicloCobre`, `replanoSoDeRuling`,
  * `semMudarAlcance`, `autorizacaoDoCiclo`, `plano`, `planoHead`, `diffPlano`, `entrada.ci`.
@@ -1234,7 +1332,13 @@ export function regraAutorizarFase(ctx) {
   const idsDaFase = planoHead?.fases.find((x) => x.id === fase.id)?.tasks ?? [];
   const divergencias = autorizacaoDoCiclo && planoHead ? mudancasQuePerguntam(autorizacaoDoCiclo.plano, planoHead) : [];
   const divergeNaFase = divergencias.some((m) => idsDaFase.includes(m.task));
-  if (autorizacaoDoCiclo && planoHead && planoHeadBlob && planoHeadBlob === planoBlob && !faseTemPublicacao(planoHead, fase) && !divergeNaFase)
+  // A fase com publicação herda do mesmo jeito quando o ciclo já tem o caso `publicacao-do-ciclo`
+  // (D-VEGA37-52): a primeira publicação já teve o sim, e a desta fase segue pelo gate do projeto
+  // (hotfix vega-heranca-fase-com-publicacao, NEXS-32 D114, ruling do operador de 20/12/2026: "não
+  // precisava ter esperado eu responder pra abrir fase, sendo que já tinha sim").
+  const publica = faseTemPublicacao(planoHead, fase);
+  const publicacaoConsentida = publica && Boolean(simDaPublicacaoDoCiclo({ consentimentos: ctx.consentimentos ?? [], ciclo: ctx.ciclo }));
+  if (autorizacaoDoCiclo && planoHead && planoHeadBlob && planoHeadBlob === planoBlob && (!publica || publicacaoConsentida) && !divergeNaFase)
     return acao("herdar-autorizacao", `herdar:${fase.id}`, 0, {
       fase: fase.id,
       origem: "ciclo",
@@ -1243,7 +1347,9 @@ export function regraAutorizarFase(ctx) {
       planoAnterior: planoBlob,
       tasksMudadas: [],
       replanos: [],
-      aviso: `${fase.id} começa pelo sim do ciclo de ${autorizacaoDoCiclo.sha.slice(0, 8)}: fase sem publicação, plano igual ao da última autorização (ruling de 24/11/2026)${
+      aviso: `${fase.id} começa pelo sim do ciclo de ${autorizacaoDoCiclo.sha.slice(0, 8)}: ${
+        publicacaoConsentida ? "publicação do ciclo já consentida, a desta fase segue pelo gate do projeto" : "fase sem publicação"
+      }, plano igual ao da última autorização (ruling de 24/11/2026)${
         divergencias.length ? `; divergem do plano do sim, em fase anterior: ${divergencias.map((m) => m.task).join(", ")}` : ""
       }${
         sensiveis.length ? `; tasks com sim próprio, que seguem pedindo o delas: ${sensiveis.join(", ")}` : ""
@@ -1373,6 +1479,32 @@ export function regraPublicacaoRecusada(ctx) {
 }
 
 /**
+ * Espécies da cauda de protocolo que a condução conserta sozinha (D-VEGA42-2), e os motivos que
+ * nunca entram: integridade e conflito em caminho clínico perguntam sempre, e o dado ou a decisão
+ * errada de pessoa também (a fronteira é a do sota: saída de agente conserta, pessoa pergunta).
+ */
+export const ESPECIES_DE_CONSERTO = Object.freeze(["marcador-invalido", "posse-alheia", "trazida-sem-conferencia", "entrada-invalida"]);
+export const MOTIVOS_QUE_NUNCA_CONSERTAM = Object.freeze(["integridade", "caminho-clinico", "caminho-clinico-fora-dos-outputs", "dado-de-pessoa", "decisao-de-pessoa"]);
+
+/**
+ * Decide o conserto de uma parada de protocolo. `contas` é o que a fase já consertou por espécie
+ * (`Map` ou objeto, `consertosDaFase` do contexto): sem ele não há como contar o teto, e a decisão
+ * é perguntar como antes (nunca espera sem prazo). Devolve `{ conserta, n, teto, especie,
+ * motivoDaRecusa, porque }`; `n` é o número do conserto que seria feito (1-based).
+ */
+export function consertoDeProtocolo({ especie, contas = null, teto = BOTOES.tetoConsertoDeProtocolo, motivoDaRecusa = null, motivo = null, caminhoClinico = false } = {}) {
+  const base = { especie, teto, motivoDaRecusa };
+  if (!ESPECIES_DE_CONSERTO.includes(especie)) return { ...base, conserta: false, n: 0, porque: "especie-fora-do-conserto" };
+  if (caminhoClinico || (motivo && MOTIVOS_QUE_NUNCA_CONSERTAM.includes(motivo)))
+    return { ...base, conserta: false, n: 0, porque: "nunca-entra-no-conserto" };
+  if (contas == null) return { ...base, conserta: false, n: 0, porque: "sem-conta" };
+  const feitos = Number((contas instanceof Map ? contas.get(especie) : contas[especie]) ?? 0);
+  if (!Number.isInteger(feitos) || feitos < 0) return { ...base, conserta: false, n: 0, porque: "conta-invalida" };
+  if (feitos >= teto) return { ...base, conserta: false, n: feitos, porque: "teto-estourado" };
+  return { ...base, conserta: true, n: feitos + 1, porque: null };
+}
+
+/**
  * Trazida sem conferência: o fluxo normal grava a conferência sob o nonce do
  * trazer, sem passar pelo `proximo` — vê-la aqui é interrupção no meio.
  *
@@ -1395,6 +1527,9 @@ export function regraTrazidaSemConferencia(ctx) {
   // não ⇒ `--rodada nao`, e a tentativa seguinte é a rodada nova.
   if (caso && !caso.arquivo)
     return acao("perguntar", trazida.id, r.tentativa, { motivo: "conferencia-do-operador", ...base, marca: caso.marca, opcoes: opcoesDaConferencia(trazida.id) });
+  // D-VEGA42-2: trazida sem conferência de máquina espera a conferência dentro do teto da fase; no estouro, pergunta como antes.
+  const conserto = caso ? { conserta: false } : consertoDeProtocolo({ especie: "trazida-sem-conferencia", contas: ctx.consertosDaFase });
+  if (conserto.conserta) return acao("esperar", trazida.id, r.tentativa, { motivo: "aguardando-conferencia", ...base, conserto: { especie: conserto.especie, n: conserto.n, teto: conserto.teto } });
   return acao("perguntar", trazida.id, r.tentativa, {
     motivo: "trazida-sem-conferencia",
     ...base,
@@ -1480,6 +1615,8 @@ export function regraVigia(ctx) {
   const falhasDe = (t) => estado.falhas.get(t) ?? 0;
   const cobertaPorReinicio = (r) => reinicioEm !== null && r.abertaEm != null && r.abertaEm <= reinicioEm;
   const perguntasDaVigia = [];
+  const estendidos = ctx.estendidos ?? [];
+  const esperas = ctx.esperas ?? [];
   const cutucar = [];
   const reentregar = [];
   // Hotfix conducao-atrm64-seis-defeitos (debito ae-atrm64-replano-de-prazo-nao-chega-a-vigia): o
@@ -1513,6 +1650,32 @@ export function regraVigia(ctx) {
       const { classe, trabalho } = camposDaPergunta(aviso);
       const destinatario = destinatarioDaPerguntaDaFilha({ classe }, TABELA_DE_DESTINATARIOS);
       perguntasDaVigia.push(["pergunta-da-filha", t, r, { sessao: pergunta.f.sessao ?? null, nonceTentativa: r.nonce, aviso, classe, trabalho, destinatario }]);
+      continue;
+    }
+    // Espera da filha (hotfix vega-janela-quase-cheia, NEXS-32 T25/D115): pré-condição do plano que
+    // só o relógio cumpre (`T<k>-FALHA espera ate:<ISO> <nonce>`). A resposta é óbvia (esperar e
+    // refazer), então não sobe enquanto o instante cabe no prazo da tentativa: o Prazo da task, que
+    // sem declarado é `BOTOES.prazoPadraoMin` (p95/p99 medidos da operária em curso) — o tempo que o
+    // plano já orça a uma tentativa, nunca número à parte. A vigia espera calada (a linha sai em
+    // `esperas`, levada pelo `esperar`) e, cumprido o instante, reabre sem contar falha. Fora do
+    // prazo, sem instante legível (ISO com fuso explícito, depois da abertura), ou depois de uma
+    // espera já cumprida na mesma task, é a pergunta de antes: ao operador, classe `define-a-parada`.
+    // Uma só: a filha re-mede ao reabrir, e um limiar que a espera medida não cumpriu é medida
+    // errada (janela deslizante, buraco na série), que pede julgamento — sem o teto, reabriria sem fim.
+    const espera = avisos.find(({ a }) => a.tipo === "FALHA" && a.arg === "espera");
+    if (espera) {
+      const aviso = String(espera.f.aviso).trim();
+      const ateIso = /\bate:(\S+)/.exec(aviso)?.[1] ?? null;
+      const ate = ateIso && /^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})$/.test(ateIso) ? Date.parse(ateIso) / 1000 : NaN;
+      const jaEsperou = (estado.esperasCumpridas?.get(t.id) ?? 0) >= 1;
+      if (!jaEsperou && Number.isFinite(ate) && r.abertaEm != null && ate > r.abertaEm && ate <= r.abertaEm + prazoDe(t) * 60) {
+        if (agora !== null && agora >= ate) reabrir.set(t.id, { tentativa: r.tentativa, coberta: "sim", motivo: "espera-cumprida" });
+        else esperas.push({ task: t.id, tentativa: r.tentativa, ate: new Date(ate * 1000).toISOString(), prazoMin: prazoDe(t) });
+        continue;
+      }
+      const classe = "define-a-parada";
+      const destinatario = destinatarioDaPerguntaDaFilha({ classe }, TABELA_DE_DESTINATARIOS);
+      perguntasDaVigia.push(["pergunta-da-filha", t, r, { sessao: espera.f.sessao ?? null, nonceTentativa: r.nonce, aviso, classe, trabalho: "parado", destinatario, espera: ateIso, ...(jaEsperou ? { jaEsperou: true } : {}) }]);
       continue;
     }
     // PASSADA fora do caso por arquivo não tem rodada de máquina que a feche: é falha.
@@ -1551,6 +1714,16 @@ export function regraVigia(ctx) {
       }
     }
     if (agora !== null && r.abertaEm != null && decorrido(t, r) > prazoDe(t) * 60) {
+      // Prazo vencido com andamento (hotfix conducao-prazo-com-progresso, ATRM-64 T16): o prazo existe
+      // para acusar filha travada, e a filha que andou dentro da janela de um prazo não está travada.
+      // A janela é o próprio `prazoMin` da task (o prazo é, por definição, o silêncio máximo que a
+      // vigia tolera), nunca número à parte. A resposta é óbvia (esperar), então não sobe: a espera
+      // se estende e o `esperar` leva a extensão ao log de eventos.
+      const andou = vivas.filter((f) => f.statusBucket !== "FAILED").map((f) => epoch(f.andamentoEm)).filter((e) => e !== null && e <= agora && agora - e <= prazoDe(t) * 60);
+      if (andou.length) {
+        estendidos.push({ task: t.id, tentativa: r.tentativa, andamentoEm: Math.max(...andou), prazoMin: prazoDe(t) });
+        continue;
+      }
       const pausaMin = Math.floor((agora - r.abertaEm - decorrido(t, r)) / 60);
       perguntasDaVigia.push(["prazo-vencido", t, r, { prazoMin: prazoDe(t), abertaEm: r.abertaEm, ...(pausaMin > 0 ? { pausaMin } : {}), ...registrar(t, r) }]);
     }
@@ -1564,12 +1737,13 @@ export function regraVigia(ctx) {
   }
   // Teto de 3 falhas contadas (D-VEGA40-5): com 2, a task fora de voo reabre a tentativa 3, o último degrau da escada; com 3, fica parada até o operador decidir.
   for (const t of tasks)
-    if (!feita(t.id) && !estado.emVoo.has(t.id) && falhasDe(t.id) >= DEGRAUS_DA_ESCADA)
+    // Task passada à `condutora` pelo re-plano do operador (D-VEGA42-2): quem a faz é a condutora, que não tem tentativa de filha; o teto de falhas da escada deixa de valer.
+    if (!feita(t.id) && !estado.emVoo.has(t.id) && t.estacao !== "condutora" && falhasDe(t.id) >= DEGRAUS_DA_ESCADA)
       perguntasDaVigia.push(["teto-de-falhas", t, { tentativa: estado.maxTent.get(t.id) ?? 0 }, { falhas: falhasDe(t.id) }]);
   // Teto próprio da falha de ambiente (P7 do ATRM-51): não conta no de cima, mas não reabre sem fim.
   for (const t of tasks) {
     const amb = estado.falhasAmbiente?.get(t.id) ?? 0;
-    if (!feita(t.id) && !estado.emVoo.has(t.id) && amb >= tetoFalhasAmbiente)
+    if (!feita(t.id) && !estado.emVoo.has(t.id) && t.estacao !== "condutora" && amb >= tetoFalhasAmbiente)
       perguntasDaVigia.push(["teto-de-falhas-ambiente", t, { tentativa: estado.maxTent.get(t.id) ?? 0 }, { falhasAmbiente: amb }]);
   }
   if (!perguntasDaVigia.length && !cutucar.length && reentregar.length) {
@@ -1639,7 +1813,21 @@ export function regraFazerCondutora(ctx) {
 export function regraEsperar(ctx) {
   const { acao, fase, plano, filhas, tetoPonte, tetoPadrao, vooAtivo, servidor } = ctx;
   if (!emCurso(ctx)) return null;
-  if (vooAtivo.length) return acao("esperar", fase.id, 0, { motivo: "filhas-em-voo", fase: fase.id, emVoo: vooAtivo.map(({ t }) => t.id) });
+  if (vooAtivo.length) {
+    // Prazo estendido pela vigia por andamento (conducao-prazo-com-progresso): campo aditivo, só quando houve.
+    const ext = (ctx.estendidos ?? []).filter((e) => vooAtivo.some(({ t }) => t.id === e.task));
+    // Espera da filha (vega-janela-quase-cheia): o aviso numa linha ao operador, sem pergunta.
+    const esp = (ctx.esperas ?? []).filter((e) => vooAtivo.some(({ t }) => t.id === e.task));
+    return acao("esperar", fase.id, 0, {
+      motivo: "filhas-em-voo",
+      fase: fase.id,
+      emVoo: vooAtivo.map(({ t }) => t.id),
+      ...(ext.length ? { prazoEstendido: ext.map((e) => e.task).join("+"), prazoEstendidoDetalhe: ext } : {}),
+      ...(esp.length
+        ? { esperas: esp, avisoOperador: esp.map((e) => `${e.task} espera a pré-condição do plano se cumprir sozinha até ${e.ate} (cabe no prazo de ${e.prazoMin} min da tentativa) e reabre então, sem contar falha`) }
+        : {}),
+    });
+  }
   if (!servidor.length) return null;
   const { vivas, teto } = vagasDoTeto({ filhas, tetoPonte, tetoPadrao, largura: plano.largura, vooAtivo });
   return acao("esperar", fase.id, 0, { motivo: "sem-vaga", fase: fase.id, teto, vivas });

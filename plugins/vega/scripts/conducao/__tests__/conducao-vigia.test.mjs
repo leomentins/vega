@@ -104,7 +104,7 @@ function novoRepo(tasks = [task("T1"), task("T2")], largura = 2) {
   const conferida = (t, x) =>
     vazio(
       `Conducao: ${t} conferida`,
-      `Conducao-Task: ${t}\nConducao-Sha-Filha: 0000000\nConducao-Sessao-Filha: s\nConducao-Nonce: ${x}\nConducao-Verificacao: verde\nConducao-Publicacao: nao-se-aplica`,
+      `Conducao-Task: ${t}\nConducao-Sha-Filha: 0000000\nConducao-Sessao-Filha: s1\nConducao-Nonce: ${x}\nConducao-Verificacao: verde\nConducao-Publicacao: nao-se-aplica`,
     );
   const revertida = (t, n, x) => vazio(`Conducao: ${t} tentativa ${n} revertida`, `Conducao-Task: ${t}\nConducao-Nonce: ${x}`);
   return { dir, g, vazio, emVoo, falhou, conferida, revertida, limpar: () => rmSync(dir, { recursive: true, force: true }) };
@@ -155,7 +155,7 @@ function sintetico(tasks = [task("T1"), task("T2")], largura = 2) {
     },
     falhou: (t, n, x, coberta = "nao") => vazio(`Conducao: ${t} tentativa ${n} falhou`, `Conducao-Task: ${t}\nConducao-Nonce: ${x}\ncoberta-por-reinicio: ${coberta}`),
     conferida: (t, x) =>
-      vazio(`Conducao: ${t} conferida`, `Conducao-Task: ${t}\nConducao-Sha-Filha: 0000000\nConducao-Sessao-Filha: s\nConducao-Nonce: ${x}\nConducao-Verificacao: verde\nConducao-Publicacao: nao-se-aplica`),
+      vazio(`Conducao: ${t} conferida`, `Conducao-Task: ${t}\nConducao-Sha-Filha: 0000000\nConducao-Sessao-Filha: s1\nConducao-Nonce: ${x}\nConducao-Verificacao: verde\nConducao-Publicacao: nao-se-aplica`),
     revertida: (t, n, x) => vazio(`Conducao: ${t} tentativa ${n} revertida`, `Conducao-Task: ${t}\nConducao-Nonce: ${x}`),
     /** A decisão do `proximo` sobre este estado; `head` troca o HEAD (o nonce do arquivar não depende dele). */
     proximo: (base, entrada = {}, reinicio, { ativaDesde, head = "c".repeat(40) } = {}) => {
@@ -728,6 +728,8 @@ test("aviso posterior no origin derruba a pergunta ja vista (ATRM-54 F4)", (t) =
 // Funções de `vigia.mjs` sobre linhas montadas por `linhasDoEvento`; o
 // relógio é o `agora` passado, nunca o da máquina.
 
+// Estes testes medem outra regra (identidade, dobra, teto); a carência do primeiro aviso é testada em aviso-carencia.test.mjs.
+const SEM_CARENCIA = { ...BOTOES, carenciaPerguntaMin: 0 };
 const CV = "TESTE-1-vigia";
 const T0 = Date.parse("2026-11-14T12:00:00.000Z");
 const em = (min) => new Date(T0 + min * 60_000).toISOString();
@@ -983,7 +985,7 @@ test("pergunta registrada avisa uma vez, com ciclo e fase no molde, e a repetiç
   gravar(pasta, vigia.sinalDeVida({ ciclo: CV, estado: "livre", intervaloMin: 26, fase: "F2", agora: em(0) }), 0);
   gravar(pasta, { acao: "perguntar", motivo: "task-sensivel", fase: "F2" }, 5, "intencao");
   gravar(pasta, { acao: "pergunta", motivo: "task-sensivel", decisao: DEC_A, destinatario: "operador", textoSha256: "f".repeat(64), fase: "F2" }, 5, "intencao");
-  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null });
+  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null }, SEM_CARENCIA);
   const r1 = await passar(10);
   assert.equal(c.enviados.length, 1, "a pergunta nova avisa na primeira checagem");
   assert.equal(r1.ciclos[0].situacao, "esperando-operador");
@@ -1016,7 +1018,7 @@ test("pergunta que segue aberta lembra depois do intervalo e dobra, sem sinal de
   const pasta = pastaTmp(t);
   const c = canal(t);
   gravar(pasta, vigia.sinalDeVida({ ciclo: CV, estado: "pergunta", intervaloMin: 30, agora: em(0) }), 0);
-  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null });
+  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null }, SEM_CARENCIA);
   const L = BOTOES.lembretePerguntaMin;
   await passar(5);
   assert.equal(c.enviados.length, 1, "sinal de vida em pergunta, sem registro: avisa pela chave do sinal");
@@ -1040,17 +1042,17 @@ test("aviso de pergunta tem teto próprio: queda que gastou o teto do dia não c
   const c = canal(t);
   const QUEDAS = ["TESTE-4-a", "TESTE-5-b"];
   for (const q of QUEDAS) logEventos.registrar(vigia.sinalDeVida({ ciclo: q, estado: "ci", intervaloMin: 33, agora: em(0) }), { procedencia: "observado", quando: em(0), pasta });
-  await checarTodos({ pastaDoLog: pasta, agora: em(200), ...c, repo: null });
+  await checarTodos({ pastaDoLog: pasta, agora: em(200), ...c, repo: null }, SEM_CARENCIA);
   assert.equal(c.enviados.length, BOTOES.tetoAvisosPorDia, "as quedas gastam o teto delas");
   gravar(pasta, vigia.sinalDeVida({ ciclo: CV, estado: "livre", intervaloMin: 26, agora: em(201) }), 201);
   gravar(pasta, { acao: "pergunta", motivo: "task-sensivel", decisao: DEC_A, destinatario: "operador", textoSha256: "f".repeat(64) }, 202, "intencao");
-  const r = await checarTodos({ pastaDoLog: pasta, agora: em(205), ...c, repo: null });
+  const r = await checarTodos({ pastaDoLog: pasta, agora: em(205), ...c, repo: null }, SEM_CARENCIA);
   assert.equal(c.enviados.length, BOTOES.tetoAvisosPorDia + 1, "a pergunta avisa mesmo com o teto das quedas cheio");
   assert.equal(r.ciclos.find((x) => x.ciclo === CV).enviado, true);
   // e o aviso da pergunta não conta no teto das quedas
   assert.equal(vigia.avisosNoDia(logEventos.lerLog(logEventos.arquivoDoLog(CV, pasta)), em(205)), 0);
   // o teto próprio da pergunta para o excesso
-  const poucos = { ...BOTOES, tetoAvisosPerguntaPorDia: 1 };
+  const poucos = { ...SEM_CARENCIA, tetoAvisosPerguntaPorDia: 1 };
   gravar(pasta, { acao: "pergunta", motivo: "ci-vermelho", decisao: DEC_B, destinatario: "operador", textoSha256: "e".repeat(64) }, 210, "intencao");
   const r2 = await checarTodos({ pastaDoLog: pasta, agora: em(215), ...c, repo: null }, poucos);
   assert.equal(c.enviados.length, BOTOES.tetoAvisosPorDia + 1);
@@ -1062,7 +1064,7 @@ test("pergunta em modo seco decide e não avisa", async (t) => {
   const c = canal(t);
   writeFileSync(c.arquivoModo, "seco\n");
   gravar(pasta, vigia.sinalDeVida({ ciclo: CV, estado: "pergunta", intervaloMin: 30, agora: em(0) }), 0);
-  const r = await checarTodos({ pastaDoLog: pasta, agora: em(5), ...c, repo: null });
+  const r = await checarTodos({ pastaDoLog: pasta, agora: em(5), ...c, repo: null }, SEM_CARENCIA);
   assert.equal(c.enviados.length, 0);
   assert.equal(r.ciclos[0].situacao, "esperando-operador");
   assert.equal(r.ciclos[0].motivo, "seco");
@@ -1134,4 +1136,54 @@ test("re-plano que sobe so o Prazo chega a vigia: vale o Prazo do HEAD, nao o do
   const b = proximo(r.dir, { agora: ISO(ABERTA + 241 * 60), filhas: [filha()] });
   assert.equal(b.motivo, "prazo-vencido", JSON.stringify(b));
   assert.equal(b.prazoMin, 240);
+});
+
+test("prazo vencido com andamento dentro da janela de um prazo estende a espera, sem pergunta, e leva a extensão ao esperar (conducao-prazo-com-progresso)", (t) => {
+  const r = novoRepo([task("T1"), task("T2")]);
+  t.after(r.limpar);
+  r.emVoo("T1", 1, "n1");
+  const agora = ABERTA + 140 * 60;
+  const a = proximo(r.dir, { agora: ISO(agora), filhas: [filha({ andamentoEm: ISO(agora - 20 * 60) })] });
+  assert.notEqual(a.acao, "perguntar", JSON.stringify(a));
+  // T2 está pronta e abre; a extensão da T1 vai no log em qualquer ação que não pergunte.
+  assert.equal(a.prazoEstendido, "T1");
+  assert.equal(a.registrarFalha, undefined);
+});
+
+test("prazo vencido sem andamento na janela segue perguntando como antes (contraprova de conducao-prazo-com-progresso)", (t) => {
+  const r = novoRepo([task("T1"), task("T2")]);
+  t.after(r.limpar);
+  r.emVoo("T1", 1, "n1");
+  const agora = ABERTA + 140 * 60;
+  // Sem o campo, e com o último andamento mais velho que um prazo (121 min): a pergunta de hoje.
+  for (const f of [filha(), filha({ andamentoEm: ISO(agora - 121 * 60) })]) {
+    const a = proximo(r.dir, { agora: ISO(agora), filhas: [f] });
+    assert.equal(a.acao, "perguntar", JSON.stringify(a));
+    assert.equal(a.motivo, "prazo-vencido");
+    assert.equal(a.prazoEstendido, undefined);
+  }
+});
+
+// Hotfix vega-janela-quase-cheia: a espera cumprida grava `Conducao-Falha-Espera` lido do aviso da
+// tentativa no git, mesmo sem `--motivo` — o teto de uma espera por task não depende da flag.
+test("abrir --falhou --coberta sim sobre aviso de espera grava Conducao-Falha-Espera sem --motivo", (t) => {
+  const r = comOrigin(t);
+  r.emVoo("T1", 1, "n1");
+  aviso(r, 1, "T1-FALHA espera ate:2026-12-20T02:00:00Z n1", { onde: "origin" });
+  const ab = cli(r.dir, ["abrir", "T1", "--tentativa", "2", "--nonce", "nn22", "--falhou", "1", "--coberta", "sim", "--modo-maestra", "auto"]);
+  assert.equal(ab.status, 0, ab.stderr);
+  const base = JSON.parse(ab.linhas[0]).base;
+  assert.equal(r.g(["log", "-1", "--format=%(trailers:key=Conducao-Falha-Espera,valueonly=true)", base]), "sim");
+  const marcas = r.g(["log", "--format=%H%x1f%s%x1f%(trailers:only=true,unfold=true)%x1e", "HEAD"]);
+  assert.equal(r.g(["log", "-1", "--format=%(trailers:key=coberta-por-reinicio,valueonly=true)", base]), "sim");
+  assert.ok(marcas.includes("Conducao-Falha-Espera: sim"));
+});
+
+test("abrir --falhou --coberta sim sem aviso de espera não grava Conducao-Falha-Espera", (t) => {
+  const r = comOrigin(t);
+  r.emVoo("T1", 1, "n1");
+  const ab = cli(r.dir, ["abrir", "T1", "--tentativa", "2", "--nonce", "nn22", "--falhou", "1", "--coberta", "sim", "--modo-maestra", "auto"]);
+  assert.equal(ab.status, 0, ab.stderr);
+  const base = JSON.parse(ab.linhas[0]).base;
+  assert.equal(r.g(["log", "-1", "--format=%(trailers:key=Conducao-Falha-Espera,valueonly=true)", base]), "");
 });

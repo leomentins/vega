@@ -30,6 +30,8 @@
 
 const fs = require("node:fs");
 const { StringDecoder } = require("node:string_decoder");
+const os = require("node:os");
+const path = require("node:path");
 
 const CONTRATO_RE =
   /contrato da operária — (T\d{1,3}) · nonce `([0-9a-f]{16})`/;
@@ -191,6 +193,53 @@ function contratoDaSessao(caminho, opcoes) {
   return r.estado === "operaria" ? { task: r.task, nonce: r.nonce } : null;
 }
 
+// PELO ID DA SESSÃO (hotfix vega-sessao-da-marca). O `corrigir-sessao` da condução prova que uma
+// sessão é a operária de uma task pelo transcript dela, que sobrevive à limpeza da árvore
+// arquivada. A pasta de projeto de cada sessão da ponte é o caminho da árvore codificado, que
+// termina em `-bridge-cse-<X>` (a árvore `.claude/worktrees/bridge-cse_<X>`, da sessão `session_<X>`).
+
+/** A pasta dos transcripts desta estação: `<CLAUDE_CONFIG_DIR ou ~/.claude>/projects`. */
+function pastaDosTranscripts(env = process.env) {
+  return path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects");
+}
+
+/**
+ * Os contratos de operária com que a sessão `sessao` (`session_<X>` ou `cse_<X>`) nasceu, pelo
+ * `lerSessao` de cada transcript da pasta de projeto dela: `{ contratos, naoLi }`. `contratos` são
+ * `{ estado: "operaria", task, nonce, ciclo?, tentativa?, arquivo }`, todos (quem chama escolhe o que
+ * casa); `naoLi` diz, sem conteúdo, o que não se leu (a pasta, uma pasta de projeto, um transcript
+ * ilegível): "não li" nunca sai como "não nasceu da task".
+ */
+function contratosPeloIdDaSessao(sessao, { pasta = pastaDosTranscripts() } = {}) {
+  const contratos = [];
+  const naoLi = [];
+  const m = /^(?:session|cse)_([A-Za-z0-9]{8,64})$/.exec(typeof sessao === "string" ? sessao : "");
+  if (!m) return { contratos, naoLi: [`id fora da forma session_<X>/cse_<X>: ${String(sessao).slice(0, 80)}`] };
+  if (typeof pasta !== "string" || !pasta) return { contratos, naoLi: ["pasta dos transcripts não declarada"] };
+  let dirs;
+  try {
+    dirs = fs.readdirSync(pasta, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name.endsWith(`-bridge-cse-${m[1]}`));
+  } catch (e) {
+    return { contratos, naoLi: [`a pasta dos transcripts ${pasta} (${e.code ?? e.message})`] };
+  }
+  for (const d of dirs) {
+    let arquivos;
+    try {
+      arquivos = fs.readdirSync(path.join(pasta, d.name)).filter((n) => n.endsWith(".jsonl"));
+    } catch (e) {
+      naoLi.push(`a pasta de projeto ${d.name} (${e.code ?? e.message})`);
+      continue;
+    }
+    for (const n of arquivos) {
+      const arquivo = path.join(pasta, d.name, n);
+      const r = lerSessao(arquivo);
+      if (r.estado === "operaria") contratos.push({ ...r, arquivo });
+      else if (r.estado === "ilegivel") naoLi.push(`o transcript ${n} (${r.motivo})`);
+    }
+  }
+  return { contratos, naoLi };
+}
+
 module.exports = {
   CONTRATO_RE,
   CONDUTORA_RE,
@@ -200,4 +249,6 @@ module.exports = {
   contratoDoTranscript,
   contratoDaSessao,
   lerSessao,
+  pastaDosTranscripts,
+  contratosPeloIdDaSessao,
 };

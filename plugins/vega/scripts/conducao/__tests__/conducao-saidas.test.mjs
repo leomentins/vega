@@ -279,7 +279,7 @@ test("exit 2: excecao inesperada (repo sem commit) sai com a pilha no stderr", (
 // (exit 2 com pilha) e de passar calada; vira `perguntar entrada-invalida`.
 
 test("[mudou na T17] proximo --entrada com JSON invalido sai 0 com perguntar entrada-invalida", () => {
-  const r = comPlano().rodar("proximo", "--entrada", "{nao");
+  const r = comPlano().rodar("proximo", "--entrada", "{nao", "--consertos", '{"entrada-invalida":99,"trazida-sem-conferencia":99}');
   assert.equal(r.status, 0, r.erro);
   assert.equal(r.saida.acao, "perguntar");
   assert.equal(r.saida.motivo, "entrada-invalida");
@@ -287,7 +287,7 @@ test("[mudou na T17] proximo --entrada com JSON invalido sai 0 com perguntar ent
 });
 
 test("[mudou na T17] proximo --entrada com arquivo ausente sai 0 com perguntar entrada-invalida", () => {
-  const r = comPlano().rodar("proximo", "--entrada", path.join(TMP, "nao-existe.json"));
+  const r = comPlano().rodar("proximo", "--entrada", path.join(TMP, "nao-existe.json"), "--consertos", '{"entrada-invalida":99,"trazida-sem-conferencia":99}');
   assert.equal(r.status, 0, r.erro);
   assert.equal(r.saida.motivo, "entrada-invalida");
   assert.match(r.saida.problemas[0], /^--entrada: arquivo ilegível \(ENOENT\)/);
@@ -296,7 +296,7 @@ test("[mudou na T17] proximo --entrada com arquivo ausente sai 0 com perguntar e
 test("[mudou na T17] proximo pergunta pela entrada de forma errada (filhas nao-lista, filha sem campos, lista no lugar do objeto)", () => {
   const repo = comPlano();
   for (const entrada of ['{"filhas":"x"}', '{"filhas":[{"sessao":1}]}', "[]"]) {
-    const r = repo.rodar("proximo", "--entrada", entrada);
+    const r = repo.rodar("proximo", "--entrada", entrada, "--consertos", '{"entrada-invalida":99,"trazida-sem-conferencia":99}');
     assert.equal(r.status, 0, `${entrada}: ${r.erro}`);
     assert.equal(r.saida.acao, "perguntar", entrada);
     assert.equal(r.saida.motivo, "entrada-invalida", entrada);

@@ -178,18 +178,18 @@ test("guard: destino que lança ou demora sai com a mesma decisão; a linha-perd
   }
 });
 
-test("guard: prompt repassado com uma linha [modelo] antiga sai com o despacho_id novo", () => {
+test("guard: prompt com uma linha [modelo] antiga não é reescrito; o despacho_id novo vai a quem despacha", () => {
   const velho = "11111111-1111-4111-8111-111111111111";
   const x = rodarGuard({ ...PEDIDO, prompt: `${PEDIDO.prompt}\n\n---\n[modelo] Você nasce em \`opus\` — tier antigo. Despacho \`${velho}\`.` }, "");
   try {
     assert.equal(x.r.status, 0, x.r.stderr);
-    const prompt = JSON.parse(x.r.stdout).hookSpecificOutput.updatedInput.prompt;
-    assert.equal(prompt.includes(velho), false);
-    assert.equal(prompt.includes("tier antigo"), false);
-    assert.equal((prompt.match(/\[modelo\] Você nasce em/g) ?? []).length, 1);
+    const o = JSON.parse(x.r.stdout).hookSpecificOutput;
+    assert.equal(o.updatedInput, undefined, "nunca reescreve a entrada");
     const id = x.linhas[0].despacho_id;
     assert.match(id, UUID);
-    assert.ok(prompt.includes(`Despacho \`${id}\``));
+    assert.notEqual(id, velho);
+    assert.ok(o.additionalContext.includes(`Despacho \`${id}\``));
+    assert.equal(o.additionalContext.includes(velho), false);
   } finally {
     rmSync(x.dir, { recursive: true, force: true });
   }

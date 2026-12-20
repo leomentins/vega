@@ -158,7 +158,7 @@ function amarrar(raiz) {
     return r;
   };
   const proximo = () => {
-    const r = cli("proximo", "--entrada", "{}");
+    const r = cli("proximo", "--entrada", "{}", "--consertos", '{"entrada-invalida":99,"trazida-sem-conferencia":99}');
     assert.equal(r.status, 0, r.stderr);
     return r.saida;
   };

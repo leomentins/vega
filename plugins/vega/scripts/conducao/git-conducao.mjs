@@ -33,10 +33,12 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { codigoDoAdaptador, lerAdaptador, modoDoCiclo, nomeDoOperador, paginaDoProjeto, posseDoProjeto } from "./adaptador.mjs";
+import { PRINCIPAL_PADRAO, codigoDoAdaptador, lerAdaptador, modoDoCiclo, nomeDoOperador, paginaDoProjeto, posseDoProjeto } from "./adaptador.mjs";
 import { ENV_GIT, ErroGitPrazo, PRAZO_REDE_MS, git as rodar, tentarGit as tentar } from "./git-exec.mjs";
 import { ErroPlano, caminhoDoCanonico, casaAlgum, casaProtegido, lerPlanoCongelado, lerPlanoNoCommit } from "./ler-plano.mjs";
-import { RE, TRAILER_DO_CICLO, TRAILER_PONTA_ALHEIA, lerMarcas, niveisDasMarcas, shasAlheios, trailers as lerTrailers, ultimaAutorizacao } from "./marcas.mjs";
+import { RE, TRAILER_DO_CICLO, TRAILER_PONTA_ALHEIA, TRAILER_SESSAO_DE, TRAILER_SESSAO_PARA, decididasComSessaoDasMarcas, lerMarcas, niveisDasMarcas, shasAlheios, trailers as lerTrailers, ultimaAutorizacao } from "./marcas.mjs";
+import { sessaoDaArvore } from "../pergunta/chave-do-log.mjs";
+import { createRequire } from "node:module";
 import {
   CASOS,
   camposDoCarimbo,
@@ -63,7 +65,7 @@ import {
   simDoCorpo,
 } from "./consentimento.mjs";
 import { perguntar as construirPergunta } from "./pergunta.mjs";
-import { nomeDaOperaria } from "./regras.mjs";
+import { DEGRAUS_DA_ESCADA, consertoDeProtocolo, nomeDaOperaria } from "./regras.mjs";
 import * as verbos from "./verbos.mjs";
 import { saidasGeradas } from "../vega/declaracao.mjs";
 
@@ -71,6 +73,9 @@ import { saidasGeradas } from "../vega/declaracao.mjs";
 export const PRAZO_REGENERAR_MS = 900_000;
 
 const { TASK_RE, SHA_PREFIXO_RE, exigir, perguntar, shaDoCherryPick } = verbos;
+
+/** A regra de nascimento de operária dos guards (CommonJS), com a leitura do transcript pelo id da sessão. */
+const sessaoOperaria = createRequire(import.meta.url)("../../hooks/lib/sessao-operaria.js");
 
 // A política dos verbos mora em `verbos.mjs` (VEGA-29 T8); daqui saem só os
 // nomes que o CLI e os testes já importavam deste módulo.
@@ -233,6 +238,37 @@ export function exigirPosse({ repo, ciclo, posse = leitorDaPosse(repo, ciclo), s
       `o par desta sessão (lock_id ${String(daSessao.lock_id).slice(0, 8)}, época ${daSessao.epoca}) difere do da posse de ${ciclo} (lock_id ${posse.lock_id.slice(0, 8)}, época ${posse.epoca}) — a posse passou: esta sessão não grava mais`,
     );
   return { estado: "dona", lock_id: posse.lock_id, epoca: posse.epoca };
+}
+
+/** Pausa síncrona de `ms` (o laço do trazer é síncrono). */
+function esperarSincrono(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * `exigirPosse` com o conserto da `posse-alheia` transitória (D-VEGA42-2; débito
+ * `conducao-trazer-posse-alheia-transitoria`): a leitura que dizia "outra árvore" e que, lida de novo, diz que
+ * esta árvore é a dona era a corrida da troca de posse, não posse alheia. Relê dentro do teto da fase
+ * (`consertos`, a conta por espécie; sem ela, recusa como antes) e só devolve a posse quando a releitura passa.
+ * Qualquer outra recusa, e a `posse-alheia` que persiste, sobe igual: o teto estourado pergunta como hoje.
+ * Devolve `{ ...posse, consertos: <n> }`, com `n` as releituras que fizeram falta.
+ */
+export function exigirPosseComConserto({ repo, ciclo, consertos = null, sessao = null }) {
+  const antes = Number((consertos instanceof Map ? consertos.get("posse-alheia") : consertos?.["posse-alheia"]) ?? 0);
+  let n = 0;
+  for (;;) {
+    const inicio = Date.now();
+    try {
+      return { ...exigirPosse({ repo, ciclo, sessao }), consertos: n };
+    } catch (e) {
+      if (!(e instanceof ErroPlano) || e.codigo !== "posse-alheia") throw e;
+      if (!consertoDeProtocolo({ especie: "posse-alheia", contas: consertos == null ? null : { "posse-alheia": antes + n } }).conserta) throw e;
+      n += 1;
+      // Espera a duração da leitura que acabou de falhar (VEGA-42 T27, achado alto 5): a corrida da troca de posse
+      // fecha no tempo de uma leitura, e reler de imediato lia a mesma troca. Sem número redondo: a espera é a medida.
+      esperarSincrono(Math.max(1, Date.now() - inicio));
+    }
+  }
 }
 
 // ── estado "em passagem" (VEGA-37 T15) ───────────────────────────────────────
@@ -522,6 +558,123 @@ export function levarAoPrincipal({ repo, ciclo, principal, ramoLocal = modoDoCic
   // O rastreio que não se atualiza não desfaz o push: sai declarado (o fechamento compararia com o velho).
   const rastreio = tentar(repo, ["update-ref", `refs/remotes/origin/${principal}`, sha]);
   return { levado: true, ramo: principal, sha, ...(mesclado ? { mesclado } : {}), ...(rastreio.status !== 0 ? { rastreio: false } : {}) };
+}
+
+/** O trailer que o verbo `juntar-main` grava no merge; o re-plano (`regras.mjs`) o lê para não contar a junção como re-plano. */
+export const TRAILER_JUNTA_MAIN = "Conducao-Junta-Main";
+
+/**
+ * Junção com a main como passo da condução (VEGA-42 T13, AC-VEGA42-4): traz a `origin/main` ao ramo
+ * do ciclo quando ela anda à frente, sem re-plano de task, e registra a trazida. O rerere liga SÓ
+ * aqui (`git -c rerere.enabled=true`): antes, grava `rerere.enabled false` no config comum
+ * (idempotente), porque o `rr-cache` que o primeiro conflito cria liga o rerere em toda árvore
+ * (`git help config`). A resolução que o rerere reaplica é commitada pelo verbo e passa pela
+ * conferência do `trazer` como qualquer merge de main (`mergesDoMainNoCiclo`).
+ *
+ * Conflito que o rerere não resolve: aborta (nada fica na árvore) e sai `juntar-main-conflito`.
+ * `manual`: o operador mesclou à mão e autorizou (`autorizacao` = o texto dele); o verbo confere
+ * que o HEAD é o merge da main e REGISTRA a trazida (débito
+ * `harness-conducao-sem-verbo-para-merge-manual-autorizado`), sem tocar no git.
+ */
+export function juntarMain({ repo, ciclo, manual = false, autorizacao = null }) {
+  const ramo = tentar(repo, ["symbolic-ref", "--short", "-q", "HEAD"]).saida;
+  exigir(!!ramo, "ramo-destacado", "HEAD destacado: o juntar-main roda na árvore do ciclo, no ramo dele");
+  exigir(!revOuNull(repo, "MERGE_HEAD"), "mescla-em-curso", `há uma mescla em curso em ${repo}: conclua ou aborte antes do juntar-main`);
+  const desligar = tentar(repo, ["config", "--get", "rerere.enabled"]);
+  if (desligar.saida !== "false") rodar(repo, ["config", "rerere.enabled", "false"]);
+  const main = buscarMain(repo, ciclo);
+  exigir(main.sha, "main-nao-buscado", `a main não foi buscada (${main.erro}) — nada foi mesclado; rode o juntar-main de novo com o origin ao alcance`);
+  const head = rodar(repo, ["rev-parse", "HEAD"]);
+  if (manual) {
+    exigir(typeof autorizacao === "string" && autorizacao.trim(), "juntar-main-sem-autorizacao", "o merge manual se registra com --sim <o texto da autorização do operador>");
+    const pais = rodar(repo, ["rev-list", "--parents", "-n", "1", head]).split(" ").slice(1);
+    exigir(pais.length > 1 && pais.slice(1).every((p) => ancestral(repo, p, main.sha) === true), "juntar-main-nao-e-merge-da-main", `o HEAD ${head.slice(0, 8)} não é um merge cujo outro pai está na main (${main.sha.slice(0, 8)}): nada foi registrado`);
+    return { acao: "main-juntada", ciclo, manual: true, sha: head, main: main.sha, autorizacao: autorizacao.trim() };
+  }
+  if (!verbos.mainAFrente({ doMain: main.sha, descende: () => ancestral(repo, main.sha, head) })) return { acao: "main-ja-no-ramo", ciclo, sha: head, main: main.sha };
+  exigir(!rodar(repo, ["status", "--porcelain", "--untracked-files=no"]), "arvore-suja", `a árvore ${repo} tem mudança por commitar: o juntar-main não mescla por cima`);
+  const m = tentar(repo, ["-c", "rerere.enabled=true", "-c", "rerere.autoupdate=true", "merge", "--no-ff", "--no-commit", "--quiet", main.sha]);
+  // T32: o que o rerere resolveu é o que a mescla, sem ele, deixaria em conflito (`merge-tree --name-only -z`: só leitura,
+  // sem tocar a árvore e sem depender do idioma do git); mescla limpa não tem arquivo a listar. Falha em medir: lista vazia.
+  let resolvidosPeloRerere = [];
+  if (m.status !== 0) {
+    const mt = tentar(repo, ["merge-tree", "--write-tree", "--name-only", "-z", head, main.sha]);
+    if (mt.status === 1) {
+      const campos = mt.saida.split("\0").slice(1);
+      const fim = campos.indexOf("");
+      resolvidosPeloRerere = (fim < 0 ? campos : campos.slice(0, fim)).filter((f) => f && !/[\r\n]/.test(f));
+    }
+  }
+  const diffDosConflitos = m.status === 0 ? null : tentar(repo, ["diff", "--name-only", "--diff-filter=U"]);
+  // T33 (H3): o `diff` que falha não é "nada sem resolver": desfaz a mescla e pergunta.
+  if (diffDosConflitos && diffDosConflitos.status !== 0) {
+    tentar(repo, ["merge", "--abort"]);
+    exigir(!revOuNull(repo, "MERGE_HEAD"), "principal-mescla-presa", `a mescla da main não foi desfeita: MERGE_HEAD segue em ${repo}. Ao operador: resolver à mão antes de qualquer verbo`);
+    throw new ErroPlano("juntar-main-pergunta", "não consegui ler do git quais arquivos da mescla da main seguem em conflito (o diff falhou) — a mescla foi abortada e nada ficou na árvore. Ao operador: conferir e registrar com juntar-main --manual --sim <autorização>");
+  }
+  const naoResolvidos = diffDosConflitos ? diffDosConflitos.saida : "";
+  if (m.status !== 0 && (naoResolvidos || !revOuNull(repo, "MERGE_HEAD"))) {
+    tentar(repo, ["merge", "--abort"]);
+    exigir(!revOuNull(repo, "MERGE_HEAD"), "principal-mescla-presa", `a mescla da main falhou e o abort não a desfez: MERGE_HEAD segue em ${repo}. Ao operador: resolver à mão antes de qualquer verbo`);
+    throw new ErroPlano(
+      "juntar-main-conflito",
+      `a main (${main.sha.slice(0, 8)}) não se mescla limpa no HEAD ${head.slice(0, 8)}${naoResolvidos ? ` (conflito em ${naoResolvidos.split("\n").length} arquivo(s))` : `: ${m.erro.split("\n").at(-1)}`} — a mescla foi abortada e nada ficou na árvore. Ao operador: git -c rerere.enabled=true merge ${main.sha.slice(0, 8)}, resolver, git -c rerere.enabled=true commit, e registrar com juntar-main --manual --sim <autorização>`,
+    );
+  }
+  // T31 (D-VEGA42-8): o merge que o rerere resolveu também passa pelos caminhos protegidos e clínicos antes do commit;
+  // adaptador ausente ou ilegível pergunta. Pergunta = aborta a mescla (nada fica na árvore) e sai `juntar-main-pergunta`.
+  let avisosDaConferencia = [];
+  if (revOuNull(repo, "MERGE_HEAD")) {
+    let protegidos = null;
+    try {
+      const codigo = codigoDoAdaptador(repo);
+      protegidos = [...(codigo.caminhosProtegidos ?? []), ...(codigo.caminhosQuePerguntam ?? [])];
+    } catch {
+      protegidos = null;
+    }
+    const tocados = tentar(repo, ["diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD"]);
+    const arquivos = tocados.status === 0 ? tocados.saida.split("\0").filter(Boolean) : null;
+    const toca = protegidos && arquivos ? arquivos.filter((c) => casaAlgum(c, protegidos)) : null;
+    // T32 (D-VEGA42-4): a mesma conferência de qualquer trazida (`decidirNoTrazer`, a que o `trazer` aplica ao diff da faixa),
+    // sem Outputs nem fase. Como no `trazer` (hotfix trazer-sem-pergunta), o que ela acha vira aviso ao operador, não pergunta; o que
+    // pergunta aqui é a conferência que não roda (falha fechada) e o caminho protegido (T31).
+    let motivos = null;
+    if (protegidos && arquivos && !toca.length) {
+      try {
+        const canonico = caminhoDoCanonico(repo, "HEAD", ciclo);
+        motivos = verbos.decidirNoTrazer({ caminhos: verbos.comCanonico({ cru: "", caminhos: arquivos, canonico }), canonico, outputs: [], codigo: codigoDoAdaptador(repo), ciclo, instrucoes: lerAdaptador(repo).sessao.instrucoes }).motivos;
+      } catch {
+        motivos = null;
+      }
+    }
+    if (!protegidos || !arquivos || toca.length || !motivos) {
+      tentar(repo, ["merge", "--abort"]);
+      exigir(!revOuNull(repo, "MERGE_HEAD"), "principal-mescla-presa", `a mescla da main não foi desfeita: MERGE_HEAD segue em ${repo}. Ao operador: resolver à mão antes de qualquer verbo`);
+      throw new ErroPlano(
+        "juntar-main-pergunta",
+        !protegidos
+          ? "adaptador ausente ou ilegível: sem ele não há como saber se a mescla da main toca caminho clínico ou protegido — a mescla foi abortada. Ao operador: conferir e registrar com juntar-main --manual --sim <autorização>"
+          : !arquivos
+            ? "não consegui ler do git o que a mescla da main toca — a mescla foi abortada. Ao operador: conferir e registrar com juntar-main --manual --sim <autorização>"
+            : toca.length
+              ? `a mescla da main (${main.sha.slice(0, 8)}) toca caminho clínico ou protegido (${toca.length} arquivo(s): ${toca.slice(0, 5).join(", ")}) — a mescla foi abortada e nada ficou na árvore. Ao operador: mesclar à mão, conferir e registrar com juntar-main --manual --sim <autorização>`
+              : "a conferência da trazida não rodou sobre a mescla da main (adaptador ou canonico ilegível) — a mescla foi abortada. Ao operador: conferir e registrar com juntar-main --manual --sim <autorização>",
+      );
+    }
+    avisosDaConferencia = verbos.avisosDoTrazer({ task: "juntar-main", motivos });
+  }
+  // Sem mudança nova (main já contida por conteúdo) o --no-commit pode não deixar MERGE_HEAD: commita vazio só se há mescla.
+  // T32: o commit diz quais arquivos o rerere resolveu (só os que a mescla de fato tocou), um por linha, antes do trailer.
+  const listados = resolvidosPeloRerere;
+  const corpo = listados.length ? `O rerere resolveu ${listados.length} arquivo(s) pela resolução gravada:\n${listados.map((f) => `- ${f}`).join("\n")}` : null;
+  // T33 (H3): commit recusado (pre-commit) com a mescla aberta a desfaz antes de perguntar; `MERGE_HEAD` nunca fica aberto.
+  const commit = tentar(repo, ["-c", "rerere.enabled=true", "commit", "-q", "-m", `Merge origin/main em ${ramo} (juntar-main)`, ...(corpo ? ["-m", corpo] : []), "-m", `${TRAILER_JUNTA_MAIN}: ${main.sha}`]);
+  if (commit.status !== 0) {
+    if (revOuNull(repo, "MERGE_HEAD")) tentar(repo, ["merge", "--abort"]);
+    exigir(!revOuNull(repo, "MERGE_HEAD"), "principal-mescla-presa", `o commit da junção foi recusado e a mescla não foi desfeita: MERGE_HEAD segue em ${repo}. Ao operador: resolver à mão antes de qualquer verbo`);
+    throw new ErroPlano("juntar-main-pergunta", `o commit da junção da main foi recusado (${(commit.erro || commit.saida || `saiu ${commit.status}`).split("\n").filter(Boolean).at(-1)}) — a mescla foi desfeita e nada ficou na árvore. Ao operador: conferir e registrar com juntar-main --manual --sim <autorização>`);
+  }
+  return { acao: "main-juntada", ciclo, manual: false, sha: rodar(repo, ["rev-parse", "HEAD"]), main: main.sha, anterior: head, ...(listados.length ? { resolvidosPeloRerere: listados } : {}), ...(avisosDaConferencia.length ? { avisoOperador: avisosDaConferencia } : {}) };
 }
 
 /**
@@ -1314,12 +1467,16 @@ export function gerarBrief({ repo, ciclo, task, nonce, ref, tentativa = 1 }) {
   let pagina;
   let nao;
   let passada;
+  let recusa;
+  let conflito;
   try {
     codigo = codigoDoAdaptador(repo);
     pagina = paginaDoProjeto(repo);
     caminho = caminhoDoCanonico(repo, "HEAD", ciclo, codigo);
     nao = naoDoOperador(repo, task, tentativa, ciclo);
     passada = passadaAnterior(repo, task, tentativa, ciclo);
+    recusa = motivoDaRecusa(repo, task, tentativa, ciclo);
+    conflito = conflitoDaAnterior(repo, task, tentativa, ciclo);
   } catch (e) {
     // O código tipado do erro (`entrada-invalida` do adaptador, o do `ErroPlano`) é o motivo; sem código, o genérico.
     return { ok: false, motivo: typeof e.codigo === "string" && e.codigo ? e.codigo : "brief-indisponivel", detalhe: e.message };
@@ -1337,7 +1494,7 @@ export function gerarBrief({ repo, ciclo, task, nonce, ref, tentativa = 1 }) {
   );
   if (r.status !== 0 || !r.stdout)
     return { ok: false, motivo: "brief-indisponivel", detalhe: `task-brief exit ${r.status ?? r.error?.code}: ${(r.stderr ?? "").trim().split("\n").slice(-3).join(" | ")}` };
-  return { ok: true, brief: anexarAoBrief(r.stdout, { pagina, nao, passada, empurraNoMeio: empurraNoMeioDaTask(repo, ciclo, task) }) };
+  return { ok: true, brief: anexarAoBrief(r.stdout, { pagina, nao, passada, recusa, conflito, empurraNoMeio: empurraNoMeioDaTask(repo, ciclo, task) }) };
 }
 
 /**
@@ -1351,6 +1508,48 @@ function empurraNoMeioDaTask(repo, ciclo, task) {
 }
 
 const PREFIXO_DO_NAO = "Não, pelo operador: ";
+
+/**
+ * O que o conflito do `trazer` faz (T35, D-VEGA42-24), puro: reabre a task sem pergunta, ou pergunta. Reabre quando o
+ * `cherry-pick --abort` deu certo, o git listou os arquivos em conflito, nenhum deles é caminho clínico ou protegido
+ * pelo adaptador e a falha que se registra ainda cabe abaixo do teto da escada (`DEGRAUS_DA_ESCADA`, o mesmo que o
+ * `proximo` usa para perguntar `teto-de-falhas`). Devolve `{ reabre, porque }`.
+ */
+export function decidirConflitoDoTrazer({ arquivos, abortado, codigo, falhasDaTask, naoMedido = false }) {
+  if (naoMedido) return { reabre: false, porque: "o git não leu o conflito (o diff dos arquivos em conflito falhou)" };
+  if (!abortado) return { reabre: false, porque: "o cherry-pick --abort falhou" };
+  if (!Array.isArray(arquivos) || arquivos.length === 0) return { reabre: false, porque: "sem lista de arquivos em conflito" };
+  const protegidos = [...(codigo?.caminhosProtegidos ?? []), ...(codigo?.caminhosQuePerguntam ?? [])];
+  if (arquivos.some((c) => casaAlgum(c, protegidos))) return { reabre: false, porque: "conflito em caminho clínico ou protegido" };
+  if (falhasDaTask + 1 >= DEGRAUS_DA_ESCADA) return { reabre: false, porque: "teto de falhas da task" };
+  return { reabre: true, porque: null };
+}
+
+/** O trailer da marca `falhou` que o conflito do `trazer` grava (T35): `{ arquivos, ref }` em base64url. */
+const TRAILER_FALHA_CONFLITO = "Conducao-Falha-Conflito";
+
+/**
+ * O conflito que encerrou a tentativa `tentativa - 1` (T35), lido do trailer da marca `falhou`: `{ tentativa, arquivos, ref }`.
+ * Primeira tentativa, sem a marca ou sem o trailer ⇒ `null`; trailer ilegível ⇒ `null` (o motivo da recusa segue no brief).
+ */
+export function conflitoDaAnterior(repo, task, tentativa, ciclo = null) {
+  if (!Number.isInteger(tentativa) || tentativa < 2) return null;
+  const assunto = `Conducao: ${task} tentativa ${tentativa - 1} falhou`;
+  const alheios = alheiosDoHead(repo);
+  const tr = rodar(repo, ["log", "--format=%H%x1f%s%x1f%(trailers:only=true,unfold=true)%x1e", "--fixed-strings", `--grep=${assunto}`, "HEAD"])
+    .split("\x1e")
+    .map((l) => l.replace(/^\n/, "").split("\x1f"))
+    .find(([c, s, t]) => s === assunto && !deOutroCiclo(t, ciclo) && !alheios.has(c))?.[2];
+  const bruto = tr ? lerTrailers(tr)[TRAILER_FALHA_CONFLITO] : null;
+  if (!bruto) return null;
+  try {
+    const v = JSON.parse(Buffer.from(bruto.trim(), "base64url").toString("utf8"));
+    if (!Array.isArray(v.arquivos) || v.arquivos.length === 0 || typeof v.ref !== "string") return null;
+    return { tentativa: tentativa - 1, arquivos: v.arquivos.map(String), ref: v.ref };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * O texto do não do operador que abriu a tentativa `tentativa` (A9): o corpo da marca
@@ -1378,6 +1577,35 @@ export function naoDoOperador(repo, task, tentativa, ciclo = null) {
 }
 
 /**
+ * O motivo da recusa que encerrou a tentativa `tentativa - 1` (D-VEGA42-2): o corpo da marca
+ * `Conducao: T<k> tentativa <n-1> falhou` ou `revertida` no HEAD, sem os trailers e sem as linhas
+ * `Reverte <sha>` que o revert acrescenta. Primeira tentativa, sem a marca ou sem corpo ⇒ `null`;
+ * a tentativa seguinte a um não do operador por rodada leva o texto dele (`naoDoOperador`), não este.
+ */
+export function motivoDaRecusa(repo, task, tentativa, ciclo = null) {
+  if (!Number.isInteger(tentativa) || tentativa < 2) return null;
+  const alheios = alheiosDoHead(repo);
+  for (const fim of ["falhou", "revertida"]) {
+    const assunto = `Conducao: ${task} tentativa ${tentativa - 1} ${fim}`;
+    const sha = rodar(repo, ["log", "--format=%H%x1f%s%x1f%(trailers:only=true,unfold=true)%x1e", "--fixed-strings", `--grep=${assunto}`, "HEAD"])
+      .split("\x1e")
+      .map((l) => l.replace(/^\n/, "").split("\x1f"))
+      .find(([c, s, tr]) => s === assunto && !deOutroCiclo(tr, ciclo) && !alheios.has(c))?.[0];
+    if (!sha) continue;
+    const paragrafos = rodar(repo, ["log", "-1", "--format=%b", sha], { cru: true }).replace(/\n+$/, "").split("\n\n");
+    if (paragrafos.at(-1).split("\n").every((l) => /^(Conducao-[A-Za-z-]+|coberta-por-reinicio): /.test(l))) paragrafos.pop();
+    const corpo = paragrafos
+      .join("\n\n")
+      .split("\n")
+      .filter((l) => !/^Reverte [0-9a-f]{7,40}$/.test(l))
+      .join("\n")
+      .trim();
+    if (corpo && !/^Conducao-[A-Za-z-]+: /.test(corpo)) return { fim, tentativa: tentativa - 1, motivo: corpo };
+  }
+  return null;
+}
+
+/**
  * A passada de máquina que fechou a tentativa `tentativa - 1` (`--rodada maquina`): a marca
  * `Conducao: T<k> tentativa <n-1> rodada` com `Conducao-Rodada: maquina`, lida dos trailers
  * (`{ conserto, carimbo }`). Primeira tentativa, sem a marca, ou rodada de outro tipo ⇒ `null`.
@@ -1401,8 +1629,29 @@ export function passadaAnterior(repo, task, tentativa, ciclo = null) {
  * sequência de crases do texto; depois de uma passada de máquina que consertou (`passada`, de
  * `passadaAnterior`), a seção que manda começar por outra passada. Sem nenhum, o brief volta byte a byte.
  */
-export function anexarAoBrief(brief, { pagina = null, nao = null, empurraNoMeio = null, passada = null } = {}) {
+export function anexarAoBrief(brief, { pagina = null, nao = null, empurraNoMeio = null, passada = null, recusa = null, conflito = null } = {}) {
   const secoes = [];
+  if (recusa) {
+    const cerca = "`".repeat(Math.max(3, ...[...recusa.motivo.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+    secoes.push(
+      "## o motivo da recusa na tentativa anterior",
+      `> A tentativa ${recusa.tentativa} desta task foi encerrada (${recusa.fim === "revertida" ? "o trazido foi revertido" : "falha registrada"}); o motivo que a condução gravou na marca, como dado, segue verbatim.`,
+      cerca,
+      recusa.motivo,
+      cerca,
+      "- Comece por esse motivo: o que a tentativa anterior fez e foi recusado não se repete; tente o que o motivo aponta, dentro do contrato, e diga no aviso final o que mudou.",
+      "",
+    );
+  }
+  if (conflito)
+    secoes.push(
+      "## o conflito da tentativa anterior",
+      `> O trazer da tentativa ${conflito.tentativa} desta task bateu em conflito ao copiar os commits dela para o ramo do ciclo, que andou desde a abertura; a condução registrou a falha e abriu esta tentativa sobre a ponta atual do ramo. A referência da tentativa anterior segue no origin até esta ser trazida.`,
+      `- Referência da tentativa anterior: \`${conflito.ref}\``,
+      `- Arquivos em conflito: ${conflito.arquivos.map((a) => `\`${a}\``).join(", ")}`,
+      "- Reaplique os seus próprios commits (`git fetch` da referência acima, `git cherry-pick` da faixa dela) sobre o marcador novo e resolva o conflito ali; depois siga o contrato como sempre.",
+      "",
+    );
   if (passada)
     secoes.push(
       "## a passada de máquina da tentativa anterior",
@@ -1505,7 +1754,7 @@ const COBERTAS = new Set(["sim", "nao", "ambiente", "pergunta"]);
  * Idempotente pela tentativa, não pela classe: marca existente com outra
  * `coberta` sai `perguntar coberta-diverge-da-marca` (a marca não se reclassifica).
  */
-export function registrarFalha({ repo, ciclo, task, tentativa, coberta, motivo = null }) {
+export function registrarFalha({ repo, ciclo, task, tentativa, coberta, motivo = null, conflito = null }) {
   exigir(TASK_RE.test(task ?? ""), "uso", `task inválida: ${task}`);
   exigir(Number.isInteger(tentativa) && tentativa > 0, "uso", `tentativa inválida: ${tentativa}`);
   exigir(COBERTAS.has(coberta), "uso", `--coberta sim|nao|ambiente|pergunta, veio ${coberta}`);
@@ -1542,6 +1791,11 @@ export function registrarFalha({ repo, ciclo, task, tentativa, coberta, motivo =
       "coberta-por-reinicio": ambiente || pergunta ? "nao" : coberta,
       ...(ambiente ? { "Conducao-Falha-Ambiente": "sim" } : {}),
       ...(pergunta ? { "Conducao-Falha-Pergunta": "sim", "Conducao-Aviso": aviso } : {}),
+      // T35: a falha que o conflito do trazer causou leva os arquivos e a referência da tentativa, para o brief da seguinte.
+      ...(conflito ? { [TRAILER_FALHA_CONFLITO]: Buffer.from(JSON.stringify({ arquivos: conflito.arquivos, ref: conflito.ref }), "utf8").toString("base64url") } : {}),
+      // Espera da filha cumprida (hotfix vega-janela-quase-cheia): a vigia conta por este trailer.
+      // Lido do aviso da tentativa no git, nunca só da flag: sem `--motivo` o teto de uma espera abriria.
+      ...(coberta === "sim" && (motivo?.trim() === "espera-cumprida" || avisouEspera(repo, ciclo, task, tentativa, nonceTentativa)) ? { "Conducao-Falha-Espera": "sim" } : {}),
     },
   });
   return comCopia(repo, ciclo, { acao: "falha-registrada", ciclo, task, tentativa, coberta, nonce: nonceTentativa, sha, nova: true });
@@ -1557,6 +1811,24 @@ function cobertaDaMarca(tr) {
 /** A linha é o aviso `T<k>-FALHA pergunta <nonce>` desta tentativa. */
 function ehAvisoDePergunta(linha, task, nonce) {
   return avisoConfere(linha, task, nonce) && String(linha).trim().split(/\s+/).slice(0, 2).join(" ") === `${task}-FALHA pergunta`;
+}
+
+/**
+ * A tentativa avisou `T<k>-FALHA espera … <nonce>` (hotfix vega-janela-quase-cheia)? Lê o aviso no
+ * origin e, sem ele, o último visto — a mesma leitura da prova da pergunta. Sem nonce, ou sem aviso
+ * legível, não: a marca sai como antes.
+ */
+function avisouEspera(repo, ciclo, task, tentativa, nonce) {
+  if (!nonce) return false;
+  const eh = (linha) => {
+    const p = String(linha ?? "").trim().split(/\s+/);
+    return p[0] === `${task}-FALHA` && p[1] === "espera" && p.at(-1) === nonce;
+  };
+  const a = buscarAviso(repo, ciclo, task, tentativa);
+  if (a.ok) return eh(a.linha);
+  const visto = revOuNull(repo, refs.avisoVisto(ciclo, task, tentativa));
+  const r = visto ? tentar(repo, ["log", "-1", "--format=%s", visto]) : null;
+  return r?.status === 0 && eh(r.saida);
 }
 
 /**
@@ -1580,6 +1852,31 @@ function provaDaPergunta(repo, ciclo, task, tentativa, nonce) {
 }
 
 // ── 3. trazer ────────────────────────────────────────────────────────────────
+
+/** O marcador da tentativa refeito sobre a cópia do ramo (`verbos.marcadorRefeito`); null quando a ponta não tem essa forma. */
+function acharMarcadorRefeito({ repo, marcador, ponta, task, tentativa, nonce }) {
+  const mb = tentar(repo, ["merge-base", "HEAD", ponta]);
+  if (mb.status !== 0 || !mb.saida) return null;
+  const baseComum = mb.saida;
+  const lista = tentar(repo, ["rev-list", "--reverse", "--parents", `${baseComum}..${ponta}`]);
+  if (lista.status !== 0) return null;
+  const linha = linhas(lista.saida)[0];
+  if (!linha) return null;
+  const [sha, ...pais] = linha.split(" ");
+  const paiOriginal = revOuNull(repo, `${marcador}^`);
+  const arvore = (c) => {
+    const r = tentar(repo, ["rev-parse", `${c}^{tree}`]);
+    return r.status === 0 ? r.saida : null;
+  };
+  return verbos.marcadorRefeito({
+    task,
+    tentativa,
+    nonce,
+    base: baseComum,
+    primeiro: { sha, pais, subject: subject(repo, sha), arvore: arvore(sha), arvoreDoPai: pais.length === 1 ? arvore(pais[0]) : null },
+    baseDescendeDoPai: paiOriginal ? ancestral(repo, paiOriginal, baseComum) : null,
+  });
+}
 
 function subject(repo, sha) {
   return rodar(repo, ["log", "-1", "--format=%s", sha]);
@@ -1656,6 +1953,39 @@ export function caminhosDoIntervalo(repo, de, ate) {
 export function outputsDoReplano(outputs, foraDosOutputs) {
   const caminhos = [...new Set([...(outputs ?? []), ...(foraDosOutputs ?? [])])];
   return { caminhos, linha: `- **Outputs:** ${caminhos.map((c) => `\`${c}\``).join(" · ")}` };
+}
+
+/**
+ * Refaz o marcador local da tentativa sobrescrito (D-VEGA42-2; débito `ae-vega38-marcador-da-tentativa-sobrescrito`):
+ * a referência local que alguém apontou para a ponta do origin deixa de ser o commit de abertura. O marcador
+ * é o commit "Conducao: abrir <task> tentativa <n> nonce <x>" no caminho da ponta do origin; ele volta a
+ * ser o da referência local. Idempotente: marcador já válido não muda nada. Devolve o sha do marcador, ou
+ * `null` (origin sem a referência, ou sem marcador no caminho dela — aí a pergunta segue como hoje).
+ * A busca vai por referência temporária, apagada no fim, para nunca tocar a local por cima.
+ */
+export function refazerMarcador({ repo, ciclo, task, tentativa, nonce = null }) {
+  const local = refs.tentativaLocal(ciclo, task, tentativa);
+  const atual = revOuNull(repo, local);
+  if (atual) {
+    const mk = RE.marcador.exec(subject(repo, atual));
+    if (mk && mk[1] === task && Number(mk[2]) === tentativa && (nonce === null || mk[3] === nonce)) return atual;
+  }
+  const busca = `refs/conducao-busca/${ciclo}/marcador/${task}/${tentativa}`;
+  const f = tentar(repo, ["fetch", "--no-tags", "--quiet", "origin", `+${refs.tentativa(ciclo, task, tentativa)}:${busca}`], { rede: true });
+  const ponta = f.status === 0 ? revOuNull(repo, busca) : null;
+  try {
+    if (!ponta) return null;
+    // O nonce confere (VEGA-42 T27, achado alto 5): com `nonce`, só o marcador dele serve; sem ele, a ponta que
+    // traz marcadores de dois nonces para a mesma tentativa é ambígua e a pergunta segue como hoje.
+    const achados = linhas(rodar(repo, ["rev-list", "--first-parent", ponta]))
+      .map((sha) => ({ sha, mk: RE.marcador.exec(subject(repo, sha)) }))
+      .filter((x) => x.mk && x.mk[1] === task && Number(x.mk[2]) === tentativa && (nonce === null || x.mk[3] === nonce));
+    if (achados.length === 0 || new Set(achados.map((x) => x.mk[3])).size > 1) return null;
+    rodar(repo, ["update-ref", local, achados[0].sha]);
+    return achados[0].sha;
+  } finally {
+    tentar(repo, ["update-ref", "-d", busca]);
+  }
 }
 
 /**
@@ -1754,18 +2084,27 @@ function pontasAlheiasDoTrazer({ repo, ciclo, task, marcador, ponta }) {
  * tentativa (origin e local) e grava o registro `trazida`. Quem recusa e
  * quando: `verbos.mjs` (§ trazer); aqui, o git que alimenta cada decisão.
  */
-export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao = null, aprovado = null, gravarRegistros = gravarRegistrosDoTrazer }) {
+export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao = null, aprovado = null, gravarRegistros = gravarRegistrosDoTrazer, consertos = null, decisoes = null, consentimentos = null }) {
   exigir(TASK_RE.test(task ?? ""), "uso", `task inválida: ${task}`);
   exigir(Number.isInteger(tentativa) && tentativa > 0, "uso", `tentativa inválida: ${tentativa}`);
   // O trazer grava no ramo: passa pela cerca da posse antes do primeiro commit (VEGA-37 T15).
-  exigirPosse({ repo, ciclo });
+  const posseLida = exigirPosseComConserto({ repo, ciclo, consertos });
   const base = { ciclo, task, tentativa };
+  // D-VEGA42-2: a releitura da posse que fez falta entra na saída, para a conta da fase (T25) a gravar.
+  if (posseLida.consertos > 0) base.consertoDePosse = { n: posseLida.consertos };
   const local = refs.tentativaLocal(ciclo, task, tentativa);
-  const marcador = revOuNull(repo, local);
+  let marcador = revOuNull(repo, local);
   if (!marcador) return perguntar("sem-referencia-local", { ...base, ref: local });
-  const mk = RE.marcador.exec(subject(repo, marcador));
-  if (!mk || mk[1] !== task || Number(mk[2]) !== tentativa)
-    return perguntar("marcador-invalido", { ...base, ref: local, marcador });
+  let mk = RE.marcador.exec(subject(repo, marcador));
+  if (!mk || mk[1] !== task || Number(mk[2]) !== tentativa) {
+    // D-VEGA42-2: marcador sobrescrito se refaz do caminho da ponta do origin, dentro do teto da fase; senão pergunta como hoje.
+    const c = consertoDeProtocolo({ especie: "marcador-invalido", contas: consertos });
+    const refeito = c.conserta ? refazerMarcador({ repo, ciclo, task, tentativa }) : null;
+    if (!refeito) return perguntar("marcador-invalido", { ...base, ref: local, marcador });
+    marcador = refeito;
+    mk = RE.marcador.exec(subject(repo, marcador));
+    base.consertoDeMarcador = { n: c.n, teto: c.teto };
+  }
   const nonce = mk[3];
   Object.assign(base, { nonce, marcador });
 
@@ -1777,6 +2116,15 @@ export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao
   apagarBusca(repo, ciclo, task, tentativa);
   Object.assign(base, { ponta });
 
+  // T36: a tentativa que a operária refez sobre a cópia do ramo não descende do marcador original, e sim do refeito.
+  if (ancestral(repo, marcador, ponta) === false) {
+    const refeito = acharMarcadorRefeito({ repo, marcador, ponta, task, tentativa, nonce });
+    if (refeito) {
+      base.marcadorOriginal = marcador;
+      marcador = refeito;
+      base.marcador = refeito;
+    }
+  }
   const naPonta = verbos.conferirPonta({ base, ponta, marcador, shaAvisado, descende: () => ancestral(repo, marcador, ponta) });
   if (naPonta) return naPonta;
   const faixa = linhas(rodar(repo, ["rev-list", "--reverse", `${marcador}..${ponta}`]));
@@ -1789,7 +2137,31 @@ export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao
   // (16/12/2026) o plano basta, sem `--aprovado`: o sim pedido era o mesmo do diff, e o trazer não pergunta.
   const alheias = verbos.precisaDoMain({ faixa, caminho, merges }) ? pontasAlheiasDoTrazer({ repo, ciclo, task, marcador, ponta }) : [];
   const daAlheia = new Set(alheias.flatMap((a) => linhas(rodar(repo, ["rev-list", a, `^${marcador}`]))));
+  const paisDoMerge = (m) => rodar(repo, ["rev-list", "--parents", "-n", "1", m]).split(" ").slice(2);
+  // Hotfix conducao-merge-de-main (ATRM-64 T24, 17/12/2026): o merge de origin/main que a condução fez no ramo do ciclo.
+  const mainNoCiclo = verbos.mergesDoMainNoCiclo({
+    merges,
+    doMain,
+    primeiroPaiAntes: (m) => ancestral(repo, `${m}^1`, marcador),
+    paisDoMerge,
+    paiNoMain: (p) => ancestral(repo, p, doMain),
+  });
+  // Hotfix conducao-merge-do-proprio-ramo (ATRM-64 T16, 18/12/2026): o merge do ramo do ciclo no trabalho da operária.
+  const headAtual = rodar(repo, ["rev-parse", "HEAD"]);
+  const doProprioRamo = verbos.mergesDoProprioRamo({
+    merges: merges.filter((m) => !mainNoCiclo.has(m)),
+    paisDoMerge,
+    paiNoRamo: (p) => ancestral(repo, p, headAtual),
+    paiNoMain: (p) => (doMain ? ancestral(repo, p, doMain) : false),
+    commitsDoMerge: (m) => {
+      // Falha do git aqui não aceita o merge: sem a lista, os commits dele ficam fora do marcador e a faixa pergunta.
+      const r = tentar(repo, ["rev-list", ...paisDoMerge(m), `^${marcador}`]);
+      return r.status === 0 ? linhas(r.saida) : [];
+    },
+  });
   const naFaixa = verbos.conferirFaixa({
+    mainNoCiclo,
+    doProprioRamo,
     alheia: alheias.length ? { contem: (c) => daAlheia.has(c) } : null,
     base,
     faixa,
@@ -1798,7 +2170,7 @@ export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao
     noMain,
     doMain,
     erroMain: main.erro,
-    paisDoMerge: (m) => rodar(repo, ["rev-list", "--parents", "-n", "1", m]).split(" ").slice(2),
+    paisDoMerge,
     paiNoMain: (p) => ancestral(repo, p, doMain),
     comMarca: () => new Set(linhas(rodar(repo, ["rev-list", "--extended-regexp", "--grep=^Conducao: ", `${marcador}..${ponta}`]))),
     subjectDe: (c) => subject(repo, c),
@@ -1807,10 +2179,23 @@ export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao
 
   const head = rodar(repo, ["rev-parse", "HEAD"]);
   const paiMarcador = rodar(repo, ["rev-parse", `${marcador}^`]);
-  const naBase = verbos.conferirBase({ base, head, paiMarcador, baseNoRamo: ancestral(repo, paiMarcador, head), merges });
+  // O HEAD andou só pelo merge de main que a faixa traz: o avanço rápido até a ponta segue possível.
+  const avancoAceito = mainNoCiclo.has(head) || (merges.some((m) => doProprioRamo.has(m)) && ancestral(repo, head, ponta) === true);
+  // Merge do próprio ramo com o ramo já adiante do que a operária mesclou: sem avanço rápido, o merge não vai por cereja.
+  if (merges.some((m) => doProprioRamo.has(m)) && !avancoAceito && head !== paiMarcador)
+    return perguntar("merge-do-proprio-ramo-sem-avanco", {
+      ...base,
+      head,
+      ponta,
+      detalhe: `a operária mesclou o ramo do ciclo no trabalho dela, e o ramo andou depois (HEAD ${head.slice(0, 8)} não está na ponta ${ponta.slice(0, 8)}). Remédio: mesclar o HEAD atual na ponta da tentativa (git merge ${head.slice(0, 8)} na árvore da operária), reenviar a tentativa e trazer de novo; ou mesclar à mão (git merge ${ponta.slice(0, 8)}) e conferir o diff`,
+    });
+  const naBase = verbos.conferirBase({ base, head, paiMarcador, baseNoRamo: ancestral(repo, paiMarcador, head), merges, avancoAceito });
   if (naBase) return naBase;
 
-  const cru = caminhosDoIntervalo(repo, marcador, ponta);
+  // Merge do próprio ramo aceito e avanço rápido possível: o diff que vale é o líquido contra a ponta ATUAL do ramo.
+  const liquido = avancoAceito && merges.some((m) => doProprioRamo.has(m));
+  const baseDoDiff = liquido ? head : marcador;
+  const cru = caminhosDoIntervalo(repo, baseDoDiff, ponta);
   let caminhos = verbos.caminhosDoDiff({
     cru,
     merges,
@@ -1852,15 +2237,15 @@ export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao
     instrucoes: lerAdaptador(repo).sessao.instrucoes,
     conferirSim,
     // O `settings*.json` define a parada só quando o diff da faixa toca o registro do gate de publicação.
-    registraAParada: (c) => diffRegistraAParada(repo, marcador, ponta, c),
+    registraAParada: (c) => diffRegistraAParada(repo, baseDoDiff, ponta, c),
     // O adaptador confere se o caminho só acompanha o que a faixa mudou (o mapa de telas na Sistoli).
     derivadoDaTask: (c) =>
       typeof codigo.derivadoDaTask === "function" &&
-      codigo.derivadoDaTask({ repo, caminho: c, antes: textoOuNull(repo, marcador, c), depois: textoOuNull(repo, ponta, c), caminhos }),
+      codigo.derivadoDaTask({ repo, caminho: c, antes: textoOuNull(repo, baseDoDiff, c), depois: textoOuNull(repo, ponta, c), caminhos }),
     // D56a do ATRM-60: conserto, sob carimbo que aprova, de migration do ciclo ainda não publicada.
     consertoDeMigration: consertoDeMigrationNoTrazer({ repo, ciclo, task, plano, marcador, ponta, faixa, doMain, codigo }),
     // ATRM-60 D39/D41: a tentativa criou o caminho (ausente no marcador, presente na ponta).
-    criadaNaFaixa: (c) => ausenteNoRev(repo, marcador, c) && typeof textoOuNull(repo, ponta, c) === "string",
+    criadaNaFaixa: (c) => ausenteNoRev(repo, baseDoDiff, c) && typeof textoOuNull(repo, ponta, c) === "string",
     // E a declarada não existe nem no marcador nem na ponta (a de task anterior, re-listada, pergunta).
     declaradaAusente: (d) => ausenteNoRev(repo, marcador, d) && ausenteNoRev(repo, ponta, d),
   });
@@ -1870,7 +2255,7 @@ export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao
   // dentro ou fora dos Outputs, e nunca segue por decisão nem por repetição.
   let links;
   try {
-    links = linksDoDiffRaw(rodar(repo, ["diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none", marcador, ponta], { cru: true }));
+    links = linksDoDiffRaw(rodar(repo, ["diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none", baseDoDiff, ponta], { cru: true }));
   } catch (e) {
     return perguntar("modo-dos-arquivos-ilegivel", { ...base, detalhe: String(e?.message ?? e).split("\n")[0] });
   }
@@ -1893,7 +2278,7 @@ export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao
   // vira aviso ao operador. O `--aprovado` segue aceito na linha de comando e não muda nada aqui.
   const avisosSemPergunta = verbos.avisosDoTrazer({ task, motivos: devolverAosMotivos(porDecisao.motivos, doTrazer.voltam) });
 
-  const modo = verbos.modoDeTrazer({ head, paiMarcador });
+  const modo = verbos.modoDeTrazer({ head, paiMarcador, avancoAceito });
   // Ciclo sem ramo, task que empurra no meio: o trabalho já está no principal do origin, e só o
   // avanço rápido o traz sem duplicar; com o HEAD andado, a cereja repetiria os commits (gate).
   if (t.empurraNoMeio && modo !== "fast-forward" && modoDoCiclo(repo, ciclo).semRamo)
@@ -1926,11 +2311,40 @@ export function trazer({ repo, ciclo, task, tentativa, shaAvisado = null, sessao
     const cp = cherryPickRegerando(repo, `${marcador}..${ponta}`, faixa.length);
     if (cp.status !== 0) {
       const ab = tentar(repo, ["cherry-pick", "--abort"]);
+      // T35 (D-VEGA42-24): conflito na cópia commit a commit não é pergunta: a condução registra a falha da tentativa e a
+      // seguinte abre sobre a ponta atual do ramo. Conflito em caminho clínico ou protegido, abort que falhou e teto de
+      // falhas da task seguem perguntando.
+      const arquivos = cp.conflitos ?? [];
+      const falhasDaTask = lerMarcas(repo, "HEAD", ciclo).filter((m) => m.tipo === "falhou" && m.task === task && !m.coberta).length;
+      const decisao = decidirConflitoDoTrazer({ arquivos, abortado: ab.status === 0, codigo, falhasDaTask, naoMedido: cp.conflitoNaoMedido === true });
+      const abreDeNovo = decisao.reabre;
+      const causa = cp.erro.split("\n").slice(-3).join(" | ");
+      if (abreDeNovo) {
+        const falha = registrarFalha({
+          repo,
+          ciclo,
+          task,
+          tentativa,
+          coberta: "nao",
+          motivo: `o trazer da tentativa ${tentativa} bateu em conflito ao copiar para o ramo (${arquivos.join(", ")}): refazer sobre a ponta atual do ramo. Causa: ${causa}`,
+          conflito: { arquivos, ref },
+        });
+        if (falha.acao === "perguntar") return falha;
+        return {
+          acao: "conflito-reabre",
+          ...base,
+          abortado: true,
+          conflitos: arquivos,
+          falha,
+          detalhe: `conflito em ${arquivos.length} arquivo(s) ao trazer ${task}; falha ${falhasDaTask + 1} registrada, a tentativa ${tentativa + 1} abre sobre a ponta atual do ramo (o proximo a emite); ${causa}`,
+        };
+      }
+      const porque = decisao.porque;
       return perguntar("conflito", {
         ...base,
-        detalhe: cp.erro.split("\n").slice(-3).join(" | "),
+        detalhe: `${porque}; ${causa}`,
         abortado: ab.status === 0,
-        ...(cp.conflitos?.length ? { conflitos: cp.conflitos } : {}),
+        ...(arquivos.length ? { conflitos: arquivos } : {}),
         ...(cp.regeneradas?.length ? { regeneradasAntesDoAbort: cp.regeneradas } : {}),
       });
     }
@@ -2233,6 +2647,8 @@ function cherryPickRegerando(repo, faixa, limite) {
   const puladas = [];
   let conflitos = [];
   const falha = (erro) => ({ status: 1, erro, conflitos, regeneradas });
+  // T37 (D-VEGA42-26): o diff do conflito que falha não mede nada; a lista da volta anterior não vale, e o trazer pergunta.
+  const falhaDoDiff = (erro) => ({ status: 1, erro, conflitos: [], conflitoNaoMedido: true, regeneradas });
   const emConflito = () => {
     const d = tentar(repo, ["diff", "--name-only", "-z", "--diff-filter=U"]);
     return d.status === 0 ? { lista: nulos(d.saida ?? "") } : { erro: `git diff --diff-filter=U saiu ${d.status ?? "sem status (prazo)"}: ${d.erro}` };
@@ -2242,7 +2658,7 @@ function cherryPickRegerando(repo, faixa, limite) {
     let cp = tentar(repo, ["cherry-pick", "-x", "--allow-empty", faixa]);
     for (let i = 0; cp.status !== 0 && i < limite; i++) {
       const c = emConflito();
-      if (c.erro) return falha(c.erro);
+      if (c.erro) return falhaDoDiff(c.erro);
       conflitos = c.lista;
       const alvo = conflitoSoEmGeradas(conflitos, geradas);
       if (!alvo) return { ...cp, conflitos, regeneradas };
@@ -2260,7 +2676,7 @@ function cherryPickRegerando(repo, faixa, limite) {
         if (!regeneradas.some((x) => x.caminho === s.caminho)) regeneradas.push({ caminho: s.caminho, comando: s.comando });
       }
       const resta = emConflito();
-      if (resta.erro) return falha(resta.erro);
+      if (resta.erro) return falhaDoDiff(resta.erro);
       if (resta.lista.length) {
         conflitos = resta.lista;
         return falha(`regerada, segue em conflito: ${resta.lista.join(", ")}`);
@@ -2631,12 +3047,187 @@ export function registrarConferencia({ repo, ciclo, task, verificacao, publicaca
     });
   }
   exigir(ancestral(repo, r.ate, "HEAD") === true, "trazido-fora-do-ramo", `${r.ate} (trazido de ${task}) não está no HEAD`);
-  const sessaoFilha = verbos.sessaoDaFilha({ task, sessao, r });
+  const sessaoFilha = verbos.sessaoDaFilha({ task, sessao, r, daConducao: sessoesDeQuemConduz(repo, ciclo) });
   const sha = commitVazio(repo, ciclo, p.subject, { corpo: p.corpo, trailers: verbos.trailersDaFilha({ task, r, sessaoFilha, verificacao, publicacao, dispensa: p.dispensa }) });
   rodar(repo, ["update-ref", "-d", r.ref]);
   const casoGravado = casoDaPublicacao({ repo, ciclo, task, p, sim, sha });
   if (casoGravado.acao === "perguntar") return casoGravado;
   return comCopia(repo, ciclo, { acao: "conferida", ciclo, task, tentativa: r.tentativa, nonce: r.nonce, sha, ...p.saida, ...casoGravado });
+}
+
+// ── sessão de quem conduz · corrigir-sessao (hotfix vega-sessao-da-marca) ───
+//
+// O caso real (F4 do NEXS-32, 19/12/2026): a condutora conferiu a T21 com `--sessao` igual à
+// própria sessão. O verbo aceitou, a marca gravou a condutora como filha decidida, e o `proximo`
+// passou a emitir só o `arquivar` dela mesma, fora da entrada; o laço não andava. Refazer a
+// conferência não serve (o registro `trazida` já foi apagado), e nada corrigia a marca gravada.
+
+/** Sessão da nuvem: `session_…`, `cse_…` ou o id curto dos testes. */
+const SESSAO_RE = /^[A-Za-z0-9_-]{2,128}$/;
+
+/**
+ * As sessões de quem conduz o ciclo, que nunca são a da operária de uma task: a da árvore do
+ * ciclo (`repo`) e a da árvore de onde o verbo roda (`cwd`), pela pasta da ponte
+ * (`bridge-cse_<X>` ⇔ `session_<X>`, `sessaoDaArvore`), mais as que as marcas
+ * gravam como condutora (`Conducao-Sessao-Maestra`, de task de estação condutora). Árvore fora da
+ * ponte não dá sessão; as das marcas valem sempre.
+ */
+export function sessoesDeQuemConduz(repo, ciclo, { cwd = process.cwd(), marcas = null } = {}) {
+  const out = new Set();
+  const por = (s) => {
+    if (!s || s === "-") return;
+    out.add(s);
+    // A mesma sessão nas duas formas do id (`session_<X>`, `cse_<X>`): a recusa não escapa pela grafia.
+    const m = /^(?:session|cse)_([A-Za-z0-9]+)$/.exec(s);
+    if (m) for (const f of [`session_${m[1]}`, `cse_${m[1]}`]) out.add(f);
+  };
+  for (const s of [sessaoDaArvore(repo), sessaoDaArvore(cwd)]) por(s);
+  for (const m of marcas ?? lerMarcas(repo, "HEAD", ciclo)) por(m.trailers?.["Conducao-Sessao-Maestra"]);
+  return out;
+}
+
+/**
+ * A árvore da ponte de `sessao` entre as worktrees do repositório, só se em HEAD solto: a operária
+ * trabalha solta, no marcador da tentativa; quem conduz fica no ramo do ciclo, e a árvore dela teria
+ * no reflog as pontas que trouxe. `null` quando não há.
+ */
+function arvoreDaOperaria(repo, sessao) {
+  const r = tentar(repo, ["worktree", "list", "--porcelain"]);
+  if (r.status !== 0) return null;
+  for (const bloco of r.saida.split(/\n\s*\n/)) {
+    const linhasDoBloco = bloco.split("\n");
+    const caminho = linhasDoBloco.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
+    if (!caminho || sessaoDaArvore(caminho) !== sessao) continue;
+    if (!linhasDoBloco.includes("detached") || !existsSync(caminho)) return null;
+    return caminho;
+  }
+  return null;
+}
+
+/**
+ * Os commits por onde a tentativa de `task` com `nonce` passou, com a origem de cada um: a ponta
+ * gravada nas marcas dela (`Conducao-Sha-Filha` com o mesmo `Conducao-Nonce`), a ponta e o marcador
+ * do registro `trazida` dela, o marcador local que cita o nonce e o aviso que termina nele (o objeto e
+ * o pai, que é a ponta da operária). O pai do marcador não entra: é o HEAD do ciclo no `abrir`, que
+ * toda operária da época tem no reflog. Nem entra o que já está no histórico do ciclo (`HEAD`): ele é
+ * comum a toda árvore que o buscou. Sha curto que não se resolve fica de fora.
+ */
+function pontasDaTentativa(repo, ciclo, task, nonce, marcas) {
+  const out = new Map();
+  const por = (rev, origem) => {
+    const sha = rev ? revOuNull(repo, rev) : null;
+    if (sha && !out.has(sha)) out.set(sha, origem);
+  };
+  for (const m of marcas)
+    if (m.task === task && m.trailers?.["Conducao-Nonce"] === nonce && m.trailers?.["Conducao-Sha-Filha"])
+      por(m.trailers["Conducao-Sha-Filha"], `ponta da marca ${m.sha.slice(0, 12)}`);
+  for (const r of lerTrazidas(repo, ciclo).filter((x) => x.task === task && x.nonce === nonce)) {
+    por(r.ponta, `ponta do registro ${r.ref}`);
+    por(r.marcador, `marcador do registro ${r.ref}`);
+  }
+  const prefixos = [`refs/conducao-local/${ciclo}/${task}/`, `refs/conducao-aviso/${ciclo}/${task}/`, `refs/conducao-local/${ciclo}/aviso/${task}/`, `refs/conducao-busca/${ciclo}/aviso/${task}/`];
+  const r = tentar(repo, ["for-each-ref", "--format=%(refname)%1f%(objectname)%1f%(parent)%1f%(subject)", ...prefixos]);
+  for (const l of r.status === 0 ? linhas(r.saida) : []) {
+    const [nome, obj, pais = "", subject = ""] = l.split("\x1f");
+    const mk = RE.marcador.exec(subject);
+    if (mk) {
+      if (mk[1] === task && mk[3] === nonce) por(obj, nome);
+      continue;
+    }
+    // O aviso: `T<k>-OK|FALHA|PASSADA … <nonce>`, o nonce no fim da linha.
+    if (subject.startsWith(`${task}-`) && subject.trim().split(/\s+/).at(-1) === nonce) {
+      por(obj, nome);
+      for (const pai of pais.split(" ").filter(Boolean)) por(pai, `pai de ${nome}`);
+    }
+  }
+  for (const sha of [...out.keys()]) if (ancestral(repo, sha, "HEAD") !== false) out.delete(sha);
+  return out;
+}
+
+/** HEAD e reflog do HEAD da árvore `arvore` (Set de shas; vazio se não se lê). */
+function commitsDaArvore(arvore) {
+  const out = new Set();
+  const head = tentar(arvore, ["rev-parse", "--verify", "-q", "HEAD"]);
+  if (head.status === 0 && head.saida) out.add(head.saida);
+  const log = tentar(arvore, ["reflog", "show", "--format=%H", "HEAD"]);
+  for (const l of log.status === 0 ? linhas(log.saida) : []) out.add(l.trim());
+  return out;
+}
+
+/**
+ * Os contratos com que `sessao` nasceu, lidos dos transcripts dela pela regra dos guards de operária
+ * (`contratosPeloIdDaSessao` de `hooks/lib/sessao-operaria.js`, que sabe onde a estação guarda os
+ * transcripts). Sobrevive à limpeza da árvore arquivada. `{ contratos, naoLi }`: `naoLi` diz o que
+ * não se leu, para a recusa não o chamar de "não nasceu da task".
+ */
+function contratosDoTranscript(sessao, pasta) {
+  return sessaoOperaria.contratosPeloIdDaSessao(sessao, pasta === undefined ? undefined : { pasta });
+}
+
+/**
+ * Prova de que `sessao` é a operária da tentativa de `task` com `nonce` (o da marca corrigida):
+ * uma marca dessa tentativa ou o registro `trazida` dela a grava; um transcript dela nasceu da
+ * partida de `task` deste ciclo com esse nonce; ou a árvore da ponte dela (`bridge-cse_<X>`, em
+ * HEAD solto) passou por uma ponta dessa tentativa (`pontasDaTentativa`). A operária de outra
+ * tentativa da mesma task não prova: ela não é quem a marca devia ter gravado. `naoLi` recebe o que
+ * não se leu. `{ tipo, detalhe }` ou `null`.
+ */
+export function provaDaSessao(repo, ciclo, task, nonce, sessao, { marcas = lerMarcas(repo, "HEAD", ciclo), transcripts, naoLi = [] } = {}) {
+  const marca = marcas.find((m) => m.task === task && m.trailers?.["Conducao-Nonce"] === nonce && m.trailers?.["Conducao-Sessao-Filha"] === sessao);
+  if (marca) return { tipo: "marca", detalhe: `a marca ${marca.sha.slice(0, 12)} já a grava` };
+  const trazida = lerTrazidas(repo, ciclo).find((x) => x.task === task && x.nonce === nonce && x.sessao === sessao);
+  if (trazida) return { tipo: "trazida", detalhe: `o registro ${trazida.ref} a grava` };
+  const lidos = contratosDoTranscript(sessao, transcripts);
+  naoLi.push(...lidos.naoLi);
+  const c = lidos.contratos.find((x) => x.task === task && x.nonce === nonce && (!x.ciclo || x.ciclo === ciclo));
+  if (c) return { tipo: "transcript", detalhe: `o transcript ${path.basename(c.arquivo)} nasceu da partida de ${task}${c.tentativa ? ` tentativa ${c.tentativa}` : ""}, nonce ${c.nonce}` };
+  const arvore = arvoreDaOperaria(repo, sessao);
+  if (!arvore) return null;
+  const daArvore = commitsDaArvore(arvore);
+  for (const [sha, origem] of pontasDaTentativa(repo, ciclo, task, nonce, marcas))
+    if (daArvore.has(sha)) return { tipo: "arvore", detalhe: `a árvore ${path.basename(arvore)} passou por ${sha.slice(0, 12)}, ${origem}` };
+  return null;
+}
+
+/**
+ * `corrigir-sessao T<k> --de <sessão gravada> --para <sessão da operária>`: grava a marca
+ * `Conducao: T<k> sessao corrigida`, que troca a sessão da conferência (ou da rodada) da task na
+ * leitura das filhas decididas (`decididasComSessaoDasMarcas`), sem reescrever o histórico. Depois
+ * dela, o `arquivar` mira a operária real; já arquivada na entrada, o laço segue.
+ *
+ * Recusa: `--de` que não é a sessão vigente da task nas marcas (`sessao-nao-gravada`); `--para` de
+ * quem conduz (`sessao-da-condutora`); `--para` que o repositório não conhece para a task
+ * (`sessao-desconhecida`, `provaDaSessao`).
+ */
+export function corrigirSessao({ repo, ciclo, task, de, para }) {
+  exigir(TASK_RE.test(task ?? ""), "uso", `task inválida: ${task}`);
+  exigir(SESSAO_RE.test(de ?? ""), "uso", `corrigir-sessao exige --de <sessão gravada na marca> (veio ${JSON.stringify(de ?? null)})`);
+  exigir(SESSAO_RE.test(para ?? ""), "uso", `corrigir-sessao exige --para <sessão da operária> (veio ${JSON.stringify(para ?? null)})`);
+  exigir(de !== para, "uso", "--de e --para são a mesma sessão: nada a corrigir");
+  const marcas = lerMarcas(repo, "HEAD", ciclo);
+  exigir(!sessoesDeQuemConduz(repo, ciclo, { marcas }).has(para), "sessao-da-condutora", `${para} é a sessão de quem conduz: --para é a da operária de ${task}`);
+  const decididas = decididasComSessaoDasMarcas(marcas);
+  const vigentes = decididas.filter((d) => d.task === task);
+  const alvo = vigentes.find((d) => d.sessao === de);
+  // A leitura guarda uma tarefa por sessão (a da última marca): `de` vigente em outra task se diz.
+  const emOutra = alvo ? null : decididas.find((d) => d.sessao === de);
+  exigir(
+    alvo,
+    "sessao-nao-gravada",
+    `${de} não é a sessão que as marcas de ${task} gravam hoje (${vigentes.map((d) => d.sessao).join(", ") || "nenhuma"})${emOutra ? `: ela vale hoje pela ${emOutra.task}, a última marca que a grava; corrigir a ${emOutra.task} antes` : ": nada a corrigir"}`,
+  );
+  const naoLi = [];
+  const prova = provaDaSessao(repo, ciclo, task, alvo.nonce, para, { marcas, naoLi });
+  exigir(
+    prova,
+    "sessao-desconhecida",
+    `${para} não é uma sessão que este repositório conheça para ${task}: nenhuma marca nem registro trazida da tentativa ${alvo.nonce} a grava, nenhum transcript dela nasceu da partida de ${task} deste ciclo com esse nonce, e nenhuma árvore da ponte dela (bridge-cse_<X>, em HEAD solto) passou pelo marcador, aviso ou ponta dessa tentativa${naoLi.length ? ` (não li: ${naoLi.join("; ")})` : ""}`,
+  );
+  const sha = commitVazio(repo, ciclo, `Conducao: ${task} sessao corrigida`, {
+    corpo: `A marca ${alvo.sha.slice(0, 12)} gravou ${de} como a sessão da operária de ${task}; a operária é ${para} (${prova.detalhe}).`,
+    trailers: { "Conducao-Task": task, [TRAILER_SESSAO_DE]: de, [TRAILER_SESSAO_PARA]: para, "Conducao-Corrige": alvo.sha, "Conducao-Prova": prova.tipo },
+  });
+  return comCopia(repo, ciclo, { acao: "sessao-corrigida", ciclo, task, sessao: para, de, para, corrige: alvo.sha, prova: prova.tipo, sha });
 }
 
 // ── tarefa feita fora da condução (ciclo sem ramo) ──────────────────────────
@@ -2740,6 +3331,325 @@ function registrarFeitaFora({ repo, ciclo, task, sha, verificacao, publicacao, s
   };
   const marca = commitVazio(repo, ciclo, `Conducao: ${task} conferida`, { corpo, trailers });
   return comCopia(repo, ciclo, { acao: "conferida", ciclo, task, sha: marca, fora: commit, verificacao, publicacao });
+}
+
+// ── adotar-ciclo: o ciclo que andou fora do laço (hotfix vega-adota-ciclo-manual) ──
+
+/**
+ * O trailer da adoção. Na marca `conferida`, o sha do último commit da task feita à mão; na
+ * `autorizada`, `sim` (o sim do ciclo que já valia, gravado na adoção). Só o `auditar` o lê.
+ */
+export const TRAILER_DA_ADOCAO = "Conducao-Adotada";
+/** `Conducao-Verificacao` e `Conducao-Publicacao` da task adotada: o laço não rodou nem a Verificação nem a publicação dela. */
+export const VERIFICACAO_DA_ADOCAO = "adotada";
+
+/** As tasks do plano na ordem dele (fase a fase). */
+export function ordemDoPlano(plano) {
+  return plano.fases.flatMap((f) => f.tasks.map((id) => plano.porId.get(id)).filter(Boolean));
+}
+
+
+/** O principal do origin contra o qual se leem os commits do ramo (`origin/main`), ou null quando a referência não existe. */
+export function baseDoRamo(repo) {
+  return revOuNull(repo, `refs/remotes/origin/${PRINCIPAL_PADRAO}`);
+}
+
+/**
+ * Os commits do ramo do ciclo, do mais novo ao mais velho, em ordem topológica: `[{ sha, subject }]`
+ * do `ref` fora de `base` (o principal do origin; null ⇒ o histórico inteiro do `ref`, e quem chama
+ * avisa — nunca em silêncio).
+ */
+export function commitsDoRamo(repo, ref = "HEAD", base = baseDoRamo(repo)) {
+  return linhas(rodar(repo, ["log", "--topo-order", "--format=%H%x1f%s", ref, ...(base ? ["--not", base] : [])]))
+    .map((l) => {
+      const [sha, subject] = l.split("\x1f");
+      return { sha, subject };
+    })
+    .filter((c) => c.sha);
+}
+
+/**
+ * A lista que a adoção propõe ao operador, pura: as tasks do plano, na ordem dele, enquanto cada
+ * uma tem commit no subject dela (`subjectDaTask`) e não é de conferência do operador nem de
+ * rodadas; cada uma com o sha do ÚLTIMO commit dela (o mais novo de `commits`), o título no plano e
+ * o que ela publica. Para na primeira que falha (`parada`, com o `porque` `sem-commit` ou
+ * `conferencia-do-operador`); `depois` são as tasks seguintes que também têm commit (nunca entram
+ * na lista: a adoção não pula task).
+ */
+export function propostaDeAdocao({ plano, ciclo, commits, conferencia = [] }) {
+  const ordem = ordemDoPlano(plano);
+  const tasks = [];
+  let parada = null;
+  for (const t of ordem) {
+    const achados = commits.filter((c) => subjectDaTask(c.subject, ciclo, t));
+    if (!achados.length) parada = { task: t.id, fase: t.fase, porque: "sem-commit" };
+    else if (verbos.casoDeConferencia(t, conferencia) || t.rodadas) parada = { task: t.id, fase: t.fase, porque: "conferencia-do-operador" };
+    if (parada) break;
+    tasks.push({
+      task: t.id,
+      fase: t.fase,
+      titulo: t.titulo ?? null,
+      sha: achados[0].sha,
+      subject: achados[0].subject,
+      commits: achados.length,
+      publicacao: [...(t.publicacao ?? [])],
+    });
+  }
+  const i = parada ? ordem.findIndex((t) => t.id === parada.task) : ordem.length;
+  const depois = ordem
+    .slice(i + 1)
+    .filter((t) => commits.some((c) => subjectDaTask(c.subject, ciclo, t)))
+    .map((t) => t.id);
+  return { tasks, parada, depois };
+}
+
+/** `T1=<sha>,T2=<sha>` (vírgula ou espaço) ⇒ `[{ task, sha }]`. Forma torta ⇒ `ErroPlano("uso")`. */
+export function lerListaDeAdocao(texto) {
+  const itens = String(texto ?? "").split(/[,\s]+/).filter(Boolean);
+  exigir(itens.length, "uso", "adotar-ciclo --tasks exige a lista T<k>=<sha>, separada por vírgula");
+  const vistos = new Set();
+  return itens.map((item) => {
+    const m = /^(T\d{1,3})=([0-9a-f]{7,40})$/.exec(item);
+    exigir(m, "uso", `adotar-ciclo --tasks: ${JSON.stringify(item)} não é T<k>=<sha> (sha de 7 a 40 hex)`);
+    exigir(!vistos.has(m[1]), "adotar-task-repetida", `${m[1]} aparece duas vezes na lista`);
+    vistos.add(m[1]);
+    return { task: m[1], sha: m[2] };
+  });
+}
+
+/**
+ * Confere a lista do operador contra a proposta, pura: a lista é o começo do plano, na ordem dele,
+ * sem pular task (`adotar-fora-de-ordem`); cada task tem commit (`adotar-task-sem-commit`), não é de
+ * conferência do operador nem de rodadas (`adotar-com-conferencia-do-operador`) e vem com o sha do
+ * último commit dela (`adotar-sha-nao-e-o-ultimo`, `resolver` dá o sha inteiro); e sobra task a
+ * conduzir (`adotar-sem-task-a-conduzir`). Devolve as tasks da proposta, a próxima e a fase dela.
+ * Na retomada, a task já adotada (`jaAdotadas`: task → sha da marca) vale pelo sha da marca, não pelo
+ * último commit: commit novo nela depois da marca não trava a retomada (`adotar-retomada-diverge`
+ * quando o sha da lista não é o da marca).
+ */
+export function conferirListaDeAdocao({ lista, proposta, ordem, resolver, jaAdotadas = new Map() }) {
+  exigir(lista.length < ordem.length, "adotar-sem-task-a-conduzir", `a lista cobre as ${ordem.length} tasks do plano: não sobra task para o laço conduzir (o ciclo vai ao fechamento)`);
+  const adotadas = lista.map(({ task, sha }, i) => {
+    const esperada = ordem[i];
+    exigir(
+      task === esperada.id,
+      "adotar-fora-de-ordem",
+      `a ${i + 1}ª task da lista é ${task}, e a do plano nessa posição é ${esperada.id}: a adoção segue a ordem do plano, do começo, sem pular task`,
+    );
+    const p = proposta.tasks[i];
+    if (!p) {
+      const porque = proposta.parada?.task === task ? proposta.parada.porque : "sem-commit";
+      exigir(
+        porque !== "conferencia-do-operador",
+        "adotar-com-conferencia-do-operador",
+        `${task} tem conferência do operador ou rodadas: o resultado é do operador, e ela segue pelo laço`,
+      );
+      exigir(false, "adotar-task-sem-commit", `${task} não tem commit com o subject dela (${esperada.commit ?? `${esperada.fase}/${task} — …`}) no ramo: task sem commit não se adota`);
+    }
+    const inteiro = resolver(sha);
+    if (jaAdotadas.has(task)) {
+      const marcado = jaAdotadas.get(task);
+      exigir(inteiro === marcado, "adotar-retomada-diverge", `${task} já foi adotada com ${marcado.slice(0, 8)}, e a lista traz ${sha}: a retomada repete o sha da adoção interrompida`);
+      return { ...p, sha: marcado };
+    }
+    exigir(
+      inteiro === p.sha,
+      "adotar-sha-nao-e-o-ultimo",
+      `${task}: ${sha} ${inteiro ? "não é o último commit dela" : "não resolve a um commit só deste repositório (ausente ou prefixo ambíguo)"}; o último é ${p.sha.slice(0, 8)} ${p.subject}`,
+    );
+    return p;
+  });
+  const proxima = ordem[lista.length];
+  return { adotadas, proxima: proxima.id, fase: proxima.fase };
+}
+
+/**
+ * O texto da opção que adota `adotadas` e retoma na `proxima`. É também o `--sim` que o
+ * `adotar-ciclo` exige: a opção escolhida na pergunta registrada nomeia a lista que se grava.
+ */
+export function textoDoSimDaAdocao(adotadas, proxima) {
+  return `adotar ${adotadas[0].task}–${adotadas.at(-1).task} como feitas à mão e retomar o laço na ${proxima}`;
+}
+
+/** O comando que grava a lista, com a pergunta e o texto da opção do operador. */
+function comandoDaAdocao(tasks, sim) {
+  return `adotar-ciclo --tasks ${tasks.map((t) => `${t.task}=${t.sha.slice(0, 8)}`).join(",")} --sim ${JSON.stringify(sim)} --pergunta <p-…> --maestra <id da maestra>`;
+}
+
+/**
+ * Os campos da pergunta `adotar-ciclo` (o verbo sem `--tasks`, o `proximo`), puros. A lista adotável
+ * para uma task antes do fim do plano: o laço conduz ao menos uma, e com o plano inteiro com commit a
+ * última fica fora (`ultimaFora`). As opções têm letra: a que adota é o `--sim` (`textoDoSimDaAdocao`),
+ * conferido pela pergunta registrada de ponteiro `autorizar-ciclo:<fase>` (o `ponteiroDa` de
+ * `pergunta.mjs`). `publicam` são as adotáveis que citam publicação no plano: a adoção diz que o que
+ * elas publicam já está feito. Sem recomendada: só o operador sabe se a task com commit terminou.
+ */
+export function camposDaAdocao({ ciclo, ordem, proposta, base = "origin/main" }) {
+  const adotaveis = proposta.tasks.slice(0, Math.max(ordem.length - 1, 0));
+  const n = adotaveis.length;
+  const proxima = n ? ordem[n] : null;
+  const sim = n ? textoDoSimDaAdocao(adotaveis, proxima.id) : null;
+  const publicam = adotaveis.filter((t) => t.publicacao.length).map((t) => t.task);
+  const avisos = [
+    ...(base ? [] : ["sem origin/main na árvore: os commits lidos são o histórico inteiro do ramo — conferir cada sha com mais cuidado"]),
+    ...(n < proposta.tasks.length ? [`${proposta.tasks.at(-1).task} também tem commit, mas é a última do plano: fica para o laço (o ciclo vai ao fechamento por ela)`] : []),
+    ...(publicam.length ? [`${publicam.join(", ")} cita(m) publicação no plano: adotar diz que o que publicam já está publicado`] : []),
+  ];
+  return {
+    fase: proxima?.fase ?? null,
+    proxima: proxima?.id ?? null,
+    tasks: adotaveis,
+    parada: proposta.parada,
+    depois: proposta.depois,
+    publicam,
+    base,
+    ...(avisos.length ? { avisoOperador: avisos } : {}),
+    sim,
+    comando: n ? comandoDaAdocao(adotaveis, sim) : null,
+    opcoes: n
+      ? [
+          { id: "sim", letra: "a", texto: sim, pro: "a condução segue de onde o ciclo parou", contra: "a Verificação e a publicação dessas tasks não rodam de novo pelo laço" },
+          { id: "nao", letra: "b", texto: "não adotar agora: dizer a lista certa em texto livre", pro: "nenhuma task entra como feita sem você confirmar", contra: "o laço não retoma até a lista sair" },
+        ]
+      : [],
+    detalhe: n
+      ? `${ciclo} andou fora do laço: ${n} task(s) adotável(is) com commit (${adotaveis[0].task}–${adotaveis.at(-1).task}), nenhuma marca da condução. Abra a pergunta registrada (ponteiro autorizar-ciclo:${proxima.fase}, um item, estas opções) e leve ao operador a lista, task a task com título e sha; com a opção "a", rode o comando com a pergunta. Lista diferente: --ensaio com ela devolve o texto da opção, e a pergunta é outra. Começar do zero: autorizar-ciclo da primeira fase, com a pergunta dele. Nada foi gravado.`
+      : `${ciclo} não tem task adotável com commit no subject dela: o laço começa pelo autorizar-ciclo. Nada foi gravado.`,
+  };
+}
+
+/** A marca `conferida` gravada pela adoção (trailer `Conducao-Adotada` com sha inteiro). */
+export function ehConferidaAdotada(m) {
+  return m.tipo === "conferida" && /^[0-9a-f]{40}$/.test(m.trailers?.[TRAILER_DA_ADOCAO] ?? "");
+}
+
+/**
+ * A prova da conferência adotada, para o `auditar`: o sha do trailer existe, é ancestral da marca e
+ * o subject dele é da task `t`. Sem ela, a marca não vale como adotada.
+ */
+export function provaDaAdocao(repo, ciclo, t, marca, valor) {
+  if (!/^[0-9a-f]{40}$/.test(valor ?? "")) return false;
+  if (ancestral(repo, valor, marca) !== true) return false;
+  const r = tentar(repo, ["log", "-1", "--format=%s", valor]);
+  return r.status === 0 && subjectDaTask(r.saida, ciclo, t);
+}
+
+/**
+ * A adoção que o ciclo espera, ou null: só no ciclo com ramo, sem autorização nem marca de task além
+ * das conferências de uma adoção interrompida, e com ao menos uma task adotável (`propostaDeAdocao`
+ * sobre `commitsDoRamo` do `ref`). Devolve `camposDaAdocao` e `meioDaFase` (a próxima task não é a
+ * primeira da fase dela). Lida pelo `proximo` (antes do `autorizar-ciclo`) e pela `maestra` (antes
+ * da primeira condutora), para o ciclo tocado à mão não recomeçar pela primeira task do plano.
+ */
+export function adocaoPendente({ repo, ciclo, plano, marcas, ref = "HEAD" }) {
+  if (modoDoCiclo(repo, ciclo).semRamo) return null;
+  if (marcas.some((m) => m.tipo === "autorizada" || (m.task && !ehConferidaAdotada(m)))) return null;
+  const ordem = ordemDoPlano(plano);
+  const base = baseDoRamo(repo);
+  const proposta = propostaDeAdocao({ plano, ciclo, commits: commitsDoRamo(repo, ref, base), conferencia: lerAdaptador(repo).conferencia });
+  const campos = camposDaAdocao({ ciclo, ordem, proposta, base: base ? `origin/${PRINCIPAL_PADRAO}` : null });
+  if (!campos.tasks.length) return null;
+  // `meioDaFase`: a próxima task não abre a fase dela. Na fronteira de fase, o caminho antigo cobre
+  // (o `autorizar-ciclo` na fase sugerida deixa as anteriores fora da condução); no meio, só a adoção
+  // marca as tasks já feitas da fase, e sem ela o laço as abriria de novo.
+  const meioDaFase = plano.fases.find((f) => f.id === campos.fase)?.tasks[0] !== campos.proxima;
+  return { ...campos, meioDaFase };
+}
+
+/**
+ * `adotar-ciclo [--tasks T1=<sha>,… (--ensaio | --sim <texto> --pergunta <p-…> [--maestra <id>])]`
+ * (hotfix vega-adota-ciclo-manual, D91a do NEXS-32): adota no laço o ciclo que andou fora dele —
+ * tocado à mão, sem marca nenhuma da condução, só com os commits das tasks no subject delas.
+ *
+ * - sem `--tasks`: só lê e devolve `perguntar adotar-ciclo` (`camposDaAdocao`); nada grava;
+ * - com `--tasks` e `--ensaio`: confere a lista (`conferirListaDeAdocao`) e devolve `ensaio` com o
+ *   texto da opção (`sim`) e as marcas que gravaria; nada grava;
+ * - com `--tasks`, `--sim` e `--pergunta`: o sim é o do `autorizar-ciclo` (D-VEGA19-39/41/44) — a
+ *   pergunta registrada de origem humana, deste ciclo, ponteiro `autorizar-ciclo:<fase da próxima>`,
+ *   um item, a opção escolhida com o texto do `--sim`, uso único, e em 3 níveis a resposta pela
+ *   maestra com o recibo conferido (`--maestra`) —, e o `--sim` tem de ser o texto da opção que adota
+ *   ESTA lista (`textoDoSimDaAdocao`). Tudo conferido antes da primeira escrita, e a posse também.
+ *   Grava a marca de 3 níveis se faltar, uma `Conducao: T<k> conferida` por task adotada (com
+ *   `Conducao-Adotada: <sha>`) e por último `Conducao: F<n> autorizada` da fase da próxima task (o
+ *   sim do ciclo: `Conducao-Ciclo: sim`, `Conducao-Pergunta`, `Conducao-Adotada: sim`). Interrompida
+ *   antes da autorização, a adoção retoma: as conferências adotadas que batem com a lista ficam.
+ *
+ * Recusa ciclo com autorização ou marca de task que não seja de adoção (`adotar-ciclo-ja-conduzido`),
+ * conferência adotada que não bate com a lista (`adotar-retomada-diverge`) e ciclo sem ramo
+ * (`adotar-sem-ramo`: lá a task feita fora sai pelo `reconhecer-feita`).
+ */
+export function adotarCiclo({ repo, ciclo, tasks = null, sim = null, pergunta = null, maestra = null, ensaio = false, pecas = null }) {
+  exigir(!modoDoCiclo(repo, ciclo).semRamo, "adotar-sem-ramo", `${ciclo} é conduzido sem ramo: a task feita fora da condução sai pelo reconhecer-feita do proximo`);
+  const head = rodar(repo, ["rev-parse", "HEAD"]);
+  const marcas = lerMarcas(repo, "HEAD", ciclo);
+  const conduzido = marcas.filter((m) => m.tipo === "autorizada" || (m.task && !ehConferidaAdotada(m)));
+  exigir(
+    !conduzido.length,
+    "adotar-ciclo-ja-conduzido",
+    `${ciclo} já tem ${conduzido.length} marca(s) da condução (${[...new Set(conduzido.map((m) => m.task ?? m.fase))].join(", ")}): a adoção é só do ciclo que nunca entrou no laço`,
+  );
+  const { blob, plano } = lerPlanoNoCommit(repo, "HEAD", ciclo);
+  const ordem = ordemDoPlano(plano);
+  const base = baseDoRamo(repo);
+  const proposta = propostaDeAdocao({ plano, ciclo, commits: commitsDoRamo(repo, "HEAD", base), conferencia: lerAdaptador(repo).conferencia });
+  if (tasks === null) {
+    exigir(!ensaio, "uso", "adotar-ciclo --ensaio exige --tasks T<k>=<sha>,… (sem --tasks o verbo já só lê)");
+    return perguntar("adotar-ciclo", { ciclo, head, ...camposDaAdocao({ ciclo, ordem, proposta, base: base ? `origin/${PRINCIPAL_PADRAO}` : null }) });
+  }
+  const lista = lerListaDeAdocao(tasks);
+  // Retomada: a conferência adotada que já está no ramo tem de ser a da lista, com o mesmo sha.
+  const jaAdotadas = new Map(marcas.filter(ehConferidaAdotada).map((m) => [m.task, m.trailers[TRAILER_DA_ADOCAO]]));
+  const { adotadas, proxima, fase } = conferirListaDeAdocao({ lista, proposta, ordem, resolver: (s) => revOuNull(repo, s), jaAdotadas });
+  for (const [task, sha] of jaAdotadas)
+    exigir(
+      adotadas.some((t) => t.task === task && t.sha === sha),
+      "adotar-retomada-diverge",
+      `${task} já foi adotada com ${sha.slice(0, 8)}, e a lista não a traz assim: a retomada repete a lista da adoção interrompida`,
+    );
+  const textoDoSim = textoDoSimDaAdocao(adotadas, proxima);
+  const semNiveis = !marcas.some((m) => m.tipo === "niveis");
+  const faltam = adotadas.filter((t) => !jaAdotadas.has(t.task));
+  const grava = [
+    ...(semNiveis ? ["Conducao: ciclo niveis 3"] : []),
+    ...faltam.map((t) => `Conducao: ${t.task} conferida`),
+    `Conducao: ${fase} autorizada`,
+  ];
+  if (ensaio) return { acao: "ensaio", ciclo, head, plano: blob, fase, proxima, sim: textoDoSim, adotadas, grava, base: base ? `origin/${PRINCIPAL_PADRAO}` : null };
+  // O sim do ciclo, como no `autorizar-ciclo`: tudo conferido antes da primeira escrita.
+  exigir(sim && sim.trim(), "sim-ausente", `adotar-ciclo exige --sim <texto da opção que ${nomeDoOperador(repo)} escolheu> (ou --ensaio para só conferir)`);
+  exigir(
+    sim.trim() === textoDoSim,
+    "sim-de-outra-lista",
+    `o --sim não é o texto da opção que adota esta lista: ${JSON.stringify(textoDoSim)} — a pergunta registrada tem de oferecer exatamente essa opção`,
+  );
+  exigir(PERGUNTA_ID_RE.test(pergunta ?? ""), "pergunta-ausente", `adotar-ciclo exige --pergunta <p-…>, a pergunta registrada (ponteiro autorizar-ciclo:${fase}) em que ${nomeDoOperador(repo)} escolheu adotar`);
+  const pc = pecas ?? pecasDoConsentimento(repo);
+  exigirPerguntaDoAutorizar({ repo, perguntas: registroDoConsentimento(pc, pergunta), pergunta_id: pergunta, ciclo, fase, sim: textoDoSim });
+  const niveisLidos = niveisDasMarcas(marcas).niveis;
+  if (maestra === null) exigir(niveisLidos !== 3, "maestra-ausente", `adotar-ciclo em 3 níveis exige --maestra <a maestra da entrada>: a resposta tem de ser do operador nesta sessão ou na da maestra, com o recibo conferido`);
+  else exigirRespostaDaMaestra({ perguntas: registroDoConsentimento(pc, pergunta), pergunta_id: pergunta, maestra });
+  exigirPosse({ repo, ciclo });
+  // A marca de 3 níveis antes de tudo: sem ela, o ciclo autorizado seria lido como legado de 2.
+  if (semNiveis) commitVazio(repo, ciclo, "Conducao: ciclo niveis 3", { corpo: "Ciclo adotado (adotar-ciclo): a condução é em 3 níveis.", trailers: { "Conducao-Niveis": "3" } });
+  const conferidas = faltam.map((t) => ({
+    task: t.task,
+    commit: t.sha,
+    sha: commitVazio(repo, ciclo, `Conducao: ${t.task} conferida`, {
+      corpo: `Feita à mão, fora do laço da condução, e adotada pelo adotar-ciclo: ${t.sha.slice(0, 8)} ${t.subject}`,
+      trailers: {
+        "Conducao-Task": t.task,
+        [TRAILER_DA_ADOCAO]: t.sha,
+        "Conducao-Verificacao": VERIFICACAO_DA_ADOCAO,
+        "Conducao-Publicacao": VERIFICACAO_DA_ADOCAO,
+      },
+    }),
+  }));
+  // A autorização por último: é ela que tira o ciclo da adoção. Sem ela, a adoção interrompida retoma.
+  const autorizada = commitVazio(repo, ciclo, `Conducao: ${fase} autorizada`, {
+    corpo: textoDoSim,
+    trailers: { "Conducao-Plano": blob, "Conducao-Ciclo": "sim", [TRAILER_DA_PERGUNTA]: pergunta, [TRAILER_DA_ADOCAO]: "sim" },
+  });
+  return comCopia(repo, ciclo, { acao: "adotado", ciclo, fase, proxima, autorizada, conferidas, retomadas: [...jaAdotadas.keys()] });
 }
 
 /**
@@ -2853,7 +3763,7 @@ export function registrarRodada({ repo, ciclo, task, rodada, sessao = null, oper
   const ultimaRodadaDoApproval = marcas.find((m) => m.rodadaDoApproval != null)?.rodadaDoApproval ?? null;
   const fora = verbos.conferirRodada({ base, rodadaDoApproval: a.rodada, ultimaRodadaDoApproval, ref: r.ref });
   if (fora) return fora;
-  const sessaoFilha = verbos.sessaoDaFilha({ task, sessao, r });
+  const sessaoFilha = verbos.sessaoDaFilha({ task, sessao, r, daConducao: sessoesDeQuemConduz(repo, ciclo) });
   // Sem corpo: corpo na marca `rodada` é o não por pergunta (`Não, pelo operador:`).
   const sha = commitVazio(repo, ciclo, `Conducao: ${task} tentativa ${r.tentativa} rodada`, {
     trailers: verbos.trailersDaRodada({ task, r, sessaoFilha, rodada, rodadaDoApproval: a.rodada }),
@@ -2866,7 +3776,7 @@ export function registrarRodada({ repo, ciclo, task, rodada, sessao = null, oper
 function registrarRodadaPorPergunta({ repo, ciclo, task, r, sessao, rodada, operador }) {
   const anteriores = verbos.rodadasDasMarcas(marcasDeRodada(repo, task, ciclo));
   const base = { ciclo, task, tentativa: r.tentativa, nonce: r.nonce, rodadasRegistradas: anteriores };
-  const sessaoFilha = verbos.sessaoDaFilha({ task, sessao, r });
+  const sessaoFilha = verbos.sessaoDaFilha({ task, sessao, r, daConducao: sessoesDeQuemConduz(repo, ciclo) });
   const sha = commitVazio(repo, ciclo, `Conducao: ${task} tentativa ${r.tentativa} rodada`, {
     corpo: `Não, pelo operador: ${operador.trim()}`,
     trailers: verbos.trailersDaRodada({ task, r, sessaoFilha, rodada }),
@@ -2917,7 +3827,7 @@ function registrarPassadaDeMaquina({ repo, ciclo, task, r, sessao, approval, a }
     const fora = verbos.conferirRodada({ base, rodadaDoApproval, ultimaRodadaDoApproval, ref: r.ref });
     if (fora) return fora;
   }
-  const sessaoFilha = verbos.sessaoDaFilha({ task, sessao, r });
+  const sessaoFilha = verbos.sessaoDaFilha({ task, sessao, r, daConducao: sessoesDeQuemConduz(repo, ciclo) });
   const sha = commitVazio(repo, ciclo, `Conducao: ${task} tentativa ${r.tentativa} rodada`, {
     trailers: verbos.trailersDaRodada({ task, r, sessaoFilha, rodada: "maquina", rodadaDoApproval, passada: { conserto, carimbo: achado } }),
   });
@@ -2945,7 +3855,7 @@ function registrarRodadaDeCarimbo({ repo, ciclo, task, r, sessao, approval, roda
     ? carimbo.achar({ sha: conserto, arquivosDoHead: carimbos, lerArquivo: (p) => rodar(repo, ["show", `HEAD:${p}`]) })
     : null;
   verbos.exigirCarimboDoConserto({ carimbos, conserto, cobre });
-  const sessaoFilha = verbos.sessaoDaFilha({ task, sessao, r });
+  const sessaoFilha = verbos.sessaoDaFilha({ task, sessao, r, daConducao: sessoesDeQuemConduz(repo, ciclo) });
   const sha = commitVazio(repo, ciclo, `Conducao: ${task} tentativa ${r.tentativa} carimbo`, {
     corpo: carimbos.map((c) => `Carimbo: ${c}`).join("\n"),
     trailers: verbos.trailersDaRodada({ task, r, sessaoFilha, rodada: "carimbo", rodadaDoApproval }),

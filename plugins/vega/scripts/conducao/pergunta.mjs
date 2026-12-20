@@ -228,7 +228,7 @@ export function chaveDa(saida) {
 /** Prefixo do `ponteiro` da parada registrada: `conducao:<motivo>:<id da decisão>`. */
 export const PONTEIRO_DA_PARADA = "conducao:";
 /** As paradas cujo "sim" entra pelo `autorizar-ciclo F<n> --pergunta` (SKILL §3), que confere o ponteiro. */
-export const MOTIVOS_DO_SIM_DO_CICLO = Object.freeze(["autorizar-ciclo", "plano-mudou"]);
+export const MOTIVOS_DO_SIM_DO_CICLO = Object.freeze(["autorizar-ciclo", "plano-mudou", "adotar-ciclo"]);
 
 /**
  * O `ponteiro` da pergunta registrada da parada. Nas paradas cujo "sim" entra

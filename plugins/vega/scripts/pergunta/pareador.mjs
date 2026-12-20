@@ -216,7 +216,9 @@ export function parearPorNumero(texto, aberturas, quando, { letraSozinha = false
   const nomeados = new Set(s.match(PERGUNTA_ID_NO_TEXTO) ?? []);
   const alcanca = (a, numero) => !a.doRegistro || comD.has(numero) || nomeados.has(a.pergunta_id);
   for (const { numero, letra } of escolhas) {
-    const dona = antes.find((a) => a.itens.some((it) => it.numero === numero) && alcanca(a, numero));
+    // O rótulo se lê pela pergunta citada (VEGA-42 T7): com `p-…` no texto, a dona é a nomeada que
+    // tem o número; só sem ela (ou sem nomeada com esse número) vale a mais nova que o tem.
+    const dona = antes.find((a) => nomeados.has(a.pergunta_id) && a.itens.some((it) => it.numero === numero)) ?? antes.find((a) => a.itens.some((it) => it.numero === numero) && alcanca(a, numero));
     if (!dona) continue;
     const it = dona.itens.find((x) => x.numero === numero);
     if (letra !== "sim" && !it.letras.includes(letra)) continue;

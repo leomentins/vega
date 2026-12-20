@@ -60,6 +60,15 @@ const TABELA = [
   ["Conducao: T39 tentativa 2 ponta alheia", { "Conducao-Ponta-Alheia": "e".repeat(40) }, { tipo: "alheia", task: "T39", tentativa: 2, ponta: "e".repeat(40) }],
   ["Conducao: T39 tentativa 2 ponta alheia", { "Conducao-Ponta-Alheia": "eeeeeee" }, null],
   ["Conducao: T39 tentativa 2 ponta alheia", {}, null],
+  // Sessão corrigida (hotfix vega-sessao-da-marca): só com a task do subject e as duas sessões, diferentes.
+  [
+    "Conducao: T21 sessao corrigida",
+    { "Conducao-Task": "T21", "Conducao-Sessao-De": "session_A", "Conducao-Sessao-Para": "session_B", "Conducao-Corrige": "f".repeat(40) },
+    { tipo: "corrigida", task: "T21", de: "session_A", para: "session_B", corrige: "f".repeat(40) },
+  ],
+  ["Conducao: T21 sessao corrigida", { "Conducao-Task": "T22", "Conducao-Sessao-De": "session_A", "Conducao-Sessao-Para": "session_B" }, null],
+  ["Conducao: T21 sessao corrigida", { "Conducao-Task": "T21", "Conducao-Sessao-De": "session_A" }, null],
+  ["Conducao: T21 sessao corrigida", { "Conducao-Task": "T21", "Conducao-Sessao-De": "session_A", "Conducao-Sessao-Para": "session_A" }, null],
   // Não são marca: subject a mais ou a menos, ou `encerrada` sem o trailer que a confirma.
   ["Conducao: F1 autorizada ", {}, null],
   ["Conducao: F100 autorizada", {}, null],

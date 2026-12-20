@@ -3,13 +3,19 @@
  * medir-paradas.mjs — as paradas por task conduzida saem do registro de perguntas, contra a linha
  * de base (VEGA-39 T24, AC-VEGA39-8, D-VEGA39-9).
  *
- * `medir-paradas.mjs [--desde <AAAA-MM-DD|ISO>] [--ate <AAAA-MM-DD|ISO>] [--ciclo <id>]... [--pasta <log>] [--repo <dir>] [--json]`
+ * `medir-paradas.mjs [--desde <AAAA-MM-DD|ISO>] [--ate <AAAA-MM-DD|ISO>] [--ciclo <id>]... [--pasta <log>] [--repo <dir>] [--por-especie] [--json]`
  *
  * Parada = pergunta aberta no registro cujo `ponteiro` nasce da condução (`conducao:<motivo>:<id>` ou
  * `autorizar-ciclo:F<n>`). Task conduzida = task distinta que aparece como objeto no log da
  * condução (`<pasta>/<ciclo>.jsonl`). A janela é UTC, `[desde, ate)`, e vem declarada na saída.
  * O registro é lido por ciclo (`registro.ler({ ciclo })`), nunca inteiro: a leitura inteira trunca
- * nas 2.000 linhas mais novas e a conta saía pequena em silêncio (§2.2#25).
+ * nas 2.000 linhas mais novas e a conta saía pequena em silêncio (§2.2#25). Leitura que o registro
+ * declara `truncado` sai `ErroDeMedida` (VEGA-42 T2): contar menos sem dizer nunca é medida.
+ *
+ * `--por-especie` (VEGA-42 T2): abre, por espécie de pergunta (tipo do ponteiro, motivo e hash do título
+ * normalizado), quantas de item único com recomendação tiveram a recomendada seguida, o tempo de resposta
+ * (avulsas separadas das respondidas em lote: mesmo ciclo, mesmo minuto UTC) e o histórico de avisos da
+ * vigia. Nunca leva texto de pergunta; pergunta com `has_patient_data` diferente de `false` fica fora.
  *
  * Cada parada se separa por MOTIVO em `julgamento` (o operador decide algo que só ele decide),
  * `protocolo` (defeito do motor ou do ambiente que ele não conferiu: a pergunta não pedia
@@ -28,6 +34,7 @@
  *      da skill harness-pass) roda este arquivo com `--desde {desde14}`.
  *   2. `__tests__/medir-paradas.test.mjs` — registro e log de fixture, janela e contagem conhecidas.
  */
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -195,6 +202,135 @@ export function medirParadas({ aberturas, logs, desde = null, ate = null }) {
   };
 }
 
+// ── por espécie (VEGA-42 T2) ────────────────────────────────────────────────
+
+/** Título sem acento, minúsculo, com número e id colapsados: a mesma espécie volta com outro número de decisão. */
+export function tituloNormalizado(titulo) {
+  return String(titulo ?? "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/\b[a-z]*\d[a-z0-9-]*\b/g, "#")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const hashDe = (texto) => createHash("sha256").update(texto).digest("hex").slice(0, 12);
+
+/** Percentil por posto mais próximo (`p` em 0..1) de uma lista de números; vazio ⇒ null. */
+export function percentil(valores, p) {
+  if (valores.length === 0) return null;
+  const v = [...valores].sort((a, b) => a - b);
+  return v[Math.min(v.length - 1, Math.max(0, Math.ceil(p * v.length) - 1))];
+}
+
+const distribuicao = (minutos) => ({ n: minutos.length, p50: percentil(minutos, 0.5), p75: percentil(minutos, 0.75), p90: percentil(minutos, 0.9), max: percentil(minutos, 1) });
+
+const tipoDoPonteiro = (ponteiro) => {
+  const p = String(ponteiro ?? "");
+  if (!p) return "comum";
+  if (/^p-[0-9a-f]+$/.test(p)) return "ligada-a-pergunta";
+  return p.includes(":") ? p.split(":")[0] : "outro";
+};
+
+/**
+ * A letra que a resposta escolheu: `escolha` quando o registro a leu; senão o literal que é só uma letra
+ * (`a`, `12a`) ou `sim` (que aceita a recomendada). Qualquer outro literal (lote, texto) volta `null`:
+ * não se adivinha a escolha, conta-se à parte (`sem_leitura`). Só em memória: o literal nunca sai.
+ */
+export function escolhaDaResposta(resp) {
+  if (typeof resp?.escolha === "string" && resp.escolha) return resp.escolha;
+  const lit = String(resp?.resposta_literal ?? "").trim().toLowerCase();
+  if (lit === "sim") return "sim";
+  const m = /^(?:d?\d+)?\s*\(?([a-z])\)?$/.exec(lit);
+  return m ? m[1] : null;
+}
+
+const recomendadaDe = (ab, resp) => {
+  const item = ab.itens?.length === 1 ? ab.itens[0] : null;
+  return item?.recomendada ?? (ab.itens?.length === 1 ? ab.recomendada : null) ?? resp?.recomendada ?? null;
+};
+
+/**
+ * Por espécie, puro. `eventos`: abertura e resposta do registro (todos os ciclos lidos); `logs` como em
+ * `medirParadas`. Só conta pergunta com abertura na janela e `has_patient_data === false`; de item único e
+ * com recomendada, a taxa é `seguiram / com_recomendada` (seguiu = a escolha única igual à recomendada).
+ */
+export function medirPorEspecie({ eventos, logs = [], desde = null, ate = null }) {
+  const abertas = new Map();
+  const respostas = new Map();
+  for (const e of eventos) {
+    if (e?.evento === "abertura" && !abertas.has(e.pergunta_id)) abertas.set(e.pergunta_id, e);
+    else if (e?.evento === "resposta" && !respostas.has(e.pergunta_id)) respostas.set(e.pergunta_id, e);
+  }
+  let foraPorPaciente = 0;
+  const especies = new Map();
+  const respondidas = [];
+  for (const [id, ab] of abertas) {
+    if (!naJanela(ab.carimbo, desde, ate)) continue;
+    if (ab.has_patient_data !== false) {
+      foraPorPaciente += 1;
+      continue;
+    }
+    const resp = respostas.get(id) ?? null;
+    const motivos = motivosDoPonteiro(ab.ponteiro);
+    const chave = `${tipoDoPonteiro(ab.ponteiro)}|${motivos ? motivos.join(".") : "-"}|${hashDe(tituloNormalizado(ab.titulo))}`;
+    const e = especies.get(chave) ?? { tipo: tipoDoPonteiro(ab.ponteiro), motivo: motivos ? motivos.join(".") : null, titulo_hash: hashDe(tituloNormalizado(ab.titulo)), perguntas: 0, respondidas: 0, item_unico_com_recomendada: 0, recomendada_seguida: 0, sem_leitura: 0 };
+    especies.set(chave, e);
+    e.perguntas += 1;
+    if (resp) {
+      e.respondidas += 1;
+      const t0 = Date.parse(ab.carimbo ?? "");
+      const t1 = Date.parse(resp.carimbo ?? "");
+      if (!Number.isNaN(t0) && !Number.isNaN(t1) && t1 >= t0) respondidas.push({ ciclo: ab.ciclo ?? "", minuto: Math.floor(t1 / 60000), min: (t1 - t0) / 60000 });
+    }
+    const rec = ab.itens?.length === 1 ? recomendadaDe(ab, resp) : null;
+    if (rec && resp) {
+      e.item_unico_com_recomendada += 1;
+      const esc = resp.alternativa_livre ? null : escolhaDaResposta(resp);
+      if (esc === null && !resp.alternativa_livre) e.sem_leitura += 1;
+      else if (esc === rec || esc === "sim") e.recomendada_seguida += 1;
+    }
+  }
+  const lista = [...especies.values()]
+    .map((e) => ({ ...e, taxa_recomendada_seguida: e.item_unico_com_recomendada - e.sem_leitura === 0 ? null : e.recomendada_seguida / (e.item_unico_com_recomendada - e.sem_leitura) }))
+    .sort((a, b) => b.item_unico_com_recomendada - a.item_unico_com_recomendada || b.perguntas - a.perguntas || a.titulo_hash.localeCompare(b.titulo_hash));
+  // Lote: duas ou mais respostas do mesmo ciclo no mesmo minuto UTC.
+  const porMinuto = new Map();
+  for (const r of respondidas) porMinuto.set(`${r.ciclo}|${r.minuto}`, (porMinuto.get(`${r.ciclo}|${r.minuto}`) ?? 0) + 1);
+  const emLote = respondidas.filter((r) => porMinuto.get(`${r.ciclo}|${r.minuto}`) > 1).map((r) => r.min);
+  const avulsas = respondidas.filter((r) => porMinuto.get(`${r.ciclo}|${r.minuto}`) === 1).map((r) => r.min);
+
+  const avisosPorEstado = {};
+  const porCicloDia = new Map();
+  let avisos = 0;
+  let lembretes = 0;
+  for (const { ciclo, linhas } of logs) {
+    for (const l of linhas) {
+      if (l.linha !== "evento" || l.acao !== "aviso-da-vigia" || !naJanela(l.quando, desde, ate)) continue;
+      avisos += 1;
+      const estado = l.atributos?.estado ?? "desconhecido";
+      avisosPorEstado[estado] = (avisosPorEstado[estado] ?? 0) + 1;
+      if ((l.atributos?.vezes ?? 1) > 1) lembretes += 1;
+      const k = `${ciclo}|${l.atributos?.dia ?? String(l.quando).slice(0, 10)}`;
+      porCicloDia.set(k, (porCicloDia.get(k) ?? 0) + 1);
+    }
+  }
+  const diarios = [...porCicloDia.values()];
+  return {
+    perguntas_na_janela: [...abertas.values()].filter((a) => naJanela(a.carimbo, desde, ate)).length,
+    fora_por_dado_de_paciente: foraPorPaciente,
+    especies: lista,
+    total: {
+      item_unico_com_recomendada: lista.reduce((s, e) => s + e.item_unico_com_recomendada, 0),
+      recomendada_seguida: lista.reduce((s, e) => s + e.recomendada_seguida, 0),
+      sem_leitura: lista.reduce((s, e) => s + e.sem_leitura, 0),
+    },
+    tempo_de_resposta_min: { avulsas: distribuicao(avulsas), em_lote: distribuicao(emLote) },
+    avisos: { total: avisos, lembretes, por_estado: avisosPorEstado, por_ciclo_e_dia: distribuicao(diarios) },
+  };
+}
+
 const F = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(4));
 
 export function formatar(r) {
@@ -209,6 +345,17 @@ export function formatar(r) {
     ...Object.entries(r.por_motivo).map(([m, n]) => `  - ${m}: ${n}`),
     `contra_a_base: ${r.contra_a_base}`,
   ];
+  if (r.por_especie) {
+    const e = r.por_especie;
+    const d = (x) => `n ${x.n} · p50 ${x.p50 ?? "-"} · p75 ${x.p75 ?? "-"} · p90 ${x.p90 ?? "-"} · max ${x.max ?? "-"}`;
+    l.push(
+      `por_especie: ${e.especies.length} espécies · ${e.total.recomendada_seguida} de ${e.total.item_unico_com_recomendada} com a recomendada seguida (sem leitura da escolha: ${e.total.sem_leitura}) · ${e.fora_por_dado_de_paciente} fora por dado de paciente`,
+      ...e.especies.map((x) => `  - ${x.tipo}|${x.motivo ?? "-"}|${x.titulo_hash}: ${x.recomendada_seguida} de ${x.item_unico_com_recomendada} (perguntas ${x.perguntas})`),
+      `tempo_de_resposta_min avulsas: ${d(e.tempo_de_resposta_min.avulsas)}`,
+      `tempo_de_resposta_min em_lote: ${d(e.tempo_de_resposta_min.em_lote)}`,
+      `avisos: ${e.avisos.total} (lembretes ${e.avisos.lembretes}) · por ciclo e dia: ${d(e.avisos.por_ciclo_e_dia)}`,
+    );
+  }
   return l.join("\n");
 }
 
@@ -225,10 +372,11 @@ export function ciclosDoLog(pasta) {
  * Lê o registro por ciclo e o log, e mede. `lerEventos(ciclo)` = `async → { eventos, sem_registro, motivo }`
  * (o `registro.ler({ ciclo })` do comando da pergunta).
  */
-export async function medir({ lerEventos, pasta, ciclos = null, desde = null, ate = null }) {
+export async function medir({ lerEventos, pasta, ciclos = null, desde = null, ate = null, porEspecie = false }) {
   const lista = ciclos?.length ? ciclos : ciclosDoLog(pasta);
   if (lista.length === 0) throw new ErroDeMedida(`nenhum ciclo no log da condução (${pasta})`);
   const aberturas = [];
+  const todos = [];
   const logs = [];
   for (const ciclo of lista) {
     let lido;
@@ -238,19 +386,27 @@ export async function medir({ lerEventos, pasta, ciclos = null, desde = null, at
       throw new ErroDeMedida(`registro de perguntas ilegível (${ciclo}): ${e?.message ?? String(e)}`);
     }
     if (lido?.sem_registro) throw new ErroDeMedida(`registro de perguntas fora do ar (${ciclo}): ${lido.motivo ?? "sem_registro"}`);
-    for (const e of lido?.eventos ?? []) if (e?.evento === "abertura") aberturas.push(e);
+    // Leitura cortada no teto conta menos em silêncio: erro nomeado (débito debito-vega-o-medidor-de-paradas-ignora-registro-truncado).
+    if (lido?.truncado) throw new ErroDeMedida(`registro de perguntas truncado (${ciclo}): a leitura passou do teto de linhas e a conta sairia menor; medida recusada`);
+    if (!Array.isArray(lido?.eventos)) throw new ErroDeMedida(`registro de perguntas sem lista de eventos (${ciclo}): medida recusada`);
+    for (const e of lido.eventos) {
+      todos.push(e);
+      if (e?.evento === "abertura") aberturas.push(e);
+    }
     logs.push({ ciclo, linhas: lerLog(path.join(pasta, `${ciclo}.jsonl`)) });
   }
-  return medirParadas({ aberturas, logs, desde, ate });
+  const r = medirParadas({ aberturas, logs, desde, ate });
+  return porEspecie ? { ...r, por_especie: medirPorEspecie({ eventos: todos, logs, desde, ate }) } : r;
 }
 
-const USO = "uso: medir-paradas.mjs [--desde <AAAA-MM-DD>] [--ate <AAAA-MM-DD>] [--ciclo <id>]... [--pasta <log>] [--repo <dir>] [--json]\n";
+const USO = "uso: medir-paradas.mjs [--desde <AAAA-MM-DD>] [--ate <AAAA-MM-DD>] [--ciclo <id>]... [--pasta <log>] [--repo <dir>] [--por-especie] [--json]\n";
 
 export function parsear(argv) {
   const o = { json: false, ciclos: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--json") o.json = true;
+    else if (a === "--por-especie") o.porEspecie = true;
     else if (["--desde", "--ate", "--ciclo", "--pasta", "--repo"].includes(a)) {
       const v = argv[++i];
       if (v === undefined || v.startsWith("--")) return { erro: `${a} exige valor` };
@@ -283,6 +439,7 @@ export async function principal(argv, { stdout = process.stdout, stderr = proces
       ciclos: o.ciclos,
       desde: instante(o.desde, "--desde"),
       ate: instante(o.ate, "--ate"),
+      porEspecie: o.porEspecie === true,
     });
     stdout.write(`${o.json ? JSON.stringify(r, null, 2) : formatar(r)}\n`);
     return 0;

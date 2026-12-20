@@ -307,6 +307,108 @@ test("C24 contraprova: merge de ramo que nao e o main segue recusado, e merge do
   a.pergunta("merge-do-main-exige-fast-forward", "trazer", "T2", "--tentativa", "1");
 });
 
+// ── 4b. merge de origin/main feito pela condução no ramo do ciclo ────────────
+// Hotfix conducao-merge-de-main (ATRM-64 T24, 17/12/2026): a condutora mesclou o main no ramo do ciclo
+// depois do `abrir`, e a operária partiu desse ramo. Antes do conserto: `faixa-fora-do-marcador`.
+
+/** A condução mescla o main no ramo do ciclo e empurra; a filha traz o ramo para a tentativa. */
+function conducaoMesclaMain(a, arquivosDoMain) {
+  const doMain = a.mainAnda(arquivosDoMain);
+  a.g("fetch", "-q", "origin", "main");
+  a.g("merge", "-q", "--no-edit", "FETCH_HEAD");
+  a.g("push", "-q", "origin", "ciclo-teste");
+  return { doMain, mergeDoCiclo: a.g("rev-parse", "HEAD") };
+}
+
+test("merge de main no ramo do ciclo durante a task: trazer aceita por fast-forward, e o diff da filha segue conferido", (t) => {
+  const a = ambiente(t);
+  a.autorizar();
+  a.abrir("T1");
+  a.filhaParte("T1", 1);
+  a.filhaCommita("T1", { "src/t1.mjs": "1\n", "fora.txt": "fora dos Outputs\n" });
+  const { doMain, mergeDoCiclo } = conducaoMesclaMain(a, { ".claude/rules/nova.md": "regra do main\n", "outro.txt": "do main\n" });
+  a.f("fetch", "-q", "origin", "ciclo-teste");
+  a.f("merge", "-q", "--no-edit", "FETCH_HEAD");
+  const ponta = a.filhaEmpurra("T1", 1);
+  const s = a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "s1");
+  assert.equal(s.acao, "trazida");
+  assert.equal(s.modo, "fast-forward");
+  assert.equal(a.g("rev-parse", "HEAD"), ponta);
+  assert.equal(a.g("merge-base", "--is-ancestor", mergeDoCiclo, "HEAD"), "");
+  assert.equal(a.g("merge-base", "--is-ancestor", doMain, "HEAD"), "");
+  // O que veio do main sai do diff; o que a filha pôs fora dos Outputs segue no relato.
+  assert.deepEqual(s.foraDosOutputs, ["fora.txt"]);
+});
+
+test("merge de main no ramo do ciclo, contraprova: merge de ramo alheio segue recusado", (t) => {
+  const a = ambiente(t, { tasks: [task("T1"), task("T2")] });
+  a.autorizar();
+  a.abrir("T1");
+  a.abrir("T2");
+  // T1: a filha mescla um ramo que não é o main nem o ramo do ciclo.
+  a.f("checkout", "-q", "-b", "alheio", "origin/main");
+  a.filhaCommita("T1", { "alheio.txt": "x\n" });
+  a.f("push", "-q", "origin", "alheio");
+  a.filhaParte("T1", 1);
+  a.filhaCommita("T1", { "src/t1.mjs": "1\n" });
+  a.f("merge", "-q", "--no-edit", "alheio");
+  a.filhaEmpurra("T1", 1);
+  a.pergunta("faixa-fora-do-marcador", "trazer", "T1", "--tentativa", "1");
+});
+
+// ── 4c. merge do PRÓPRIO ramo do ciclo no trabalho da operária ───────────────
+// Hotfix conducao-merge-do-proprio-ramo (ATRM-64 T16, 18/12/2026): o ramo andou (trabalho de outra task já
+// trazido), a operária o mesclou para resolver conflito. Antes: `faixa-fora-do-marcador`.
+
+test("merge do próprio ramo do ciclo no trabalho da filha: trazer aceita por fast-forward, e o diff líquido segue conferido", (t) => {
+  const a = ambiente(t, { tasks: [task("T1"), task("T2")] });
+  a.autorizar();
+  a.abrir("T1");
+  a.filhaParte("T1", 1);
+  a.filhaCommita("T1", { "src/t1.mjs": "1\n", "fora.txt": "fora dos Outputs\n" });
+  // O ramo anda: commit de outra task, já trazido pela condução (com marca da condução no assunto).
+  escreverEm(a.maestra, { "src/t2.mjs": "2\n" });
+  a.g("add", "-A");
+  a.g("commit", "-q", "-m", "Conducao: T2 trazida");
+  a.g("push", "-q", "origin", "ciclo-teste");
+  a.f("fetch", "-q", "origin", "ciclo-teste");
+  a.f("merge", "-q", "--no-edit", "FETCH_HEAD");
+  const ponta = a.filhaEmpurra("T1", 1);
+  const s = a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "s1");
+  assert.equal(s.acao, "trazida");
+  assert.equal(s.modo, "fast-forward");
+  assert.equal(a.g("rev-parse", "HEAD"), ponta);
+  // O trabalho da T2 não conta como da T1; o que a T1 pôs fora dos Outputs segue no relato.
+  assert.deepEqual(s.foraDosOutputs, ["fora.txt"]);
+});
+
+test("merge do próprio ramo, contraprova: ramo alheio junto, ou o ramo adiante da ponta, seguem parando", (t) => {
+  const a = ambiente(t, { tasks: [task("T1"), task("T2")] });
+  a.autorizar();
+  a.abrir("T1");
+  a.abrir("T2");
+  // T1: além do próprio ramo, a filha mescla um ramo alheio.
+  a.f("checkout", "-q", "-b", "alheio", "origin/main");
+  a.filhaCommita("T1", { "alheio.txt": "x\n" });
+  a.f("push", "-q", "origin", "alheio");
+  a.filhaParte("T1", 1);
+  a.filhaCommita("T1", { "src/t1.mjs": "1\n" });
+  a.f("merge", "-q", "--no-edit", "alheio");
+  a.filhaEmpurra("T1", 1);
+  a.pergunta("faixa-fora-do-marcador", "trazer", "T1", "--tentativa", "1");
+
+  // T2: o ramo anda depois da mescla da filha ⇒ sem avanço rápido, diz o remédio em vez de cereja com merge.
+  a.filhaParte("T2", 1);
+  a.filhaCommita("T2", { "src/t2.mjs": "2\n" });
+  a.g("commit", "-q", "--allow-empty", "-m", "o ramo anda 1");
+  a.g("push", "-q", "origin", "ciclo-teste");
+  a.f("fetch", "-q", "origin", "ciclo-teste");
+  a.f("merge", "-q", "--no-edit", "FETCH_HEAD");
+  a.filhaEmpurra("T2", 1);
+  a.g("commit", "-q", "--allow-empty", "-m", "o ramo anda 2");
+  a.pergunta("merge-do-proprio-ramo-sem-avanco", "trazer", "T2", "--tentativa", "1");
+});
+
 // ── 5. abrir confere o modo da maestra ───────────────────────────────────────
 
 test("P19: abrir exige --modo-maestra auto; outro modo pergunta sem gravar nada", (t) => {

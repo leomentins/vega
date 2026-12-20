@@ -180,7 +180,7 @@ function ajudantes(raiz) {
   const autorizar = () => ok("autorizar-ciclo", "F1", "--sim", "sim, pode tocar a F1", "--pergunta", "p-00000000000000a1");
   const abrir = (tk, n = 1, nonce = `nonce${tk}${n}`) => ok("abrir", tk, "--tentativa", String(n), "--nonce", nonce, "--modo-maestra", "auto");
   const proximo = (entrada = {}) => {
-    const r = cli("proximo", "--entrada", JSON.stringify(entrada));
+    const r = cli("proximo", "--entrada", JSON.stringify(entrada), "--consertos", '{"entrada-invalida":99,"trazida-sem-conferencia":99}');
     assert.equal(r.status, 0, r.stderr);
     return r.saida;
   };
@@ -498,15 +498,17 @@ test("trazer recusa faixa com marca da conducao escrita pela filha", (t) => {
   assert.ok(a.noOrigin(ref));
 });
 
-test("trazer em conflito aborta o cherry-pick e pergunta", (t) => {
+test("trazer em conflito aborta o cherry-pick e reabre a task", (t) => {
   const a = ambiente(t, TRES_ABERTAS);
   a.filhaTrabalha("T1", 1, [{ "src/comum.mjs": "export const v = 'T1';\n" }]);
   a.filhaTrabalha("T2", 1, [{ "src/comum.mjs": "export const v = 'T2';\n" }]);
   a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "s1");
   const head = a.g("rev-parse", "HEAD");
-  const p = a.pergunta("conflito", "trazer", "T2", "--tentativa", "1", "--sessao", "s2");
+  const p = a.ok("trazer", "T2", "--tentativa", "1", "--sessao", "s2");
+  assert.equal(p.acao, "conflito-reabre", JSON.stringify(p));
   assert.equal(p.abortado, true);
-  assert.equal(a.g("rev-parse", "HEAD"), head);
+  assert.equal(a.g("rev-parse", "HEAD^"), head, "só a marca da falha entrou no ramo");
+  assert.equal(a.g("log", "-1", "--format=%s"), "Conducao: T2 tentativa 1 falhou");
   assert.equal(a.g("status", "--porcelain"), "");
   assert.equal(existsSync(path.join(a.maestra, ".git", "CHERRY_PICK_HEAD")), false);
   assert.ok(a.noOrigin(a.refTentativa("T2", 1)), "tentativa em conflito segue de pé");

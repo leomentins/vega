@@ -39,7 +39,8 @@ test("a condutora nova e o fechamento apontam o plugin pela árvore da sessão",
   assert.ok(conduzida.includes(`node ${naArvore("/arv/do/ciclo")}/scripts/conducao/conducao.mjs`));
   const fecha = textoDoFechamento({ ciclo: "X-1", repo: "/arv/do/ciclo", sessao: "s", conduzidas: ["F1"], exigirEncerramentos: ["F1"], fechamento: "/close-cycle" });
   assert.ok(!fecha.includes(AQUI));
-  assert.ok(fecha.includes(`${naArvore("/arv/do/ciclo")}/scripts/conducao/conducao.mjs auditar`));
+  // A auditoria roda pela árvore da sessão de fechamento, que traz o ramo (hotfix fechamento-audita-a-propria-arvore).
+  assert.ok(fecha.includes(`${naArvore("<árvore>")}/scripts/conducao/conducao.mjs auditar --repo <árvore>`));
 });
 
 test("a herdeira da maestra usa o plugin da árvore dela", () => {

@@ -356,7 +356,7 @@ test("todo registro de hook do índice, e todo despachante que ele roda, seguem 
   const plugin = path.resolve(AQUI, "../../..");
   // Fora de um git, sem pular: o registro do próprio plugin, lido do disco.
   const arquivos = raiz
-    ? execFileSync("git", ["ls-files", "-z"], { cwd: raiz, encoding: "utf8" }).split("\0").filter(Boolean)
+    ? execFileSync("git", ["ls-files", "-z"], { cwd: raiz, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean)
     : [path.relative(path.dirname(plugin), path.join(plugin, "hooks", "hooks.json")).split(path.sep).join("/")];
   const base = raiz ?? path.dirname(plugin);
   const registros = arquivos.filter((f) => REGISTRO_RE.test(f));

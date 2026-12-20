@@ -141,7 +141,7 @@ function ambiente(t) {
     assert.equal(r.status, 0, `${args.join(" ")} → ${r.status}\n${r.stderr}\n${r.linhas.join("\n")}`);
     return r.saida;
   };
-  const proximo = (entrada = {}) => ok("proximo", "--entrada", JSON.stringify(entrada));
+  const proximo = (entrada = {}) => ok("proximo", "--entrada", JSON.stringify(entrada), "--consertos", '{"entrada-invalida":99,"trazida-sem-conferencia":99}');
   /** A filha faz o trabalho e empurra a referência da tentativa; devolve o sha8 avisado. */
   const trabalho = (tk, n) => {
     const ref = `refs/conducao/${CICLO}/${tk}/${n}`;
@@ -271,8 +271,8 @@ test("entrada: `perguntasAbertas` com forma errada para (`entrada-invalida`)", (
   for (const ruim of [
     { perguntasAbertas: "T1" },
     ...["task", "tentativa", "motivo", "abertaEm"].map((k) => ({ perguntasAbertas: [sem(k)] })),
-    { perguntasAbertas: [{ ...certa, motivo: "conferencia-operador" }] },
-    { perguntasAbertas: [{ ...certa, motivo: "prazo-vencido" }] },
+    { perguntasAbertas: [{ ...certa, motivo: "Conferencia Operador" }] },
+    { perguntasAbertas: [{ ...certa, motivo: "plano-divergente" }] },
     { perguntasAbertas: [{ ...certa, abertaEm: "ontem" }] },
     { perguntasAbertas: [{ ...certa, respondidaEm: "2026-11-28T03:00:00Z" }] },
   ]) {

@@ -250,8 +250,8 @@ function paraPedido(criar, entrada, perguntar) {
       fase: criar.fase,
       detalhe: "em 3 níveis a maestra responde à condutora que pediu: some sessaoMaestra (o id desta sessão) à entrada e chame o proximo de novo",
     });
-  // O pedinte é a própria maestra: o arquivar-anterior da herdeira arquivaria a maestra (medido no VEGA-40).
-  if (tipo === "herdeira" && de === maestra)
+  // O pedinte é a própria maestra: o arquivar-anterior da herdeira arquivaria a maestra (medido no VEGA-40); o texto do fechamento também manda arquivar a condutora anterior (ATRM-64, 18/12/2026).
+  if (de && de === maestra)
     return perguntar({
       acao: "perguntar",
       nonce: criar.nonce,
@@ -354,7 +354,7 @@ export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce
     };
   if (criar.tipo === "herdeira" && !criar.de)
     return perguntar({ acao: "perguntar", ...base, motivo: "pedido-sem-pedinte", detalhe: "o pedido de herdeira não diz qual condutora pediu: sem ela não há a quem responder; a condutora refaz o pedido com sessaoMaestra" });
-  if (criar.tipo === "herdeira" && criar.de === sessao)
+  if (criar.de && criar.de === sessao)
     return perguntar({ acao: "perguntar", ...base, motivo: "pedinte-e-maestra", detalhe: "o pedido de herdeira traz como pedinte a própria maestra: arquivar a anterior a arquivaria; a condutora refaz o pedido com o id dela em sessaoMaestra" });
   if (l.depth + 2 > l.limit)
     return perguntar({

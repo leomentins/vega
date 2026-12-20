@@ -51,7 +51,7 @@ export function lerLista(texto) {
 
 /** Arquivos que o git vê (rastreados e novos não ignorados), relativos à raiz. */
 function arquivosDaArvore(raiz) {
-  const saida = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: raiz, encoding: "utf8" });
+  const saida = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: raiz, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return saida.split("\0").filter(Boolean).filter((f) => existsSync(path.join(raiz, f)));
 }
 

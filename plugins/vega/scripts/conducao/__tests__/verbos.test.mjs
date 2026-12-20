@@ -339,3 +339,16 @@ test("carimbosDaFaixa: só carimbo acrescentado ou alterado nos dois destinos; o
   assert.equal(tr["Conducao-Rodada"], "carimbo");
   assert.equal(tr["Conducao-Rodada-Approval"], "2");
 });
+
+test("mergesDoProprioRamo: pais no ramo atual (ou no main, com um no ramo) passam; pai alheio não; commit avulso fica fora", () => {
+  const base = { merges: ["mg"], commitsDoMerge: () => ["c8"], paiNoMain: () => false };
+  const ok = v.mergesDoProprioRamo({ ...base, paisDoMerge: () => ["H"], paiNoRamo: (p) => p === "H" });
+  assert.deepEqual([...ok].sort(), ["c8", "mg"]);
+  assert.equal(v.mergesDoProprioRamo({ ...base, paisDoMerge: () => ["X"], paiNoRamo: () => false }).size, 0);
+  assert.equal(v.mergesDoProprioRamo({ ...base, paisDoMerge: () => ["H", "X"], paiNoRamo: (p) => p === "H" }).size, 0);
+  assert.equal(v.mergesDoProprioRamo({ ...base, paiNoMain: () => true, paisDoMerge: () => ["M"], paiNoRamo: () => false }).size, 0, "só main é o caso do #1113");
+  // conferirFaixa: o aceito sai de fora/marca; commit avulso segue.
+  const comum = { base: BASE, faixa: ["c1", "mg", "c8", "x"], caminho: new Set(["c1"]), merges: ["mg"], noMain: new Set(), doMain: null, erroMain: null, paisDoMerge: () => ["H"], paiNoMain: () => false, comMarca: () => new Set(["c8"]), subjectDe: () => "Conducao: T2" };
+  assert.equal(v.conferirFaixa({ ...comum, doProprioRamo: ok }).fora?.[0], "x");
+  assert.equal(v.conferirFaixa({ ...comum, faixa: ["c1", "mg", "c8"], doProprioRamo: ok }), null);
+});

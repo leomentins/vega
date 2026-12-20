@@ -133,6 +133,12 @@ export function avisosNoDia(linhas, agora) {
   return eventos(linhas).filter((l) => l.acao === ACAO_AVISO && !ehAvisoDePergunta(l) && diaBrt(l.quando) === dia).length;
 }
 
+/** Avisos da vigia (queda e pergunta) no dia `America/Sao_Paulo` de `agora`, somados todos os ciclos: o teto do operador. */
+export function avisosDoOperadorNoDia(linhas, agora) {
+  const dia = diaBrt(agora);
+  return eventos(linhas).filter((l) => l.acao === ACAO_AVISO && diaBrt(l.quando) === dia).length;
+}
+
 /** Avisos de pergunta aberta no dia `America/Sao_Paulo` de `agora` — o teto próprio deles. */
 export function avisosDePerguntaNoDia(linhas, agora) {
   const dia = diaBrt(agora);
@@ -195,7 +201,7 @@ export function perguntaAberta(linhas) {
  * (padrão: as do ciclo) é onde o teto do dia conta — a vigia de fora passa as
  * de todos os ciclos, porque o teto é do operador, não do ciclo.
  */
-export function decidir({ linhas, agora, todasAsLinhas = linhas }, botoes = BOTOES) {
+export function decidir({ linhas, agora, todasAsLinhas = linhas, respondidas = null }, botoes = BOTOES) {
   const t = ms(agora);
   if (Number.isNaN(t)) throw new Error(`agora ilegível: ${agora}`);
   const vida = ultimaVida(linhas);
@@ -204,7 +210,13 @@ export function decidir({ linhas, agora, todasAsLinhas = linhas }, botoes = BOTO
   const desde = ms(vida.quando);
   const base = { estado, vida: vida.chave, vidaEm: vida.quando, despertador: vida.atributos.despertador ?? null };
   const depois = eventos(linhas).filter((l) => ms(l.quando) > desde);
-  if (estado === "pergunta" || depois.some((l) => ABRE_PERGUNTA.has(l.acao) || l.acao === EVENTO_PERGUNTA)) return decidirPergunta({ base, linhas, t, agora }, botoes);
+  if (estado === "pergunta" || depois.some((l) => ABRE_PERGUNTA.has(l.acao) || l.acao === EVENTO_PERGUNTA)) {
+    // A resposta gravada no registro fecha a espera, qualquer que seja o estado do último `vida`.
+    const fechada = perguntaRespondida(linhas, respondidas);
+    if (!fechada) return decidirPergunta({ base, linhas, t, agora, todasAsLinhas }, botoes);
+    // Sem prazo próprio (`pergunta`), não há queda a medir; nos outros estados a queda segue pelo prazo do `vida`.
+    if (estado === "pergunta") return { ...base, situacao: "vivo", avisar: false, motivo: "pergunta-respondida", pergunta: fechada.ref, respondida: true };
+  }
 
   const prazoMin = prazoDoEstado(estado, botoes);
   const silencioMin = (t - desde) / 60_000;
@@ -220,17 +232,40 @@ export function decidir({ linhas, agora, todasAsLinhas = linhas }, botoes = BOTO
   if (t < ms(proximoEm)) return { ...queda, avisar: false, motivo: "dobra-do-aviso" };
   const noDia = avisosNoDia(todasAsLinhas, agora);
   if (noDia >= botoes.tetoAvisosPorDia) return { ...queda, avisar: false, motivo: "teto-do-dia", avisosNoDia: noDia, teto: botoes.tetoAvisosPorDia };
+  const doOperador = avisosDoOperadorNoDia(todasAsLinhas, agora);
+  if (doOperador >= botoes.tetoAvisosPorOperadorPorDia) return { ...queda, avisar: false, motivo: "teto-do-operador", avisosNoDia: doOperador, teto: botoes.tetoAvisosPorOperadorPorDia };
   return { ...queda, avisar: true, avisosNoDia: noDia, teto: botoes.tetoAvisosPorDia };
 }
 
+/**
+ * A pergunta aberta cuja resposta já está gravada no registro: `respondidas` é o conjunto de ids de
+ * decisão (`d-<hex>`) com resposta, lido pelo chamador (a vigia de fora lê o registro). Compara o id
+ * de qualquer pergunta registrada da espera atual, não só o da última: a reemissão com nonce novo
+ * troca o id e a resposta gravada na primeira continua valendo (a identidade é a mesma).
+ */
+export function perguntaRespondida(linhas, respondidas) {
+  if (!respondidas || respondidas.size === 0) return null;
+  const p = perguntaAberta(linhas);
+  if (!p) return null;
+  const ids = eventos(linhas)
+    .filter((l) => l.acao === EVENTO_PERGUNTA && PADRAO_DECISAO.test(l.atributos?.decisao ?? "") && identidadeDaPergunta(l) === p.ref)
+    .map((l) => l.atributos.decisao);
+  return ids.some((d) => respondidas.has(d)) ? p : null;
+}
+
 /** Pergunta aberta: o primeiro aviso na hora, o lembrete depois de `lembretePerguntaMin`, dobrando. */
-function decidirPergunta({ base, linhas, t, agora }, botoes) {
+function decidirPergunta({ base, linhas, t, agora, todasAsLinhas = linhas }, botoes) {
   const p = perguntaAberta(linhas);
   const espera = { ...base, situacao: "esperando-operador" };
   if (!p) return { ...espera, avisar: false, motivo: "pergunta-aberta" };
   const vezes = p.avisos.length;
   const silencioMin = Math.max(0, (t - ms(p.desde)) / 60_000);
   const pergunta = { ...espera, pergunta: p.ref, perguntaEm: p.desde, perguntaLinha: p.linha, silencioMin, vezes };
+  // Carência: o primeiro aviso só soa se a pergunta seguir aberta depois dela (medida em `botoes.mjs`).
+  if (!vezes && silencioMin < botoes.carenciaPerguntaMin) {
+    const avisarEm = new Date(ms(p.desde) + botoes.carenciaPerguntaMin * 60_000).toISOString();
+    return { ...pergunta, avisar: false, motivo: "carencia-da-pergunta", carenciaMin: botoes.carenciaPerguntaMin, proximoAvisoEm: avisarEm };
+  }
   if (vezes) {
     const intervaloMin = botoes.lembretePerguntaMin * botoes.dobraDoAviso ** (vezes - 1);
     const proximoEm = new Date(ms(p.avisos[vezes - 1].quando) + intervaloMin * 60_000).toISOString();
@@ -239,7 +274,36 @@ function decidirPergunta({ base, linhas, t, agora }, botoes) {
   // Teto por ciclo: pergunta em laço num ciclo não cala a de outro.
   const noDia = avisosDePerguntaNoDia(linhas, agora);
   if (noDia >= botoes.tetoAvisosPerguntaPorDia) return { ...pergunta, avisar: false, motivo: "teto-da-pergunta", avisosNoDia: noDia, teto: botoes.tetoAvisosPerguntaPorDia };
-  return { ...pergunta, avisar: true, motivo: "pergunta-aberta", avisosNoDia: noDia, teto: botoes.tetoAvisosPerguntaPorDia };
+  const doOperador = avisosDoOperadorNoDia(todasAsLinhas, agora);
+  if (doOperador >= botoes.tetoAvisosPorOperadorPorDia) return { ...pergunta, avisar: false, motivo: "teto-do-operador", avisosNoDia: doOperador, teto: botoes.tetoAvisosPorOperadorPorDia };
+  return { ...pergunta, avisar: true, motivo: "pergunta-aberta", avisosNoDia: noDia, teto: botoes.tetoAvisosPerguntaPorDia, prioridade: prioridadeDaPergunta(p, vezes, botoes) };
+}
+
+/**
+ * Prioridade do aviso pela espécie: o lembrete (pergunta já avisada) desce; a pergunta registrada sem
+ * task para a fase inteira e soa acima da que para uma task. Sem registro (`perguntar` ou `vida`), vale a da task.
+ */
+export function prioridadeDaPergunta(p, vezes, botoes = BOTOES) {
+  if (vezes > 0) return botoes.prioridadeLembrete;
+  const registrada = p.linha?.acao === EVENTO_PERGUNTA;
+  const temTask = (p.linha?.objetos ?? []).some((o) => o?.tipo === "task");
+  return registrada && !temTask ? botoes.prioridadePerguntaDaFase : botoes.prioridadePerguntaDaTask;
+}
+
+/**
+ * Agrupa as perguntas que vão avisar na mesma passada: a abertura de cada uma cai dentro de
+ * `janelaAgrupamentoPerguntaMin` da primeira do grupo. Recebe `[{ ciclo, perguntaEm }]` e devolve
+ * grupos de ciclos, o primeiro de cada grupo a mais antiga. Só ciclo e instante: nenhum texto passa.
+ */
+export function agruparPerguntas(candidatas, botoes = BOTOES) {
+  const ordem = [...candidatas].sort((a, b) => ms(a.perguntaEm) - ms(b.perguntaEm) || (a.ciclo < b.ciclo ? -1 : 1));
+  const grupos = [];
+  for (const c of ordem) {
+    const g = grupos[grupos.length - 1];
+    if (g && ms(c.perguntaEm) - ms(g[0].perguntaEm) <= botoes.janelaAgrupamentoPerguntaMin * 60_000) g.push(c);
+    else grupos.push([c]);
+  }
+  return grupos.map((g) => g.map((c) => c.ciclo));
 }
 
 /** Saídas de log de uma decisão: as da queda, ou o `aviso-da-vigia` da pergunta quando `avisar`. */
@@ -279,9 +343,9 @@ export function registrarChecagem({ ciclo, decisao, agora, pastaDoLog }) {
  * ciclo (o `aviso-da-vigia` só com `avisar`, que é quem manda o aviso de
  * fato — T22) e uma linha de checagem no log da vigia.
  */
-export function checar({ ciclo, agora, pastaDoLog, avisar = false, todasAsLinhas }, botoes = BOTOES) {
+export function checar({ ciclo, agora, pastaDoLog, avisar = false, todasAsLinhas, respondidas = null }, botoes = BOTOES) {
   const linhas = logEventos.lerLog(logEventos.arquivoDoLog(ciclo, pastaDoLog));
-  const d = decidir({ linhas, agora, todasAsLinhas: todasAsLinhas ?? linhas }, botoes);
+  const d = decidir({ linhas, agora, todasAsLinhas: todasAsLinhas ?? linhas, respondidas }, botoes);
   const decisao = avisar ? d : { ...d, avisar: false, ...(d.avisar ? { motivo: "sem-avisar" } : {}) };
   for (const s of eventosDaDecisao(ciclo, decisao, agora)) logEventos.registrar(s, { procedencia: "observado", quando: agora, pasta: pastaDoLog });
   registrarChecagem({ ciclo, decisao, agora, pastaDoLog });

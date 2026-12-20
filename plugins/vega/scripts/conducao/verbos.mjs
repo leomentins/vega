@@ -358,6 +358,21 @@ export function conferirPonta({ base, ponta, marcador, shaAvisado, descende }) {
 }
 
 /**
+ * A tentativa refeita sobre a cópia do ramo (T36, D-VEGA42-24): a operária buscou a cópia, refez os commits
+ * dela por rebase e o marcador da tentativa (commit vazio) veio junto, com sha novo. O marcador refeito é o
+ * primeiro commit da faixa sobre a base comum com o HEAD (`base`): filho único dela, de árvore igual à do pai e
+ * com o subject `Conducao: abrir T<k> tentativa <n> nonce <x>` da própria tentativa; e a base descende do pai do
+ * marcador original (ou é ele): só avança, nunca recua. Qualquer outra forma ⇒ null, e a ponta que não descende
+ * do marcador original pergunta como antes. `primeiro` e `baseDescendeDoPai` vêm da casca.
+ */
+export function marcadorRefeito({ task, tentativa, nonce, base, primeiro, baseDescendeDoPai }) {
+  if (!primeiro || baseDescendeDoPai !== true) return null;
+  if (primeiro.pais.length !== 1 || primeiro.pais[0] !== base) return null;
+  if (!primeiro.arvore || primeiro.arvore !== primeiro.arvoreDoPai) return null;
+  return primeiro.subject === `Conducao: abrir ${task} tentativa ${tentativa} nonce ${nonce}` ? primeiro.sha : null;
+}
+
+/**
  * O main só é buscado quando a faixa tem merge ou commit de fora do caminho
  * do marcador; a falha da busca vai junto da recusa, para rede caída não
  * parecer culpa da filha.
@@ -386,31 +401,93 @@ export function precisaDoMain({ faixa, caminho, merges }) {
  * do main: true/false/null), `comMarca()` (Set dos commits com linha
  * `Conducao: `), `subjectDe(c)`.
  */
-export function conferirFaixa({ base, faixa, caminho, merges, noMain, doMain, erroMain, paisDoMerge, paiNoMain, comMarca, subjectDe, alheia = null }) {
+export function conferirFaixa({ base, faixa, caminho, merges, noMain, doMain, erroMain, paisDoMerge, paiNoMain, comMarca, subjectDe, alheia = null, mainNoCiclo = new Set(), doProprioRamo = new Set() }) {
   const extra = erroMain ? { erroMain } : {};
+  // Merge de origin/main no ramo do ciclo durante a task, em regra feito pela condução (hotfix conducao-merge-de-main,
+  // caso ATRM-64 T24, 17/12/2026): `mainNoCiclo` (de `mergesDoMainNoCiclo`) é aceito fora do caminho do
+  // marcador e como pai de merge. Ele mesmo não é merge alheio: o primeiro pai é o ramo de antes da task,
+  // os outros estão no main. A marca da condução e o diff seguem conferidos.
+  // Merge do PRÓPRIO ramo do ciclo no trabalho da operária (hotfix conducao-merge-do-proprio-ramo, caso ATRM-64 T16,
+  // 18/12/2026): `doProprioRamo` (de `mergesDoProprioRamo` + os commits que só entram por ele) é o trabalho que a
+  // condução já trouxe. Aceito fora do caminho do marcador e como pai de merge; a marca da condução dele é do ramo.
+  const doCiclo = (c) => mainNoCiclo.has(c) || doProprioRamo.has(c);
   // Ponta de outro ramo (D48a do ATRM-61): `alheia` só chega quando o plano da task nomeia a ponta e o
   // `--aprovado` confere com a ponta da tentativa. O que vem dela (`alheia.contem`) é aceito fora do
   // caminho do marcador, como pai de merge e com marca da condução: a marca é do outro ciclo, e a
   // leitura deste a descarta pela marca `ponta alheia` que o `trazer` grava (`shasAlheios`).
   const daAlheia = (c) => alheia !== null && alheia.contem(c) === true;
-  const fora = faixa.filter((c) => !caminho.has(c) && !noMain.has(c) && !daAlheia(c));
+  const fora = faixa.filter((c) => !caminho.has(c) && !noMain.has(c) && !daAlheia(c) && !doCiclo(c));
   if (fora.length) return perguntar("faixa-fora-do-marcador", { ...base, fora, ...extra });
-  const paiAceito = (p) => daAlheia(p) || (Boolean(doMain) && paiNoMain(p) === true);
-  const mergeAlheio = merges.filter((m) => !daAlheia(m) && (!(doMain || alheia) || paisDoMerge(m).some((p) => !paiAceito(p))));
+  const paiAceito = (p) => daAlheia(p) || doCiclo(p) || (Boolean(doMain) && paiNoMain(p) === true);
+  const mergeAlheio = merges.filter((m) => !daAlheia(m) && !doCiclo(m) && (!(doMain || alheia) || paisDoMerge(m).some((p) => !paiAceito(p))));
   if (mergeAlheio.length) return perguntar("faixa-com-merge", { ...base, merges: mergeAlheio, ...extra });
   const marcados = comMarca();
-  const marcas = faixa.filter((c) => marcados.has(c) && !daAlheia(c) && (!noMain.has(c) || /^Conducao: /.test(subjectDe(c))));
+  const marcas = faixa.filter((c) => marcados.has(c) && !daAlheia(c) && !doProprioRamo.has(c) && (!noMain.has(c) || /^Conducao: /.test(subjectDe(c))));
   if (marcas.length) return perguntar("faixa-com-marca-da-conducao", { ...base, marcas });
   return null;
 }
 
 /**
+ * Os merges de origin/main que a condução fez no ramo do ciclo durante a task
+ * (hotfix conducao-merge-de-main, 17/12/2026): merge da faixa cujo primeiro pai
+ * é ancestral do marcador (o ramo de antes da task) e cujos outros pais todos
+ * estão no main. Sem main buscado, nenhum. Da casca: `primeiroPaiAntes(m)`
+ * (`merge-base --is-ancestor m^1 marcador`: true/false/null), `paisDoMerge(m)`
+ * (pais além do primeiro) e `paiNoMain(p)`. Valor que não é `true` ⇒ não aceito;
+ * exceção da casca (prazo do git, inclusive) sobe, como nos vizinhos, para a
+ * recusa não culpar a filha por um git que caiu.
+ *
+ * A autoria não é conferida: um merge com a mesma forma feito pela operária
+ * também passa. Não abre buraco: todo ancestral dele está no ramo de antes da
+ * task ou no main, e o diff da faixa (`caminhosDoDiff`) segue mostrando o que a
+ * resolução do merge trouxe de novo.
+ */
+export function mergesDoMainNoCiclo({ merges, doMain, primeiroPaiAntes, paisDoMerge, paiNoMain }) {
+  const aceitos = new Set();
+  if (!doMain) return aceitos;
+  for (const m of merges) {
+    const outros = paisDoMerge(m);
+    if (primeiroPaiAntes(m) === true && outros.length > 0 && outros.every((p) => paiNoMain(p) === true)) aceitos.add(m);
+  }
+  return aceitos;
+}
+
+/**
+ * Os merges do PRÓPRIO ramo do ciclo que a operária fez no trabalho dela (hotfix
+ * conducao-merge-do-proprio-ramo, 18/12/2026; caso ATRM-64 T16: conflito num arquivo
+ * do gravador, e ela mesclou o ramo, que já tinha 8 commits de T25 e T26 trazidos).
+ * Merge da faixa cujos outros pais todos são alcançáveis da ponta ATUAL do ramo
+ * (`paiNoRamo(p)`: `merge-base --is-ancestor p HEAD`, true/false/null) ou do main
+ * (`paiNoMain(p)`). Pelo menos um tem de estar no ramo, senão é o caso do #1113.
+ * Merge de ramo alheio (outro pai fora dos dois) não entra. Valor que não é `true`
+ * ⇒ não aceito; exceção da casca sobe. `commitsDoMerge(m)` (da casca) traz os
+ * commits que só entram na faixa por esse merge (`marcador..<outros pais>`):
+ * só esses ficam isentos de `faixa-fora-do-marcador`; commit avulso segue recusado.
+ * Devolve o conjunto dos merges aceitos mais esses commits.
+ */
+export function mergesDoProprioRamo({ merges, paisDoMerge, paiNoRamo, paiNoMain, commitsDoMerge }) {
+  const aceitos = new Set();
+  for (const m of merges) {
+    const outros = paisDoMerge(m);
+    if (outros.length === 0) continue;
+    if (!outros.every((p) => paiNoRamo(p) === true || paiNoMain(p) === true)) continue;
+    if (!outros.some((p) => paiNoRamo(p) === true)) continue;
+    aceitos.add(m);
+    for (const c of commitsDoMerge(m)) aceitos.add(c);
+  }
+  return aceitos;
+}
+
+/**
  * Base do marcador no ramo; e cherry-pick não reproduz merge: com merge do
  * main, só fast-forward traz. `baseNoRamo` é o `merge-base --is-ancestor` da casca.
+ * `avancoAceito`: o HEAD andou desde a abertura só pelo merge de main que a
+ * condução fez no ramo e a faixa traz (`mergesDoMainNoCiclo` contém o HEAD) —
+ * o avanço rápido segue possível, e conta como se o HEAD fosse o pai do marcador.
  */
-export function conferirBase({ base, head, paiMarcador, baseNoRamo, merges }) {
+export function conferirBase({ base, head, paiMarcador, baseNoRamo, merges, avancoAceito = false }) {
   if (baseNoRamo !== true) return perguntar("base-do-marcador-fora-do-ramo", { ...base, baseMarcador: paiMarcador, head });
-  if (merges.length && head !== paiMarcador)
+  if (merges.length && head !== paiMarcador && avancoAceito !== true)
     return perguntar("merge-do-main-exige-fast-forward", { ...base, merges, head, baseMarcador: paiMarcador });
   return null;
 }
@@ -497,8 +574,8 @@ export function exigirAprovacao({ base, ponta, aprovado, motivos, confere }) {
 }
 
 /** Fast-forward quando o HEAD é o pai do marcador, senão `cherry-pick -x marcador..ponta` (§2.2#23). */
-export function modoDeTrazer({ head, paiMarcador }) {
-  return head === paiMarcador ? "fast-forward" : "cherry-pick";
+export function modoDeTrazer({ head, paiMarcador, avancoAceito = false }) {
+  return head === paiMarcador || avancoAceito === true ? "fast-forward" : "cherry-pick";
 }
 
 // ── conferir-carimbo ─────────────────────────────────────────────────────────
@@ -722,10 +799,20 @@ export function politicaDaConferencia({ task, t, verificacao, publicacao, manual
   return { via: "filha", subject, ...corpoDoSim, dispensa, saida: { verificacao, publicacao }, ...pedido() };
 }
 
-/** Sessão da filha: a passada agora, ou a gravada no `trazer`; nenhuma ⇒ erro. */
-export function sessaoDaFilha({ task, sessao, r }) {
+/**
+ * Sessão da filha: a passada agora, ou a gravada no `trazer`; nenhuma ⇒ erro. A sessão de quem
+ * conduz (`daConducao`, de `sessoesDeQuemConduz`) nunca é a da operária: a marca a gravaria como
+ * filha decidida, e o `arquivar` passaria a mirar a própria condutora (hotfix vega-sessao-da-marca,
+ * T21 do NEXS-32). `--condutora` e `--manual` não passam por aqui.
+ */
+export function sessaoDaFilha({ task, sessao, r, daConducao = [] }) {
   const s = sessao ?? r.sessao;
   exigir(s, "sessao-ausente", `sessão da filha de ${task} ausente — passe --sessao no trazer ou aqui`);
+  exigir(
+    !new Set(daConducao).has(s),
+    "sessao-da-condutora",
+    `${s} é a sessão de quem conduz, não a da operária de ${task}: passe --sessao <id da operária, o session_id que mandou o aviso de ${task}>${sessao ? "" : " (esta veio do trazer)"}. Marca já gravada com a sessão errada se corrige com corrigir-sessao ${task} --de <gravada> --para <da operária>`,
+  );
   return s;
 }
 
@@ -1228,3 +1315,12 @@ function palavrasDoSegmento(seg) {
   return out;
 }
 
+
+/**
+ * A main anda à frente do ramo (VEGA-42 T13): há `doMain` e ele não é ancestral do HEAD.
+ * `descende()` é o `merge-base --is-ancestor doMain HEAD` da casca (true/false/null). Não
+ * medido (null) conta como à frente: o merge é o que decide, e conflito aborta.
+ */
+export function mainAFrente({ doMain, descende }) {
+  return !!doMain && descende() !== true;
+}

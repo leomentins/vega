@@ -28,6 +28,7 @@ export const RE = {
   niveis: /^Conducao: ciclo niveis ([23])$/,
   aposentada: /^Conducao: (T\d{1,3}) aposentada ([a-z0-9][a-z0-9-]{0,63})$/,
   alheia: /^Conducao: (T\d{1,3}) tentativa (\d+) ponta alheia$/,
+  corrigida: /^Conducao: (T\d{1,3}) sessao corrigida$/,
 };
 
 /** Nonce de ação da maestra: 16 hex, a saída de `nonce()` em `conducao.mjs`. Global: use com `matchAll`. */
@@ -59,6 +60,14 @@ export function ehMarcadorDe(subject, task, nonce) {
  * leitura de um ciclo descarta a marca de outro. Marca sem o trailer vale para quem a lê, como antes.
  */
 export const TRAILER_DO_CICLO = "Conducao-Ciclo-Id";
+
+/**
+ * Os trailers da marca `Conducao: T<k> sessao corrigida` (hotfix vega-sessao-da-marca, 19/12/2026):
+ * a sessão gravada (`de`) numa marca da task e a da operária real (`para`). O histórico não se
+ * reescreve; a leitura das filhas decididas (`decididasComSessaoDasMarcas`) troca uma pela outra.
+ */
+export const TRAILER_SESSAO_DE = "Conducao-Sessao-De";
+export const TRAILER_SESSAO_PARA = "Conducao-Sessao-Para";
 
 export function marcasDoLog(bruto, ciclo = null) {
   const marcas = [];
@@ -101,6 +110,9 @@ export function marcasDoLog(bruto, ciclo = null) {
           tr["coberta-por-reinicio"] === "sim" || tr["Conducao-Falha-Ambiente"] === "sim" || tr["Conducao-Falha-Pergunta"] === "sim",
         ambiente: tr["Conducao-Falha-Ambiente"] === "sim",
         pergunta: tr["Conducao-Falha-Pergunta"] === "sim",
+        // Reaberta depois da espera da filha (hotfix vega-janela-quase-cheia): `coberta-por-reinicio: sim`
+        // não conta no teto, e este trailer conta as esperas, que a vigia limita a uma por task.
+        espera: tr["Conducao-Falha-Espera"] === "sim",
         trailers: tr,
       });
     else if ((m = RE.revertida.exec(subject))) marcas.push({ tipo: "revertida", sha, task: m[1], tentativa: Number(m[2]), trailers: tr });
@@ -112,7 +124,8 @@ export function marcasDoLog(bruto, ciclo = null) {
     else if ((m = RE.recusada.exec(subject))) marcas.push({ tipo: "recusada", sha, task: m[1] });
     else if ((m = RE.marcador.exec(subject))) marcas.push({ tipo: "marcador", sha, task: m[1], tentativa: Number(m[2]), nonce: m[3] });
     else if ((m = RE.encerrada.exec(subject)) && tr["Conducao-Encerrada"] === m[1])
-      marcas.push({ tipo: "encerrada", sha, fase: m[1], nonce: tr["Conducao-Nonce"] ?? null, depois: tr["Conducao-Depois"] ?? null });
+      // Na marca do ciclo, o par da posse da dona (hotfix posse-no-fechamento): a condutora de fechamento o usa no `passar-posse`.
+      marcas.push({ tipo: "encerrada", sha, fase: m[1], nonce: tr["Conducao-Nonce"] ?? null, depois: tr["Conducao-Depois"] ?? null, lock: tr["Conducao-Lock"] ?? null, epoca: tr["Conducao-Epoca"] ?? null });
     // Passagem (VEGA-37 T15): só vale com o trailer `Conducao-Passagem` igual à fase do subject.
     else if ((m = RE.passagem.exec(subject)) && tr["Conducao-Passagem"] === m[1])
       marcas.push({ tipo: "passagem", sha, fase: m[1], nota: tr["Conducao-Nota"] ?? null, epoca: tr["Conducao-Epoca"] ?? null, lock: tr["Conducao-Lock"] ?? null, ponta: tr["Conducao-Ponta"] ?? null, ramo: tr["Conducao-Ramo"] ?? null });
@@ -139,6 +152,16 @@ export function marcasDoLog(bruto, ciclo = null) {
     // Ponta de outro ramo trazida (D48a do ATRM-61): só vale com o trailer `Conducao-Ponta-Alheia`.
     else if ((m = RE.alheia.exec(subject)) && /^[0-9a-f]{40}$/.test(tr["Conducao-Ponta-Alheia"] ?? ""))
       marcas.push({ tipo: "alheia", sha, task: m[1], tentativa: Number(m[2]), ponta: tr["Conducao-Ponta-Alheia"] });
+    // Sessão da marca corrigida (hotfix vega-sessao-da-marca): só vale com `Conducao-Task` igual à task
+    // do subject e as duas sessões, diferentes entre si.
+    else if (
+      (m = RE.corrigida.exec(subject)) &&
+      tr["Conducao-Task"] === m[1] &&
+      tr["Conducao-Sessao-De"] &&
+      tr["Conducao-Sessao-Para"] &&
+      tr["Conducao-Sessao-De"] !== tr["Conducao-Sessao-Para"]
+    )
+      marcas.push({ tipo: "corrigida", sha, task: m[1], de: tr["Conducao-Sessao-De"], para: tr["Conducao-Sessao-Para"], corrige: tr["Conducao-Corrige"] ?? null, trailers: tr });
   }
   return marcas;
 }
@@ -221,6 +244,38 @@ export function marcasDoSatisfiesTrocadas(a, b) {
   const de = [...new Set(a.marcas ?? [])].sort();
   const para = [...new Set(b.marcas ?? [])].sort();
   return JSON.stringify(de) === JSON.stringify(para) ? null : { de, para };
+}
+
+/**
+ * A filha cuja tentativa o git já decidiu, pela sessão que a marca grava (`Conducao-Sessao-Filha`:
+ * conferida, rodada, carimbo), uma por sessão, a da última marca. A rede de arquivamento lê daqui,
+ * e não só da entrada montada por quem conduz (hotfix conducao-filha-conferida-arquivada: a
+ * condutora da F1 do ATRM-40 passou `filhas: []` e saiu da fase com as quatro operárias vivas).
+ *
+ * A marca `corrigida` (hotfix vega-sessao-da-marca) troca a sessão gravada da task pela da
+ * operária real, na ordem do histórico: a condutora da F4 do NEXS-32 gravou a própria sessão na
+ * conferência da T21, e o `arquivar` passou a mirar ela mesma. Correção cuja `de` não é a sessão
+ * vigente daquela task não muda nada.
+ */
+export function decididasComSessaoDasMarcas(marcas) {
+  const porSessao = new Map();
+  for (const m of marcas) {
+    if (m.tipo === "corrigida") {
+      const atual = porSessao.get(m.de);
+      if (!atual || atual.task !== m.task) continue;
+      porSessao.delete(m.de);
+      porSessao.delete(m.para);
+      porSessao.set(m.para, { ...atual, sessao: m.para, corrigida: m.sha });
+      continue;
+    }
+    if (m.tipo !== "conferida" && m.tipo !== "rodada" && m.tipo !== "carimbo") continue;
+    const sessao = m.trailers?.["Conducao-Sessao-Filha"];
+    const n = m.trailers?.["Conducao-Nonce"];
+    if (!sessao || sessao === "-" || !n) continue;
+    porSessao.delete(sessao);
+    porSessao.set(sessao, { sessao, task: m.task, tentativa: m.tentativa ?? null, nonce: n, marca: m.tipo, sha: m.sha, ponta: m.trailers?.["Conducao-Sha-Filha"] ?? null });
+  }
+  return [...porSessao.values()];
 }
 
 /** A autorização vigente: a última `autorizada` de `marcas` (de `lerMarcas`), ou `null`. */

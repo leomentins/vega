@@ -80,6 +80,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { INSTRUCOES_AUSENTES, PROJETO_DE_TESTE, RAIZ_DO_PLUGIN, caminhoDeCodigo, caminhoDoEmbutido, codigoDoAdaptador, ehNomeEmbutido, lerAdaptador } from "./adaptador.mjs";
 import { git as rodarGit } from "./git-exec.mjs";
+import { tituloNormalizado } from "./medir-paradas.mjs";
 import { casaAlgum, casaProtegido, ErroPlano } from "./ler-plano.mjs";
 import { shasAlheios, trailers as lerTrailers } from "./marcas.mjs";
 
@@ -1449,6 +1450,7 @@ function antesDoSim({
   coordenadas = null,
   publicacao = false,
   nomeDoCaso = null,
+  tituloDaEspecie = null,
   conferirSim = null,
   definemAParada = null,
 }) {
@@ -1472,10 +1474,115 @@ function antesDoSim({
   if (generoDe(escritas.o_que_toca) === "tela") return { fim: PERGUNTA_DO_SIM("toca-tela") };
   const naoVolta =
     publicacao === true || (tipo !== null && TIPOS_QUE_NUNCA_REPETEM.includes(tipo)) || (motivo !== null && /publica/.test(motivo)) || caminhos.some(foraDoRepositorio);
-  const caso = { ...escritas, nome_do_caso: texto(nomeDoCaso) };
+  // VEGA-42 T4: o nome da espécie só vai ao caso quando ele volta; o que não volta só segue pelo nome que o chamador deu.
+  const nomeDaEspecie = !naoVolta && tipo && motivo && tituloDaEspecie ? nomeDaRepeticao({ tipo, motivo, titulo: tituloDaEspecie }) : null;
+  const caso = { ...escritas, nome_do_caso: texto(nomeDoCaso) ?? nomeDaEspecie };
   if (naoVolta && generoDe(caso.estrago) !== "nao_volta") caso.estrago = "nao_volta";
   if (typeof conferirSim !== "function") return { fim: PERGUNTA_DO_SIM("sim-indisponivel", { detalhe: ["sem leitor do sim"] }) };
   return { caso, naoVolta };
+}
+
+// ── o sim que nasce da repetição (VEGA-42 T4, D-VEGA42-1, D-VEGA42-10) ──────
+
+/**
+ * Quantas respostas seguidas da recomendada, na mesma espécie, abrem a pergunta de confirmação do alcance.
+ * Origem: `medir-paradas.mjs --por-especie` e análise de repetição de 19/12/2026 (T2 do VEGA-42): depois de
+ * 2 seguidas a seguinte seguiu em 102 de 102 (depois de 1, em 114 de 115). Linha de base: `notes/linha-de-base-T2.md`.
+ * Muda quando: a medida de F1 achar uma espécie com 2 seguidas e a terceira divergindo.
+ */
+export const LIMIAR_DA_REPETICAO = 2;
+
+/** O nome do caso do sim da repetição: o mesmo prefixo que o verbo `sim` lista como origem `repeticao`. */
+export const PREFIXO_DO_NOME_DA_REPETICAO = "repeticao:";
+
+/** As origens de resposta que provam autoria do operador (a mesma lista do verbo `sim`; `repasse-hub` e `agente` ficam fora). */
+export const ORIGENS_QUE_CONTAM_NA_REPETICAO = Object.freeze(["digitado", "digitado-no-hub-conferido"]);
+
+/** O hash da espécie (tipo, motivo e título normalizado): o id opaco que vai ao nome do caso; o título nunca sai. */
+export function especieDaPergunta({ tipo, motivo, titulo }) {
+  const t = texto(tipo);
+  const m = texto(motivo);
+  const n = tituloNormalizado(titulo);
+  if (!t || !m || !n) return null;
+  return createHash("sha256").update(`${t}|${m}|${n}`).digest("hex").slice(0, 12);
+}
+
+/** `repeticao:<hash>` ou null (espécie sem tipo, motivo ou título). */
+export function nomeDaRepeticao(args) {
+  const h = especieDaPergunta(args);
+  return h ? `${PREFIXO_DO_NOME_DA_REPETICAO}${h}` : null;
+}
+
+const motivosDe = (motivo) => (Array.isArray(motivo) ? motivo : String(motivo ?? "").split(".")).map((m) => String(m).trim()).filter(Boolean);
+
+/**
+ * As respostas que contam para o limiar: da mesma espécie, de item único, que seguiram a recomendada, sem marca
+ * de dado de paciente e com origem que prova (`origem_efetiva` em `ORIGENS_QUE_CONTAM_NA_REPETICAO`).
+ * `respostas`: `{ ciclo, fase, tipo, motivo, titulo, item_unico, seguiu_recomendada, has_patient_data, origem_efetiva }`.
+ * Devolve `{ no_ciclo, na_fase }`.
+ */
+export function seguidasDaEspecie({ respostas = [], ciclo, fase, tipo, motivo, titulo }) {
+  const alvo = especieDaPergunta({ tipo, motivo, titulo });
+  if (!alvo) return { no_ciclo: 0, na_fase: 0 };
+  const contam = respostas.filter(
+    (r) =>
+      r &&
+      r.ciclo === ciclo &&
+      r.item_unico === true &&
+      r.seguiu_recomendada === true &&
+      r.has_patient_data === false &&
+      ORIGENS_QUE_CONTAM_NA_REPETICAO.includes(r.origem_efetiva) &&
+      especieDaPergunta({ tipo: r.tipo, motivo: r.motivo, titulo: r.titulo }) === alvo,
+  );
+  return { no_ciclo: contam.length, na_fase: contam.filter((r) => r.fase === fase).length };
+}
+
+/**
+ * Depois das regras de hoje e antes de perguntar: a espécie bateu o limiar? Nunca para tipo de
+ * `TIPOS_QUE_NUNCA_REPETEM`, motivo (ou sub-motivo) de integridade ou de `MOTIVOS_QUE_NUNCA_REPETEM`, motivo de
+ * publicação, nem caminho que segue perguntando (D-VEGA42-8). Devolve `{ abrir, motivo, nome_do_caso?, seguidas }`.
+ */
+export function decidirRepeticao({ respostas = [], ciclo, fase, tipo, motivo, titulo, caminhos, instrucoes = null, limiar = LIMIAR_DA_REPETICAO }) {
+  const nao = (m) => ({ abrir: false, motivo: m, seguidas: { no_ciclo: 0, na_fase: 0 } });
+  const motivos = motivosDe(motivo);
+  if (!tipo || motivos.length === 0 || !Array.isArray(caminhos)) return nao("sem-especie");
+  if (TIPOS_QUE_NUNCA_REPETEM.includes(tipo)) return nao("tipo-que-nunca-repete");
+  if (motivos.some((m) => MOTIVOS_DE_INTEGRIDADE.includes(m) || MOTIVOS_QUE_NUNCA_REPETEM.includes(m) || /publica/.test(m))) return nao("motivo-que-nunca-repete");
+  if (caminhos.some((x) => foraDoRepositorio(x) || casaProtegido(x, NUNCA_REPETEM_POR_CAMINHO) || casaProtegido(x, instrucoesOuTodas(instrucoes)))) return nao("caminho-que-segue-perguntando");
+  const seguidas = seguidasDaEspecie({ respostas, ciclo, fase, tipo, motivo: motivos.join("."), titulo });
+  if (seguidas.no_ciclo < limiar) return { abrir: false, motivo: "abaixo-do-limiar", seguidas };
+  return { abrir: true, motivo: "limiar-batido", nome_do_caso: nomeDaRepeticao({ tipo, motivo: motivos.join("."), titulo }), seguidas };
+}
+
+/**
+ * A pergunta de confirmação do alcance da espécie (opção única "confirmar…" como recomendada) e o sim que a
+ * resposta anota. `ponteiroDaConfirmacao` é o do verbo `sim` (injetado: o corpo do plugin não importa a Sistoli).
+ * Só tipo, motivo, hash e contagem vão ao texto: nunca o título da pergunta.
+ */
+export function pedidoDeConfirmacaoDaRepeticao({ decisao, tipo, motivo, coordenadas, ponteiroDaConfirmacao }) {
+  if (!decisao?.abrir || !decisao.nome_do_caso) throw new ErroPlano("uso", "confirmação da repetição sem decisão que bata o limiar");
+  if (typeof ponteiroDaConfirmacao !== "function") throw new ErroPlano("uso", "confirmação da repetição sem o ponteiro do verbo sim");
+  const escritas = coordenadasEscritas(coordenadas);
+  if (!escritas) throw new ErroPlano("uso", "confirmação da repetição sem as coordenadas da task");
+  const hash = decisao.nome_do_caso.slice(PREFIXO_DO_NOME_DA_REPETICAO.length);
+  const alcance = `a pergunta da espécie ${hash} (tipo ${tipo}, motivo ${motivo}) segue pela recomendada sem perguntar, depois de ${decisao.seguidas.no_ciclo} respostas seguidas dela`;
+  const sim = { efeito: "permitir", ...escritas, alcance, nome_do_caso: decisao.nome_do_caso };
+  const titulo = `Nao me pergunte mais: ${alcance}`;
+  return {
+    sim,
+    ponteiro: ponteiroDaConfirmacao(sim),
+    pergunta: {
+      titulo,
+      has_patient_data: false,
+      itens: [{ numero: 1, titulo, coordenadas: escritas, opcoes: [{ letra: "a", texto: "confirmar este sim" }, { letra: "b", texto: "seguir perguntando" }], recomendada: "a" }],
+    },
+  };
+}
+
+/** Anota o sim da repetição depois da resposta do operador; `anotar` é o do verbo `sim`, com a pergunta como `pergunta_origem`. */
+export async function anotarSimDaRepeticao({ pedido, pergunta_id, anotar, deps }) {
+  if (typeof anotar !== "function") throw new ErroPlano("uso", "anotar o sim da repetição sem o verbo sim");
+  return anotar({ ...pedido.sim, pergunta: pergunta_id }, deps);
 }
 
 /** O leitor do sim que lançou: só o código do erro, nunca a mensagem crua. */
@@ -1491,6 +1598,107 @@ function depoisDoSim(r, { caso, naoVolta }) {
   if (!r.sim || typeof r.sim !== "object" || !texto(r.sim.id)) return PERGUNTA_DO_SIM("sim-indisponivel", { detalhe: ["segue sem o sim que cobriu"] });
   if (naoVolta && !(texto(r.sim.nome_do_caso) && r.sim.nome_do_caso === caso.nome_do_caso)) return PERGUNTA_DO_SIM("nao-volta-sem-sim-pelo-nome", { sim: r.sim });
   return { resultado: "segue", motivo: r.motivo ?? "sim-aprendido", caso: CASOS.simAprendido, sim: r.sim };
+}
+
+// ── o sim nas paradas sem fio (VEGA-42 T6, D-VEGA42-1, D-VEGA42-8) ──────────
+
+/** O nome do caso do sim que o operador anota para a `task-sensivel` de uma task (`task-sensivel:T6`). */
+export const PREFIXO_DO_NOME_DA_TASK_SENSIVEL = "task-sensivel:";
+
+/**
+ * A `task-sensivel` lê o sim que o OPERADOR anotou pelo nome da task (VEGA-42 T6; débito
+ * `debito-vega-conferirpelosim-sem-chamador-de-producao`). O tipo `task-sensivel` está em
+ * `TIPOS_QUE_NUNCA_REPETEM`, então a pergunta repetida e o sim da repetição nunca a cobrem: só segue o
+ * sim cujo `nome_do_caso` é o da própria task (`depoisDoSim`, `nao-volta-sem-sim-pelo-nome`), e aqui
+ * ainda se recusa o nome da repetição e a regra de nascença. Os vetos de `antesDoSim` (caminho clínico,
+ * `NUNCA_REPETEM_POR_CAMINHO`, instruções de sessão, médico, tela) valem como em toda conferência.
+ * Síncrona (o laço do `proximo` é síncrono). Devolve o resultado de `conferirPeloSimAgora`.
+ */
+export function conferirSimDaTaskSensivel({ task, caminhos, publicacao = false, coordenadas, consentimentos = [], ciclo, fase, instrucoes = null, conferirSim, definemAParada = null }) {
+  const nome = `${PREFIXO_DO_NOME_DA_TASK_SENSIVEL}${task}`;
+  // Publicação nunca entra no automático deste ciclo (D-VEGA42-8, AC-VEGA42-8), nem pelo sim do operador por nome.
+  if (publicacao === true) return PERGUNTA_DO_SIM("publicacao-segue-perguntando");
+  const r = conferirPeloSimAgora({
+    consentimentos,
+    ciclo,
+    fase,
+    tipo: "task-sensivel",
+    motivo: "task-sensivel",
+    caminhos,
+    instrucoes,
+    coordenadas,
+    publicacao,
+    nomeDoCaso: nome,
+    conferirSim,
+    definemAParada,
+  });
+  if (r.resultado !== "segue") return r;
+  const s = r.sim ?? {};
+  if (r.caso !== CASOS.simAprendido || s.id === "nascenca" || String(s.nome_do_caso ?? "").startsWith(PREFIXO_DO_NOME_DA_REPETICAO) || s.nome_do_caso !== nome)
+    return PERGUNTA_DO_SIM("sim-que-nao-e-do-operador", { sim: s });
+  return r;
+}
+
+/**
+ * O escopo que a decisão da maestra declara, lido da chave tipada que o leitor entrega (`detalhe.chave_tipada`, forma
+ * fixa: ciclo, fase, task; VEGA-42 T34, D-VEGA42-22 H2). O `item` real (`D84`) e as colunas de `harness.decisoes` não
+ * dizem task nem fase: só a chave diz. Chave ausente ou de forma livre não declara escopo (`null` em cada eixo).
+ */
+export function escopoDaChave(d) {
+  const c = d?.chave_tipada;
+  const eixo = (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+  if (!c || typeof c !== "object" || c.forma !== "fixa") return { ciclo: null, fase: null, task: null };
+  return { ciclo: eixo(c.ciclo), fase: eixo(c.fase), task: eixo(c.task) };
+}
+
+/**
+ * O escopo da decisão da maestra contra a parada (VEGA-42 T27, achado alto 2 da revisão da F1; T34 troca a fonte pela
+ * chave tipada): a linha cuja chave nomeia outro ciclo, outra task ou outra fase nunca responde. Linha sem chave de
+ * escopo (decisão do ciclo, `D5`) segue casando só pelo título. Parada sem task (`task` nulo) não cede à linha de task.
+ */
+function escopoDaDecisaoCasa(d, { ciclo, task, fase }) {
+  const item = typeof d.item === "string" ? d.item.trim() : "";
+  // Item fora das formas conhecidas (task, fase, decisão `D5`) não prova escopo nenhum: não casa.
+  if (item !== "" && !/^(?:T\d{1,3}|F\d+(?:\.\d+)?|D\d+)$/.test(item)) return false;
+  const e = escopoDaChave(d);
+  if (e.ciclo !== null && e.ciclo !== ciclo) return false;
+  if (e.task !== null && e.task !== task) return false;
+  if (e.fase !== null && !(e.fase === fase || (typeof fase === "string" && e.fase.startsWith(`${fase}.`)))) return false;
+  return true;
+}
+
+/**
+ * A decisão registrada pela maestra responde a pergunta igual da condução (VEGA-42 T6; ponto 11 da nota
+ * da maestra do LABS-23). `decisoes` são linhas de `harness.decisoes` (`origem: "maestra"`). Só responde
+ * a linha de formato fixo, `ruling-citada` e de confiança alta, do mesmo ciclo, com ruling verbatim, cujo
+ * título normalizado é o da pergunta (`titulo`) e que escolheu uma letra ou `sim`. A leitura roda
+ * DEPOIS de `antesDoSim`: quando ele devolve `{ fim }` (caminho clínico, link simbólico fora do
+ * repositório, integridade, `define-a-parada`, médico, tela) a maestra nunca é lida, e o que não volta
+ * (`naoVolta`: publicação, tipo que nunca repete, caminho fora do repositório) nunca é respondido por
+ * ela. Devolve `{ resultado: "segue", motivo: "decisao-da-maestra", decisao }` ou `{ resultado: "pergunta", motivo }`.
+ */
+export function conferirDecisaoDaMaestra({ decisoes = [], titulo, task = null, ...args }) {
+  const p = antesDoSim({ ...args, conferirSim: () => ({ resultado: "pergunta" }) });
+  if (p.fim) return p.fim;
+  if (p.naoVolta) return PERGUNTA_DO_SIM("nao-volta-sem-sim-pelo-nome");
+  const alvo = tituloNormalizado(titulo);
+  if (!alvo || !Array.isArray(decisoes)) return PERGUNTA_DO_SIM("sem-decisao-da-maestra");
+  const achada = decisoes.findLast(
+    (d) =>
+      d?.origem === "maestra" &&
+      d.maestra?.tipo === "ruling-citada" &&
+      d.confianca === "alta" &&
+      Array.isArray(d.maestra.rulings) &&
+      d.maestra.rulings.length > 0 &&
+      d.ciclo === args.ciclo &&
+      typeof d.fonte === "string" &&
+      d.fonte.trim() !== "" &&
+      tituloNormalizado(d.titulo) === alvo &&
+      escopoDaDecisaoCasa(d, { ciclo: args.ciclo, task, fase: args.fase }) &&
+      (d.escolha != null || d.maestra.decisao === "sim"),
+  );
+  if (!achada) return PERGUNTA_DO_SIM("sem-decisao-da-maestra");
+  return { resultado: "segue", motivo: "decisao-da-maestra", decisao: { fonte: achada.fonte ?? null, item: achada.item ?? null, escolha: achada.escolha ?? null } };
 }
 
 /**

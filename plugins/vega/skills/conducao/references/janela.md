@@ -19,6 +19,10 @@ Um hook do projeto lê, no transcript da própria sessão, o uso da última resp
 
 O aviso traz: janela atual e faixa, papel, crescimento por unidade fechada e por chamada, a projeção de onde a unidade atual fecha e quantas cabem até o teto, e o corte do papel.
 
+## Experimento de autocompact
+
+Enquanto `papeis.maestra.experimentoAutocompact` (`{ teto, valeAte }` no config) está vigente (`agora < valeAte`), o aviso da **maestra de 3 níveis** não traz as linhas `Decisão`, `Fronteira limpa` e `Corte`, nem a oferta de compactar, limpar ou abrir herdeira: a compactação automática é o corte. Sobra uma linha neutra (`autocompact em <teto> em vigor; nada a decidir`) e a linha explícita **"Não repassar ao operador"** — a maestra não fala de contexto, janela, compactação nem herdeira com ele (o operador mandou quatro vezes: VEGA-40, VEGA-41, VEGA-42 e NEXS-32, a última em 19/12/2026). Vale abaixo e acima do teto do experimento. Papel que não é maestra, prazo vencido ou chave ausente: o aviso é o de sempre. A decisão do verbo `maestra` no teto fica em [`maestra.md`](maestra.md) §Herdeira; o hook só cala a cobrança.
+
 ## O número da maestra de 3 níveis
 
 A maestra de 3 níveis lê o contexto no `context_usage` do `get_session`, e esse número atrasa depois de uma compactação: ele só se atualiza quando o turno fecha. Medido na maestra do NEXS-33 (17/12/2026): a sessão compactou sozinha às 01:28 UTC (467.785 → 22.415 tokens), e o `get_session` seguiu dando 466.610 de 500.000 enquanto o painel do app dava 158k; o verbo leu o número velho e abriu a pergunta da herdeira sem motivo. No turno seguinte os dois voltaram a bater (165.989).

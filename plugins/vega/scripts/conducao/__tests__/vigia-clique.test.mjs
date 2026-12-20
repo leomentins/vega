@@ -73,7 +73,7 @@ function novoRepo() {
 }
 
 function proximo(dir, entrada) {
-  const r = spawnSync(process.execPath, [SCRIPT, "proximo", "--entrada", JSON.stringify({ agora: ISO(ABERTA + 60), ...entrada }), "--repo", dir, "--ciclo", CICLO], {
+  const r = spawnSync(process.execPath, [SCRIPT, "proximo", "--entrada", JSON.stringify({ agora: ISO(ABERTA + 60), ...entrada }), "--repo", dir, "--ciclo", CICLO, "--consertos", '{"entrada-invalida":99}'], {
     encoding: "utf8",
   });
   assert.equal(r.status, 0, r.stderr);

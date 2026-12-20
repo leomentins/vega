@@ -28,6 +28,11 @@
 // condutora, fechamento, maestra, etapa), pela marca medida de cada um (`MARCAS_DA_CONDUCAO`), que já
 // leva o contrato de aviso. `Agent` fica fora: o subagente devolve ao chamador no mesmo turno.
 //
+// A ENTRADA NÃO SE REESCREVE (hotfix `despacho-sem-updatedinput`, 19/12/2026). O guard nunca devolve
+// `updatedInput`: o modelo em que o despachado nasce e o `despacho_id` vão a quem despacha, por
+// `additionalContext` (`linhaDeNascimento`), junto dos avisos. Antes o guard colava a linha no fim do
+// prompt, e no modo automático o despacho reescrito era barrado.
+//
 // O PAR DA REGRA. A recusa diz o par `{ model, effort }` que `regraDoDespacho` daria, pelo papel
 // (`create_session` = executor, `Agent` = subagente), pelas coordenadas da linha `Coordenadas:` do
 // prompt e pela tentativa escrita no prompt. Sem coordenadas ou sem adaptador, diz por que não
@@ -87,8 +92,7 @@ const ESCADA = { haiku: 1, sonnet: 2, opus: 3, fable: 4 };
 const TIERS_PADRAO = { mecanico: "haiku", parecer: "sonnet", critico: "opus" };
 const TIERS_REAIS = ["mecanico", "parecer", "critico"];
 const BLOCOS = [256 * 1024, 1024 * 1024, 4 * 1024 * 1024];
-const MARCA = "[modelo] Você nasce em";
-const LINHA_DE_NASCIMENTO_RE = /\n*(?:---\n)?\[modelo\] Você nasce em[^\n]*/g;
+const MARCA = "[despacho] O despachado nasce em";
 
 function familia(modelo) {
   if (typeof modelo !== "string") return null;
@@ -410,27 +414,23 @@ function modeloDeNascimento({
   return null;
 }
 
-/** A linha que o despachado lê sobre o próprio modelo; `null` se não se sabe o modelo. */
+/**
+ * A nota a QUEM DESPACHA sobre o modelo em que o despachado nasce, por `additionalContext`; `null`
+ * se não se sabe o modelo. O guard nunca reescreve a entrada (`updatedInput`): no modo automático a
+ * entrada reescrita volta ao classificador como pedido novo e o despacho é barrado ou pede de novo
+ * (medido em 19/12/2026, três sessões). Quem quer que o despachado saiba o modelo ou o id escreve no
+ * prompt; a ligação pedido → servido é pelo `nonce`, no log do despacho, nunca pelo texto.
+ */
 function linhaDeNascimento(modelo, tiers = TIERS_PADRAO, despachoId = null) {
   const tier = tierDoModelo(modelo, tiers);
   const exec = executorDoModelo(modelo);
   if (!tier || !exec) return null;
   return (
     `${MARCA} \`${modelo}\` — tier de despacho \`${tier}\` (host claude) · tier de executor ` +
-    `${exec} em \`.agents/decisao/executor-tier-policy.md\`. Ao despachar, escolha o tier pela ` +
-    "classe da tarefa (`/matriz-canonica` §Eixo de tier) e declare `model` e `effort`; nenhum dos dois entra por omissão." +
-    (despachoId ? ` Despacho \`${despachoId}\`.` : "")
+    `${exec} em \`.agents/decisao/executor-tier-policy.md\`.` +
+    (despachoId ? ` Despacho \`${despachoId}\`.` : "") +
+    " O prompt segue como foi escrito (o guard não o reescreve)."
   );
-}
-
-/** `input` com a linha de nascimento no fim do `prompt`; `null` se não há o que anexar. */
-function inputAnotado(input, linha) {
-  if (!linha || !input || typeof input !== "object") return null;
-  if (typeof input.prompt !== "string" || !input.prompt.trim()) return null;
-  // a linha `[modelo]` herdada de um texto repassado sai e a nova entra, com o `despacho_id` deste
-  // despacho: pular a anotação porque a marca já está no prompt deixaria o id de outro despacho
-  const limpo = input.prompt.replace(LINHA_DE_NASCIMENTO_RE, "");
-  return { ...input, prompt: `${limpo}\n\n---\n${linha}` };
 }
 
 /**
@@ -865,7 +865,8 @@ async function executar(bruto, opcoes = {}) {
     return saida;
   }
 
-  // passou: o despachado lê o modelo em que nasce no fim do prompt
+  // passou: quem despacha lê, no próprio contexto, o modelo em que o despachado nasce e o id do
+  // despacho; a entrada segue intocada (sem `updatedInput`, ver `linhaDeNascimento`)
   const nasce = modeloDeNascimento({
     ferramenta,
     input,
@@ -873,7 +874,7 @@ async function executar(bruto, opcoes = {}) {
     frontmatterModelo,
   });
   const despachoId = crypto.randomUUID();
-  const novo = inputAnotado(input, linhaDeNascimento(nasce, tiers, despachoId));
+  const notaDeNascimento = linhaDeNascimento(nasce, tiers, despachoId);
   const avisoCoord =
     modos.coordenadas === "off"
       ? null
@@ -907,15 +908,20 @@ async function executar(bruto, opcoes = {}) {
       });
     }
   }
-  const contexto = [avisoEsforco, avisoRepasse, avisoCoord, avisoModelo]
+  const contexto = [
+    avisoEsforco,
+    avisoRepasse,
+    avisoCoord,
+    avisoModelo,
+    notaDeNascimento,
+  ]
     .filter(Boolean)
     .join("\n\n");
-  if (novo || contexto)
+  if (contexto)
     saida.stdout = JSON.stringify({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        ...(novo ? { updatedInput: novo } : {}),
-        ...(contexto ? { additionalContext: contexto } : {}),
+        additionalContext: contexto,
       },
     });
   // a linha do despacho (D-VEGA40-7): só chaves da lista fechada de `linha.mjs`, nunca `prompt` nem
@@ -1053,7 +1059,6 @@ module.exports = {
   resumoDeTier,
   modeloDeNascimento,
   linhaDeNascimento,
-  inputAnotado,
   modeloDoFrontmatter,
   modeloDoTexto,
   ultimoModelo,

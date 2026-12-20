@@ -14,6 +14,8 @@ import * as vigia from "../vigia.mjs";
 import { checarTodos } from "../vigia-de-fora.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
+// Estes testes medem outra regra (identidade, dobra, teto); a carência do primeiro aviso é testada em aviso-carencia.test.mjs.
+const SEM_CARENCIA = { ...BOTOES, carenciaPerguntaMin: 0 };
 const CV = "TESTE-1-vigia";
 const T0 = Date.parse("2026-11-14T12:00:00.000Z");
 const em = (min) => new Date(T0 + min * 60_000).toISOString();
@@ -44,7 +46,7 @@ test("a mesma pergunta com outro nonce (outro id de decisão) não avisa de novo
   const c = canal(t);
   vida(pasta, "livre", 0);
   pergunta(pasta, 1, { decisao: "d-1111111111111111" });
-  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null });
+  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null }, SEM_CARENCIA);
   await passar(5);
   assert.equal(c.enviados.length, 1);
   // o HEAD andou: o `proximo` reemite a mesma parada com nonce novo
@@ -62,7 +64,7 @@ test("sinal de vida trabalhando no meio da espera não faz a mesma pergunta avis
   const c = canal(t);
   vida(pasta, "livre", 0);
   pergunta(pasta, 1, { decisao: "d-1111111111111111" });
-  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null });
+  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null }, SEM_CARENCIA);
   await passar(5);
   vida(pasta, "operaria", 10);
   await passar(15);
@@ -79,7 +81,7 @@ test("sinal de vida em pergunta antes do registro: o registro que chega depois h
   const c = canal(t);
   vida(pasta, "livre", 0);
   vida(pasta, "pergunta", 5);
-  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null });
+  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null }, SEM_CARENCIA);
   await passar(6);
   assert.equal(c.enviados.length, 1, "avisa pela chave do sinal");
   pergunta(pasta, 7, { decisao: "d-1111111111111111" });
@@ -92,7 +94,7 @@ test("sinal trabalhando e sinal de pergunta no mesmo instante: vale a ordem do l
   const c = canal(t);
   vida(pasta, "livre", 0);
   vida(pasta, "pergunta", 0);
-  const r = await checarTodos({ pastaDoLog: pasta, agora: em(5), ...c, repo: null });
+  const r = await checarTodos({ pastaDoLog: pasta, agora: em(5), ...c, repo: null }, SEM_CARENCIA);
   assert.equal(r.ciclos[0].situacao, "esperando-operador");
   assert.equal(c.enviados.length, 1);
 });
@@ -104,11 +106,11 @@ test("o teto da pergunta é por ciclo: pergunta em laço num ciclo não cala a d
   vida(pasta, "livre", 0);
   for (let i = 0; i < BOTOES.tetoAvisosPerguntaPorDia + 2; i++) {
     pergunta(pasta, 1 + i * 6, { decisao: `d-${String(i).padStart(16, "0")}`, task: `T${10 + i}` });
-    await checarTodos({ pastaDoLog: pasta, agora: em(2 + i * 6), ...c, repo: null });
+    await checarTodos({ pastaDoLog: pasta, agora: em(2 + i * 6), ...c, repo: null }, SEM_CARENCIA);
   }
   assert.equal(c.enviados.length, BOTOES.tetoAvisosPerguntaPorDia, "o laço para no teto do ciclo");
   logEventos.registrar(vigia.sinalDeVida({ ciclo: OUTRO, estado: "pergunta", intervaloMin: 30, agora: em(100) }), { procedencia: "observado", quando: em(100), pasta });
-  const r = await checarTodos({ pastaDoLog: pasta, agora: em(101), ...c, repo: null });
+  const r = await checarTodos({ pastaDoLog: pasta, agora: em(101), ...c, repo: null }, SEM_CARENCIA);
   assert.equal(r.ciclos.find((x) => x.ciclo === OUTRO).enviado, true);
   assert.equal(r.ciclos.find((x) => x.ciclo === CV).motivo, "teto-da-pergunta");
 });
@@ -120,7 +122,7 @@ test("duas perguntas diferentes da mesma tentativa (texto outro) avisam cada uma
   const daFilha = (min, decisao, texto) =>
     gravar(pasta, { acao: "pergunta", motivo: "pergunta-da-filha", decisao, destinatario: "operador", textoSha256: texto.repeat(64), fase: "F2", task: "T7", tentativa: 1 }, min, "intencao");
   daFilha(1, "d-1111111111111111", "a");
-  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null });
+  const passar = (min) => checarTodos({ pastaDoLog: pasta, agora: em(min), ...c, repo: null }, SEM_CARENCIA);
   await passar(5);
   vida(pasta, "operaria", 30);
   daFilha(60, "d-2222222222222222", "b");

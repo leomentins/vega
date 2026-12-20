@@ -151,7 +151,7 @@ function ambiente(t, tasks, extras = {}) {
     assert.match(r.stderr, new RegExp(`^conducao: ${codigo}:`, "m"), r.stderr);
     return r;
   };
-  const proximo = () => ok("proximo", "--entrada", "{}");
+  const proximo = () => ok("proximo", "--entrada", "{}", "--consertos", '{"entrada-invalida":99,"trazida-sem-conferencia":99}');
   /** Verbo que para e pergunta: sai 1 com a pergunta na saída (contrato §Códigos de saída). */
   const pergunta = (...args) => {
     const r = cli(...args);

@@ -28,6 +28,7 @@
  * Saída: 0 checagem feita (mesmo com canal indisponível) · 1 erro.
  */
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 // O adaptador só serve ao encerramento do ciclo (sem ramo, plano arquivado): falha de carga dele não derruba a vigia.
@@ -50,10 +51,13 @@ export const MODO_PADRAO = "seco";
 export const SERVIDOR_PADRAO = "https://ntfy.sh";
 /** "Ciclo" das linhas da vigia que não são de ciclo nenhum (falha do serviço). */
 export const CICLO_DO_SERVICO = "vigia-de-fora";
+/** Evento do log do ciclo: o aviso de pergunta já entregue foi limpo no celular (a pergunta foi respondida). */
+export const ACAO_AVISO_LIMPO = "aviso-limpo";
 // O slug é opcional (hotfix vega-sem-ramo-principal-preso): projeto consumidor nomeia o ciclo só `ATLAS-3`.
 // O id da era antiga é letras e número colados (`L4-exames-…`, `N7-…`), sem o `-<n>`
 // (hotfix vigia-de-fora-avisa-pergunta: o L4 fechado saía como queda porque o id recusava aqui).
 const PADRAO_CICLO = /^(?:[A-Z][A-Z0-9]*-\d{1,4}|[A-Z]{1,8}\d{1,4})(?:-[a-z0-9][a-z0-9-]{0,80})?$/;
+const PADRAO_TASK = /^T\d{1,3}$/;
 const PADRAO_FASE = /^(F\d{1,2}|fechamento)$/;
 /** Tópico do ntfy: só o alfabeto que o ntfy aceita, sem barra nem espaço. */
 const PADRAO_TOPICO = /^[A-Za-z0-9_-]{1,64}$/;
@@ -122,18 +126,80 @@ export function montarAvisoDePergunta({ ciclo, fase, silencioMin, vezes }) {
   return { titulo: `Pergunta aberta: ${onde}`, corpo: `${onde} espera o operador há ${min} min. Aviso ${n}.`, tags: "question" };
 }
 
-/** Envio pelo ntfy (POST no tópico). Devolve `{ ok, motivo }`, nunca lança. */
-export async function enviarNtfy({ servidor = SERVIDOR_PADRAO, topico, titulo, corpo, tags = "warning" }, { fetch: f = globalThis.fetch } = {}) {
+/**
+ * Aviso único de várias perguntas abertas da mesma janela: só os ids de ciclo (com a task, quando
+ * o log a tem) e a contagem. Nunca título nem espécie em texto — o corpo vai ao `ntfy.sh`.
+ */
+export function montarAvisoAgrupado({ itens }) {
+  if (!Array.isArray(itens) || itens.length < 2) throw new Error("aviso recusado: grupo com menos de duas perguntas");
+  const ids = itens.map(({ ciclo, task }) => {
+    if (typeof ciclo !== "string" || !PADRAO_CICLO.test(ciclo)) throw new Error("aviso recusado: ciclo fora do padrão");
+    if (task !== null && task !== undefined && (typeof task !== "string" || !PADRAO_TASK.test(task))) throw new Error("aviso recusado: task fora do padrão");
+    return task ? `${ciclo} ${task}` : ciclo;
+  });
+  return { titulo: `${itens.length} perguntas abertas`, corpo: `${itens.length} perguntas esperam o operador: ${ids.join(", ")}.`, tags: "question" };
+}
+
+/** Task do objeto `task` da linha de pergunta (`T<n>` no fim do id), ou `null`. */
+export function taskDaPergunta(linha) {
+  for (const o of linha?.objetos ?? []) {
+    if (o?.tipo !== "task" || typeof o.id !== "string") continue;
+    const m = /(T\d{1,3})$/.exec(o.id);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+/** Sequência do ntfy do aviso de uma pergunta: id opaco derivado da identidade dela, o que o `clear` depois nomeia. */
+export function sequenciaDoAviso(ref) {
+  return `q-${createHash("sha256").update(String(ref)).digest("hex").slice(0, 16)}`;
+}
+
+/** Envio pelo ntfy (POST no tópico). Com `sequencia`, o aviso entra numa sequência que `limparNtfy` apaga. Devolve `{ ok, motivo }`, nunca lança. */
+export async function enviarNtfy({ servidor = SERVIDOR_PADRAO, topico, titulo, corpo, tags = "warning", sequencia = null, prioridade = null }, { fetch: f = globalThis.fetch } = {}) {
   try {
     const r = await f(`${servidor.replace(/\/+$/, "")}/${topico}`, {
       method: "POST",
-      headers: { Title: titulo, Tags: tags === "question" ? "question" : "warning" },
+      headers: { Title: titulo, Tags: tags === "question" ? "question" : "warning", ...(sequencia ? { "X-Sequence-ID": sequencia } : {}), ...(Number.isInteger(prioridade) && prioridade >= 1 && prioridade <= 5 ? { Priority: String(prioridade) } : {}) },
       body: corpo,
       signal: AbortSignal.timeout(PRAZO_ENVIO_MS),
     });
     return r.ok ? { ok: true, motivo: null } : { ok: false, motivo: `http-${r.status}` };
   } catch (e) {
     return { ok: false, motivo: e?.name === "TimeoutError" ? "envio-prazo" : "envio-falhou" };
+  }
+}
+
+/** Limpa no celular o aviso já entregue da sequência (`PUT <tópico>/<sequência>/clear` do ntfy). Devolve `{ ok, motivo }`, nunca lança. */
+export async function limparNtfy({ servidor = SERVIDOR_PADRAO, topico, sequencia }, { fetch: f = globalThis.fetch } = {}) {
+  try {
+    const r = await f(`${servidor.replace(/\/+$/, "")}/${topico}/${sequencia}/clear`, { method: "PUT", signal: AbortSignal.timeout(PRAZO_ENVIO_MS) });
+    return r.ok ? { ok: true, motivo: null } : { ok: false, motivo: `http-${r.status}` };
+  } catch (e) {
+    return { ok: false, motivo: e?.name === "TimeoutError" ? "envio-prazo" : "envio-falhou" };
+  }
+}
+
+/**
+ * Ids de decisão (`d-<hex>`) com resposta gravada no registro de perguntas, para um ciclo: a abertura
+ * leva o ponteiro `conducao:<motivo>:<d-…>` e o evento `resposta` leva o mesmo `pergunta_id`. Só ids,
+ * nunca texto. Registro que não responde ⇒ conjunto vazio (a vigia segue como antes: avisa pela carência).
+ */
+export async function respondidasDoRegistro(repo, ciclo) {
+  try {
+    const { registroDoProjeto } = await import("../pergunta/comando.mjs");
+    const registro = await registroDoProjeto(repo);
+    const { eventos } = await registro.ler({ ciclo });
+    const respondidas = new Set(eventos.filter((e) => e.evento === "resposta").map((e) => e.pergunta_id));
+    const ids = new Set();
+    for (const e of eventos) {
+      if (e.evento !== "abertura" || !respondidas.has(e.pergunta_id)) continue;
+      const m = /^conducao:[^:]+:(d-[0-9a-f]{8,64})$/.exec(e.ponteiro ?? "");
+      if (m) ids.add(m[1]);
+    }
+    return ids;
+  } catch {
+    return new Set();
   }
 }
 
@@ -294,7 +360,7 @@ function linhaDaVigia(saida, agora, pastaDoLog) {
  * (`cicloEncerrado`) não conta: nem decisão, nem queda, nem checagem; sai em `encerrados`.
  * `enviar` e `encerrado` injetáveis para teste.
  */
-export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopico, servidor, repo = null, enviar = enviarNtfy, encerrado = cicloEncerrado }, botoes = BOTOES) {
+export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopico, servidor, repo = null, enviar = enviarNtfy, limpar = limparNtfy, encerrado = cicloEncerrado, respondidasDe = respondidasDoRegistro }, botoes = BOTOES) {
   const { modo, motivo: motivoModo } = lerModo(arquivoModo);
   const doLog = ciclosDoLog(pastaDoLog);
   const porCiclo = new Map(doLog.map((c) => [c, logEventos.lerLog(logEventos.arquivoDoLog(c, pastaDoLog))]));
@@ -303,11 +369,30 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
   // O teto do dia conta o aviso enviado nesta mesma passada: depois de cada ciclo o log dele é
   // relido e `todas` recomposto, para o segundo ciclo em queda ver o aviso do primeiro.
   let todas = [...porCiclo.values()].flat();
+  const todasDoInicio = todas; // o grupo decide sobre o log do início da passada: o aviso do 1º membro não barra o 2º
   const resultado = [];
+
+  // Agrupamento (D-VEGA42-5): as perguntas que avisam nesta passada e abriram dentro da janela sobem num aviso só.
+  const candidatas = [];
+  for (const ciclo of ciclos) {
+    const linhas = porCiclo.get(ciclo);
+    const respondidas = repo && vigia.perguntaAberta(linhas) ? await respondidasDe(repo, ciclo) : null;
+    const d0 = vigia.decidir({ linhas, agora, todasAsLinhas: todas, respondidas }, botoes);
+    if (d0.avisar && d0.situacao === "esperando-operador") candidatas.push({ ciclo, perguntaEm: d0.perguntaEm, ref: d0.pergunta, task: taskDaPergunta(d0.perguntaLinha), prioridade: d0.prioridade });
+  }
+  const grupoDe = new Map();
+  for (const g of vigia.agruparPerguntas(candidatas, botoes)) {
+    if (g.length < 2) continue;
+    const itens = g.map((c) => candidatas.find((x) => x.ciclo === c));
+    const compartilhado = { itens, resultado: null };
+    for (const c of g) grupoDe.set(c, compartilhado);
+  }
 
   for (const ciclo of ciclos) {
     const linhas = porCiclo.get(ciclo);
-    const d = vigia.decidir({ linhas, agora, todasAsLinhas: todas }, botoes);
+    // O registro só se lê com pergunta aberta no log: ciclo sem espera não gasta uma chamada ao banco.
+    const respondidas = repo && vigia.perguntaAberta(linhas) ? await respondidasDe(repo, ciclo) : null;
+    const d = vigia.decidir({ linhas, agora, todasAsLinhas: grupoDe.has(ciclo) ? todasDoInicio : todas, respondidas }, botoes);
     let decisao = d;
     let enviado = false;
     const ehPergunta = d.situacao === "esperando-operador";
@@ -320,8 +405,13 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
       } else {
         const vida = vigia.ultimaVida(linhas);
         let aviso;
+        const grupo = ehPergunta ? grupoDe.get(ciclo) : undefined;
         try {
-          aviso = ehPergunta
+          aviso = grupo
+            ? grupo.resultado
+              ? { jaEnviado: true }
+              : { ...montarAvisoAgrupado({ itens: grupo.itens }), prioridade: Math.max(...grupo.itens.map((i) => i.prioridade ?? botoes.prioridadePerguntaDaTask)) }
+            : ehPergunta
             ? montarAvisoDePergunta({ ciclo, fase: faseDaVida(d.perguntaLinha) ?? faseDaVida(vida), silencioMin: d.silencioMin, vezes: d.vezes + 1 })
             : montarAviso({ ciclo, fase: faseDaVida(vida), estado: d.estado, silencioMin: d.silencioMin, vezes: d.vezes + 1 });
         } catch (e) {
@@ -329,7 +419,10 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
           decisao = { ...d, avisar: false, motivo: "aviso-recusado", erro: e.message };
         }
         if (aviso) {
-          const r = await enviar({ servidor: servidor ?? SERVIDOR_PADRAO, topico, ...aviso });
+          const r = aviso.jaEnviado
+            ? grupo.resultado
+            : await enviar({ servidor: servidor ?? SERVIDOR_PADRAO, topico, ...aviso, ...(ehPergunta && !grupo ? { sequencia: sequenciaDoAviso(d.pergunta), ...(d.prioridade ? { prioridade: d.prioridade } : {}) } : {}), ...(grupo ? { sequencia: sequenciaDoAviso(grupo.itens[0].ref) } : {}) });
+          if (grupo) grupo.resultado = r;
           if (r.ok) enviado = true;
           else {
             linhaDaVigia({ acao: "canal-indisponivel", ciclo, motivo: r.motivo, instante: new Date(agora).toISOString() }, agora, pastaDoLog);
@@ -338,16 +431,38 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
         }
       }
     }
+    const limpou = await limparAvisoRespondido({ ciclo, linhas, respondidas, modo, arquivoTopico, servidor, limpar, agora, pastaDoLog });
     const saidas = vigia.eventosDaDecisao(ciclo, decisao, agora);
     for (const s of saidas) logEventos.registrar(s, { procedencia: "observado", quando: agora, pasta: pastaDoLog });
-    if (saidas.length) {
+    if (saidas.length || limpou) {
       porCiclo.set(ciclo, logEventos.lerLog(logEventos.arquivoDoLog(ciclo, pastaDoLog)));
       todas = [...porCiclo.values()].flat();
     }
     vigia.registrarChecagem({ ciclo, decisao, agora, pastaDoLog });
-    resultado.push({ ciclo, situacao: decisao.situacao, avisar: decisao.avisar, enviado, motivo: decisao.motivo ?? null });
+    resultado.push({ ciclo, situacao: decisao.situacao, avisar: decisao.avisar, enviado, limpou, motivo: decisao.motivo ?? null });
   }
   return { acao: "vigia-de-fora", modo, motivoModo, agora: new Date(agora).toISOString(), ciclos: resultado, encerrados };
+}
+
+/**
+ * A pergunta respondida limpa no celular o aviso que já soou: uma vez, pelo `aviso-limpo` no log do
+ * ciclo (ref = identidade da pergunta). Só com aviso mandado antes (`avisos` da pergunta) e modo
+ * `ligado`; canal que falha deixa o `aviso-limpo` sem gravar, e a próxima passada tenta de novo.
+ */
+async function limparAvisoRespondido({ ciclo, linhas, respondidas, modo, arquivoTopico, servidor, limpar, agora, pastaDoLog }) {
+  if (modo !== "ligado") return false;
+  const fechada = vigia.perguntaRespondida(linhas, respondidas);
+  if (!fechada || !fechada.avisos.length) return false;
+  if (linhas.some((l) => l?.linha === "evento" && l.acao === ACAO_AVISO_LIMPO && l.atributos?.ref === fechada.ref)) return false;
+  const { topico } = lerTopico(arquivoTopico);
+  if (!topico) return false;
+  const r = await limpar({ servidor: servidor ?? SERVIDOR_PADRAO, topico, sequencia: sequenciaDoAviso(fechada.ref) });
+  if (!r.ok) {
+    linhaDaVigia({ acao: "canal-indisponivel", ciclo, motivo: r.motivo, instante: new Date(agora).toISOString() }, agora, pastaDoLog);
+    return false;
+  }
+  logEventos.registrar({ acao: ACAO_AVISO_LIMPO, ciclo, ref: fechada.ref, dia: vigia.diaBrt(agora) }, { procedencia: "observado", quando: agora, pasta: pastaDoLog });
+  return true;
 }
 
 /** `falha <timestamp>` no log da vigia: o serviço caiu (ExecStopPost). */

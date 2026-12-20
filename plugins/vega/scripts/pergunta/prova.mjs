@@ -271,6 +271,18 @@ export function eventoDoTextoDoGetEvent(texto) {
   return o;
 }
 
+/**
+ * A camada do evento do hub traz `inbound_origin` (ou `inboundOrigin`) não vazio: o evento entrou por
+ * um canal que não é a pessoa digitando (hotfix recibo-ignora-wake-sintetico, 17/12/2026). Medido nas
+ * 308 saídas de `list_events`/`get_event` salvas no servidor: `github_webhook` (o wake, SEM
+ * `isSynthetic`), `mcp_send_message`, `trigger_fire` e `mcp_create_session`; nenhuma mensagem digitada
+ * traz o campo. Qualquer valor recusa (fail-closed: canal novo não vira operador). Paridade com a lib.
+ */
+function temOrigemDeEntrada(x) {
+  const o = x?.inbound_origin ?? x?.inboundOrigin;
+  return o != null && String(o).trim() !== "";
+}
+
 /** A mensagem do evento do hub na forma do `get_event` real: `user.internal_anthropic_catchall`. */
 const catchallDoHub = (ev) => ev?.user?.internal_anthropic_catchall ?? null;
 const mensagemDoHub = (ev) => catchallDoHub(ev)?.message ?? null;
@@ -308,16 +320,19 @@ export function eventoDoHubConfere(ev, { escolhas, abertaEm, livre = null }) {
   // Na forma real, o papel e o da mensagem (`user` e a chave do lado, nao o papel).
   const papel = msg ? msg.role : (ev.role ?? ev.type ?? ev.message?.role);
   if (papel !== "user") return "nao-confere";
-  const sintetico = [ev, ev.user, catchall, msg].some((x) => x?.isSynthetic === true || x?.is_synthetic === true);
+  const sintetico = [ev, ev.user, ev.message, catchall, msg].some((x) => x?.isSynthetic === true || x?.is_synthetic === true);
   if (sintetico) return "nao-confere";
   // O evento que chegou por `send_message` ou de outra sessao nunca e o operador digitando, nem que
   // o papel seja `user` e nao venha marcado sintetico (hotfix vega-pareador-no-plugin, 25/11/2026):
   // `isMeta` em qualquer camada, `origin.kind` presente e nao humano, ou o embrulho de mensagem entre
   // sessoes em qualquer ponto do texto. Paridade com a outra porta.
-  const camadas = [ev, ev.user, catchall, msg];
+  const camadas = [ev, ev.user, ev.message, catchall, msg];
   if (camadas.some((x) => x?.isMeta === true || x?.is_meta === true)) return "nao-confere";
   if (camadas.some((x) => x?.origin?.kind != null && x.origin.kind !== "human")) return "nao-confere";
-  if (/<(?:cross-session-message|agent-message)\b/.test(textoDoEventoDoHub(ev))) return "nao-confere";
+  // O wake do GitHub (e toda entrada que não é pessoa digitando) chega sem `isSynthetic`, só com
+  // `inbound_origin` (hotfix recibo-ignora-wake-sintetico, 17/12/2026). Paridade com a outra porta.
+  if (camadas.some(temOrigemDeEntrada)) return "nao-confere";
+  if (/<(?:cross-session-message|agent-message|wake)\b/.test(textoDoEventoDoHub(ev))) return "nao-confere";
   const quando = Date.parse(ev.created_at ?? ev.timestamp ?? catchall?.created_at ?? catchall?.timestamp ?? msg?.created_at ?? "");
   if (!Number.isFinite(quando) || !(quando > Date.parse(abertaEm))) return "nao-confere";
   // Texto livre do operador no hub (hotfix resposta-livre-maestra, 24/11/2026): `livre === true`,
@@ -788,7 +803,7 @@ export function eventosDoTextoDoListEvents(texto) {
 /**
  * A última mensagem digitada pelo operador entre os eventos do hub: `{ evento, texto, criado_em }`
  * ou `null`. Vale a regra de `eventoDoHubConfere` (papel `user`, sem marca de sintético nem de meta,
- * origem humana ou ausente, sem embrulho de outra sessão) e texto que não é só resultado de
+ * origem humana ou ausente, sem `inbound_origin`, sem embrulho de outra sessão nem `<wake`) e texto que não é só resultado de
  * ferramenta; a mais nova por `created_at`. `evento` é o uuid que vai ao `Recibo:`.
  */
 export function ultimaMensagemDoOperador(eventos) {
@@ -797,11 +812,12 @@ export function ultimaMensagemDoOperador(eventos) {
     const catchall = catchallDoHub(ev);
     const msg = mensagemDoHub(ev);
     if ((msg ? msg.role : (ev.role ?? ev.type)) !== "user") continue;
-    const camadas = [ev, ev.user, catchall, msg];
+    const camadas = [ev, ev.user, ev.message, catchall, msg];
     if (camadas.some((x) => x?.isSynthetic === true || x?.is_synthetic === true || x?.isMeta === true || x?.is_meta === true)) continue;
     if (camadas.some((x) => x?.origin?.kind != null && x.origin.kind !== "human")) continue;
+    if (camadas.some(temOrigemDeEntrada)) continue;
     const texto = textoDoEventoDoHub(ev).trim();
-    if (!texto || /<(?:cross-session-message|agent-message|task-notification|other-session)\b/.test(texto)) continue;
+    if (!texto || /<(?:cross-session-message|agent-message|task-notification|other-session|wake)\b/.test(texto)) continue;
     const uuid = ev.user?.uuid ?? ev.uuid ?? null;
     if (typeof uuid !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(uuid)) continue;
     const criado_em = ev.created_at ?? catchall?.timestamp ?? ev.timestamp ?? null;
