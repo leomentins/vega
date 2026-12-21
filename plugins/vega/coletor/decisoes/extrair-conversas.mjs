@@ -215,15 +215,31 @@ function opcaoDeTabela(linha) {
 // Aceita tambem a forma escapada (`&lt;!-- … --&gt;`), que chega quando o bloco passa por mensagem
 // entre sessoes. Regra: chave de quatro posicoes com origem do vocabulario vence a deducao do ciclo;
 // `-` na posicao do ciclo cai na deducao; chave fora da forma nao vence nada e e contada no resumo.
-const RE_CHAVE = /<!--\s*decis(?:ão|ao)\s+D?(\d{1,4})\s*=\s*([^·\s][^·]*?)\s*(?:·\s*origem\s+([A-Za-z][\w-]{0,39})\s*)?-->/gi;
+// Desde o hotfix vega-bloco-com-coordenadas (21/12/2026) a chave leva tambem as quatro coordenadas,
+// em segmentos depois da origem (`· estrago <g/e> · etapa <g/e> · quem <g/e> · toca <g/e>`); copia de
+// `segmentosDaChave`. Elas vao cruas a linha (`coordenadas`); quem confere o genero e deriva mandato e
+// dominio e o registro (`normalizarDecisao`), que grava `sem_coordenada` na que nao confere.
+const RE_CHAVE = /<!--\s*decis(?:ão|ao)\s+D?(\d{1,4})\s*=\s*([^·\s][^·]*?)\s*((?:·[^·]*?)*)\s*-->/gi;
 const ORIGENS = Object.freeze(["maestra", "condutora", "filha", "neta", "hotfix", "docs", "shaping", "planejamento", "fechamento", "avulsa"]);
+const SEGMENTOS_DE_COORDENADA = Object.freeze({ estrago: "estrago", etapa: "etapa", quem: "quem_decide", toca: "o_que_toca" });
+function segmentosDaChave(resto) {
+  let origem = null;
+  const coordenadas = {};
+  for (const cru of String(resto ?? "").split("·")) {
+    const m = cru.trim().match(/^([a-z_]{2,20})\s+(\S{1,130})$/i);
+    const nome = m ? m[1].toLowerCase() : null;
+    if (nome === "origem" && /^[A-Za-z][\w-]{0,39}$/.test(m[2])) origem = m[2].toLowerCase();
+    else if (nome && Object.hasOwn(SEGMENTOS_DE_COORDENADA, nome)) coordenadas[SEGMENTOS_DE_COORDENADA[nome]] = m[2];
+  }
+  return { origem, coordenadas: Object.keys(coordenadas).length ? coordenadas : null };
+}
 const desescaparComentario = (t) => t.replace(/&lt;!--/g, "<!--").replace(/--&gt;/g, "-->");
 function chavesDoTexto(texto) {
   const out = new Map();
   for (const m of desescaparComentario(texto).matchAll(RE_CHAVE)) {
     const chave = m[2].trim().slice(0, 200);
     if (!chave) continue;
-    const origem = m[3] ? m[3].toLowerCase() : null;
+    const { origem, coordenadas } = segmentosDaChave(m[3]);
     const seg = chave.split("/");
     const fixa = seg.length === 4 && seg.every((x) => x.trim() !== "") && ORIGENS.includes(origem ?? "");
     const vazio = (x) => (x.trim() === "-" ? null : x.trim());
@@ -234,9 +250,18 @@ function chavesDoTexto(texto) {
       origem,
       forma: fixa ? "fixa" : "livre",
       ...(fixa ? { ciclo: vazio(seg[0]), fase: vazio(seg[1]), task: vazio(seg[2]), codigo: vazio(seg[3]) } : {}),
+      ...(coordenadas ? { coordenadas } : {}),
     });
   }
   return out;
+}
+
+/** As coordenadas da chave do item na forma do registro (`[{ numero, … }]`), so com as quatro escritas. */
+function coordenadasDaLinha(it) {
+  const c = it.chave_tipada?.coordenadas;
+  const quatro = ["estrago", "etapa", "quem_decide", "o_que_toca"];
+  if (!c || !quatro.every((k) => typeof c[k] === "string")) return c ? { sem_coordenada: true } : {};
+  return { coordenadas: [{ numero: Number(it.chave_tipada.visivel), ...Object.fromEntries(quatro.map((k) => [k, c[k]])) }] };
 }
 
 const RE_RECO = /^\s*(?:[-*]\s*)?(?:→|->)\s*(?:\*\*)?\s*(?:(?:A|O)\s+[a-zà-ú]+\s+)?Recomend[oa]\b(.*)$/i;
@@ -566,6 +591,7 @@ for (const arq of sessoes) {
         dominio: it.dominio,
         confianca: conf,
         ...(it.chave_tipada ? { chave_tipada: it.chave_tipada } : {}),
+        ...coordenadasDaLinha(it),
       };
       const textoTodo = [linha.titulo, linha.contexto, linha.resposta_literal, linha.comentario, linha.motivo_recomendacao, linha.ciclo, linha.chave_tipada?.chave, ...linha.opcoes.map((x) => x.texto)].join("\n");
       let hits;

@@ -36,7 +36,7 @@ D<k+1>. <item cuja opção esconde custo — §Pró e contra: as opções vão e
 → Recomendo (b) — <motivo em meia linha>
 
 Diz Dk-…-D<último k do bloco> e a letra, ou texto livre, para eu seguir.   (um item só: "Diz Dk e a letra, ou texto livre, para eu seguir.")
-<!-- decisao Dk = <ciclo>/<fase>/<task>/<código> · origem <papel> -->   (posições fixas, `-` no vazio; regra 5)
+<!-- decisao Dk = <ciclo>/<fase>/<task>/<código> · origem <papel> · estrago <g/e> · etapa <g/e> · quem <g/e> · toca <g/e> -->   (posições fixas, `-` no vazio; regra 5)
 <!-- decisao D<k+1> = … -->
 ```
 
@@ -70,7 +70,8 @@ nunca no cabeçalho (regra 7).
    o título carrega o peso em linguagem de consequência ("isso trava a entrega da semana", não
    "SEV-HIGH"). Quando a origem agrupa por domínio (um revisor que agrupa os achados em produto ·
    segurança · UI-UX), o **domínio vira tag inline no título** e a numeração segue corrida — nunca
-   reinicia por domínio, nunca vira sub-lista aninhada.
+   reinicia por domínio, nunca vira sub-lista aninhada. A tag é só para quem lê: o registro tira o
+   domínio das coordenadas da chave escondida (§Coordenadas).
    **Visível: a letra D e um inteiro, sem hífen e sem outro prefixo** (`D3`). O D diz "decisão" a
    quem lê e a quem responde, e não muda a conta: o inteiro é o mesmo, e a resposta sem o D (`3a`)
    vale para o item `D3`. De onde o inteiro vem depende de a sessão trabalhar num ciclo:
@@ -94,8 +95,14 @@ nunca no cabeçalho (regra 7).
    Nos dois casos o fecho cita os números (`Diz D3-D4 e a letra, ou texto livre, para eu
    seguir.`), e "a D3" nunca é ambíguo — no ciclo inteiro, ou na sessão.
    **Escondida: a chave tipada, num comentário HTML no fim do bloco**, uma linha por item:
-   `<!-- decisao D<k> = <ciclo>/<fase>/<task>/<código> · origem <papel> -->`. As quatro posições são
-   fixas, e a que não existe leva `-`:
+   `<!-- decisao D<k> = <ciclo>/<fase>/<task>/<código> · origem <papel> · estrago <g/e> · etapa <g/e> · quem <g/e> · toca <g/e> -->`.
+   No bloco escrito solto, sem pergunta registrada, depois da origem vêm as quatro coordenadas do
+   item (§Coordenadas, abaixo), cada uma no caminho `gênero/espécie` do vocabulário, ou só o
+   gênero; `quem` é `quem_decide` e `toca` é `o_que_toca`. A pergunta registrada já as guarda no
+   registro, e o renderizador escreve a chave dela sem esses segmentos. O gênero de `quem` diz o
+   mandato do cabeçalho (regra 7): `engenharia` ⇒ `Decisão de engenharia`, `socio` ⇒
+   `Decisão societária`, e o terceiro gênero ⇒ o rótulo que o projeto nomeia para ele.
+   As quatro posições da chave são fixas, e a que não existe leva `-`:
    - `<ciclo>` — id do ciclo (`ABC-12`); fora de ciclo, o slug do ramo sem a modalidade nem a data
      (`exportar-relatorio` de `hotfix/exportar-relatorio-20260115`); sessão avulsa sem ramo, `-`.
    - `<fase>` · `<task>` — `F4` · `T29`, ou `-` quando a sessão não está numa fase ou task.
@@ -105,8 +112,8 @@ nunca no cabeçalho (regra 7).
    - `<papel>` — o tipo da sessão que levantou, de um vocabulário fechado: `maestra` · `condutora` ·
      `filha` · `neta` · `hotfix` · `docs` · `shaping` · `planejamento` · `fechamento` · `avulsa`.
      Papel novo entra aqui antes de ser usado.
-   Exemplos: hotfix sem ciclo, `<!-- decisao D4 = exportar-relatorio/-/-/4 · origem hotfix -->`;
-   brainstorm, `<!-- decisao D2 = ABC-13/-/-/2 · origem shaping -->`. O `<código>` é o inteiro,
+   Exemplos: hotfix sem ciclo, `<!-- decisao D4 = exportar-relatorio/-/-/4 · origem hotfix · estrago desfaz_no_git/ramo_do_ciclo · etapa execucao/task · quem engenharia/operador_da_sessao · toca tela -->`;
+   brainstorm, `<!-- decisao D2 = ABC-13/-/-/2 · origem shaping · estrago desfaz_no_git · etapa desenho/brainstorm · quem socio/qualquer_socio · toca prosa -->`. O `<código>` é o inteiro,
    sem o D. O app não renderiza o
    comentário, então o operador lê só o número; a coleta lê o texto cru e tem nele o tipo da
    decisão. Exemplo de bloco, terceira decisão de uma condutora que executa a T29 da F4 do ABC-12 —
@@ -123,14 +130,14 @@ nunca no cabeçalho (regra 7).
    > → Recomendo (a) — a prova sai nesta fase, e custa uma sessão
    >
    > Diz D3 e a letra, ou texto livre, para eu seguir.
-   > `<!-- decisao D3 = ABC-12/F4/T29/3 · origem condutora -->`
+   > `<!-- decisao D3 = ABC-12/F4/T29/3 · origem condutora · estrago desfaz_no_git/ramo_do_ciclo · etapa execucao/task · quem engenharia/operador_da_sessao · toca harness -->`
 
    **Repasse de filha.** No ciclo com contador, o número da filha já é único no ciclo: a mãe repassa
    a decisão **com o mesmo número**, e `<k>` e `<código>` coincidem. Fora disso, a decisão que uma
    sessão filha levanta sobe pela sessão mãe com o **próximo inteiro da sessão da mãe**; o código
    que a filha usou vai só na chave escondida. A maestra que já levantou 44 decisões e recebe a
    decisão D3 da condutora acima a repassa como `D45`, fecha com `Diz D45 e a letra, ou texto
-   livre, para eu seguir.` e escreve `<!-- decisao D45 = ABC-12/F4/T29/3 · origem condutora -->`.
+   livre, para eu seguir.` e escreve `<!-- decisao D45 = ABC-12/F4/T29/3 · origem condutora · <as quatro coordenadas da filha> -->`.
    A resposta do operador (`D45a`, ou `45a`)
    volta à filha pela mãe, que a traduz para o código dela.
 6. **O fato técnico bruto é persistido ANTES de simplificar.** A tradução é camada de
@@ -176,7 +183,7 @@ formato vale, e decisão adicional levantada junto (escopo, retrabalho parcial) 
 recomendação. Um rótulo único ("embarca" · "refaz" · "embarca com dívida") obrigaria a resumir N
 problemas numa escolha só.
 
-**Coordenadas — todo item abre com as quatro.** Cada item leva `estrago`, `etapa`, `quem_decide` e `o_que_toca`, escritas por quem abre a pergunta (numa pergunta que nasce de uma ação da condução, copiadas do campo `coordenadas` dela); a abertura sem elas sai recusada (`[[conceito/coordenadas]]`).
+**Coordenadas — todo item abre com as quatro.** Cada item leva `estrago`, `etapa`, `quem_decide` e `o_que_toca`, escritas por quem abre a pergunta (numa pergunta que nasce de uma ação da condução, copiadas do campo `coordenadas` dela); a abertura sem elas sai recusada (`[[conceito/coordenadas]]`). O bloco escrito solto na conversa, sem pergunta registrada, também as leva, na chave escondida de cada item (regra 5): o projeto que coleta os blocos confere o vocabulário no fim do turno e devolve o turno ao agente uma vez quando falta alguma, e o registro deriva delas o mandato e o domínio da decisão — a tag de domínio no título (regra 5) só se lê nos blocos antigos.
 
 **Pró e contra — obrigatórios em toda opção** (VEGA-39 T18, AC-VEGA39-7), salvo o julgamento de
 tela (abaixo). A forma recusa a pergunta cujo item não traz pró e contra em cada opção, e o

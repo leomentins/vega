@@ -285,6 +285,31 @@ export function fronteiraDe(id, tabela = carregar()) {
   return f;
 }
 
+/**
+ * A alçada que a coordenada `quem_decide` de um item nomeia (VEGA-39, `coordenadas/coordenadas.mjs`),
+ * na forma da §Escalation: `{ mandato, alcada }`, com `alcada` nula fora da de arquitetura. Gênero
+ * sozinho vale pelo gênero (`engenharia` é a engenharia comum). Fora do vocabulário, `null`: quem lê
+ * conta à parte, nunca como "dentro" (hotfix decisao-fora-da-alcada, 21/12/2026).
+ */
+const ALCADA_DE_QUEM_DECIDE = Object.freeze({
+  engenharia: Object.freeze({ mandato: "engenharia", alcada: null }),
+  "engenharia/operador_da_sessao": Object.freeze({ mandato: "engenharia", alcada: null }),
+  "engenharia/alcada_de_arquitetura": Object.freeze({ mandato: "engenharia", alcada: "arquitetura" }),
+  socio: Object.freeze({ mandato: "societario", alcada: null }),
+  "socio/qualquer_socio": Object.freeze({ mandato: "societario", alcada: null }),
+  medico: Object.freeze({ mandato: "clinico-regulatorio", alcada: null }),
+  "medico/paridade": Object.freeze({ mandato: "clinico-regulatorio", alcada: null }),
+});
+
+export function alcadaDeQuemDecide(valor) {
+  return typeof valor === "string" && Object.hasOwn(ALCADA_DE_QUEM_DECIDE, valor) ? ALCADA_DE_QUEM_DECIDE[valor] : null;
+}
+
+/** O rótulo da alçada: o mandato, ou `<mandato>-<alçada>` (`engenharia-arquitetura`). */
+export function rotuloDaAlcada({ mandato, alcada = null }) {
+  return alcada ? `${mandato}-${alcada}` : mandato;
+}
+
 function delegacaoDoRegistro(d) {
   const out = {};
   if (typeof d.pergunta_id === "string") out.pergunta_id = d.pergunta_id;

@@ -484,6 +484,9 @@ export function eventosDeLinha(linha) {
     dominio: linha.dominio ?? null,
     // A chave escondida do item (ciclo/fase/task/codigo e origem), so quando o bloco trouxe uma.
     ...(linha.chave_tipada ? { chave_tipada: linha.chave_tipada } : {}),
+    // As coordenadas do item lidas da chave (hotfix vega-bloco-com-coordenadas), ou a marca de que faltaram.
+    ...(linha.coordenadas ? { coordenadas: linha.coordenadas } : {}),
+    ...(linha.sem_coordenada === true ? { sem_coordenada: true } : {}),
   };
   const eventos = [abertura];
   if (linha.resposta_literal !== null && linha.resposta_literal !== undefined) {

@@ -134,3 +134,13 @@ test("o tropeco grava so com o recusador de paciente injetado e nao importa o si
   const fonte = readFileSync(new URL("../tropeco.mjs", import.meta.url), "utf8");
   assert.equal(fonte.split("\n").some((l) => /^\s*import\b.*sim\.mjs/.test(l)), false, "sem import que aponte para sim.mjs");
 });
+
+test("sob o runner de teste, sem escritor injetado, nada alcanca o banco do harness", () => {
+  const r = registrarTropeco({ saida: estouro(), ciclo: CICLO, phi: PHI_DE_TESTE, agora: AGORA, env: { NODE_TEST_CONTEXT: "child-v8" } });
+  assert.deepEqual(r, { gravado: false, motivo: "sob-runner-de-teste" });
+  // com escritor injetado o runner de teste segue gravando no armazem em memoria
+  const { executar, registros } = armazem();
+  const r2 = registrarTropeco({ saida: estouro(), ciclo: CICLO, phi: PHI_DE_TESTE, executar, agora: AGORA, env: { NODE_TEST_CONTEXT: "child-v8" } });
+  assert.equal(r2.gravado, true);
+  assert.equal(registros.size, 1);
+});

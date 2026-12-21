@@ -48,9 +48,11 @@
  *                      ou o ciclo roda em 3 níveis (a inscrição é da maestra, VEGA-20 T37)
  *                      (`ci: false` na declaração, o mesmo modo da T9), com o pulo
  *   arvore-pronta      a árvore commita com o gate vivo: o diretório de hooks do git
- *                      tem `pre-commit`, e projeto com `package.json` na raiz tem
- *                      `node_modules` (hotfix conducao-arvore-pronta: a árvore nova
- *                      da herdeira caía no pre-commit no primeiro commit)
+ *                      tem `pre-commit`, e projeto com dependência no `package.json`
+ *                      da raiz tem `node_modules` (hotfix conducao-arvore-pronta: a
+ *                      árvore nova da herdeira caía no pre-commit no primeiro commit).
+ *                      Só em projeto com verbo de árvore (`worktrees_de_ciclo` na
+ *                      declaração; hotfix vega-arvore-pronta-consumidor)
  *
  * A passagem lida é a aberta no HEAD, ou a que a última `confirmada` confirma.
  *
@@ -75,7 +77,7 @@ import { ErroPlano, lerPlanoNoCommit } from "./ler-plano.mjs";
 import { lerMarcas, niveisDasMarcas } from "./marcas.mjs";
 import * as pergunta from "./pergunta.mjs";
 import { casoDeConferencia } from "./verbos.mjs";
-import { existe as existeDeclaracao, posseDoProjeto } from "../vega/declaracao.mjs";
+import { existe as existeDeclaracao, worktreesDeCiclo } from "../vega/declaracao.mjs";
 
 /** O nome do plugin da condução, como o host o lista (`<nome>@<marketplace>`). */
 export const NOME_DO_PLUGIN = "vega";
@@ -498,7 +500,7 @@ function inscricaoFeita(temCi, entrada, arranjo = 2) {
  */
 export function arvorePronta(repo, ciclo = null, { declaraArvore = projetoComVerboDeArvore(repo) } = {}) {
   const C = "arvore-pronta";
-  // O consumidor (declaração legível sem `posse`) não tem o verbo de árvore: o remédio não existiria.
+  // Sem verbo de árvore (o consumidor sem `worktrees_de_ciclo`), o remédio não existiria: pulo.
   if (!declaraArvore) return conferida(C, "ok", "projeto sem verbo de árvore declarado (pulo)");
   const remedio = `adotar a árvore pelo verbo de árvore que a página do projeto nomeia (arvore.mjs adotar --ciclo ${ciclo ?? "<id>"}, com --slug e --lane/--migracao do ciclo) e rodar o pré-voo de novo`;
   const topo = tentarGit(repo, ["rev-parse", "--show-toplevel"]).saida;
@@ -506,16 +508,42 @@ export function arvorePronta(repo, ciclo = null, { declaraArvore = projetoComVer
   const hooks = tentarGit(repo, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"]).saida;
   const faltas = [];
   if (!hooks || !existsSync(path.join(hooks, "pre-commit"))) faltas.push(`sem pre-commit em ${hooks || "(diretório de hooks não resolvido)"}: o git commita sem gate, calado`);
-  if (existsSync(path.join(topo, "package.json")) && !existsSync(path.join(topo, "node_modules"))) faltas.push("sem node_modules: os hooks morrem no primeiro commit");
+  if (pedeDependencias(topo) && !existsSync(path.join(topo, "node_modules"))) faltas.push("sem node_modules: os hooks morrem no primeiro commit");
   if (faltas.length) return conferida(C, "falha", faltas.join(" · "), remedio);
   return conferida(C, "ok", "gate de commit e dependências presentes");
 }
 
-/** O projeto declara posse, e com ela os verbos de árvore? Sem declaração (o núcleo, os testes) ⇒ `true`. */
-function projetoComVerboDeArvore(repo) {
+/**
+ * O `package.json` da raiz declara alguma dependência (`dependencies`, `devDependencies`,
+ * `optionalDependencies`)? Sem nenhuma, não há `node_modules` a instalar (o hub, medido em
+ * 21/12/2026: só `scripts`). Ausente ⇒ `false`; ilegível ⇒ `true` (na dúvida, cobra).
+ */
+export function pedeDependencias(topo) {
+  let texto;
+  try {
+    texto = readFileSync(path.join(topo, "package.json"), "utf8");
+  } catch (e) {
+    return e.code !== "ENOENT";
+  }
+  try {
+    const p = JSON.parse(texto);
+    return ["dependencies", "devDependencies", "optionalDependencies"].some((k) => p?.[k] && typeof p[k] === "object" && Object.keys(p[k]).length > 0);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * O projeto tem os verbos de árvore (`arvore.mjs adotar`)? O sinal é `worktrees_de_ciclo` na
+ * declaração — o layout das árvores de ciclo que esses verbos criam —, nunca `posse`: o hub declara
+ * a posse pelo leitor dele e não tem verbo de árvore (hotfix vega-arvore-pronta-consumidor,
+ * 21/12/2026: toda herdeira do hub saía `arvore-pronta` em falha, com um remédio que lá não existe).
+ * Sem declaração (o núcleo, os testes) ou com ela ilegível ⇒ `true`: na dúvida, cobra.
+ */
+export function projetoComVerboDeArvore(repo) {
   try {
     if (!repo || !existeDeclaracao(repo)) return true;
-    return Boolean(posseDoProjeto(repo));
+    return Boolean(worktreesDeCiclo(repo));
   } catch {
     return true;
   }

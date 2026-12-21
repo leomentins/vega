@@ -293,6 +293,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as adaptador from "./adaptador.mjs";
@@ -303,7 +304,7 @@ import { MOTIVOS_DE_INTEGRIDADE, MOTIVOS_QUE_NUNCA_REPETEM, conferirDecisaoDaMae
 import * as logEventos from "./log-eventos.mjs";
 import * as pergunta from "./pergunta.mjs";
 import * as tropeco from "./tropeco.mjs";
-import { preVoo } from "./pre-voo.mjs";
+import { preVoo, projetoComVerboDeArvore } from "./pre-voo.mjs";
 import { pedidoDaEtapa } from "./etapa.mjs";
 import { criarRamo } from "./criar-ramo.mjs";
 import { existe as existeDeclaracao, posseDoProjeto, saidasGeradas } from "../vega/declaracao.mjs";
@@ -1301,8 +1302,9 @@ export function textoDaHerdeira({ ciclo, fase, sessao, nota, trazer, niveis: arr
  * a árvore da sessão nasce sem `.husky/_`, sem `node_modules` e sem os artefatos da lane do
  * substrato, e o primeiro commit da condução caía no pre-commit (medido no NEXS-33). O slug sai do
  * ramo da passagem; banda e lane, do marcador que a árvore anterior (`repo`) gravou ao adotar —
- * o `adotar` relê a reserva do ciclo, não cria outra. Ciclo sem ramo, ou projeto que não declara
- * posse (o consumidor, sem os verbos de árvore) ⇒ `null`: o texto segue sem o passo.
+ * o `adotar` relê a reserva do ciclo, não cria outra. Ciclo sem ramo, ou projeto sem os verbos de
+ * árvore (sem `worktrees_de_ciclo` na declaração, como o hub: hotfix vega-arvore-pronta-consumidor)
+ * ⇒ `null`: o texto segue sem o passo.
  */
 export function adotarDaHerdeira(repo, ciclo, ramo) {
   try {
@@ -1310,7 +1312,7 @@ export function adotarDaHerdeira(repo, ciclo, ramo) {
   } catch {
     return null;
   }
-  if (!projetoDeclaraPosse(repo)) return null;
+  if (!projetoComVerboDeArvore(repo)) return null;
   const reservas = reservasDaArvore(repo, ciclo);
   const prefixo = `ciclo-${ciclo}-`;
   return {
@@ -3227,10 +3229,12 @@ export function embrulharSemProducao(comando, { marcaSemCofre = adaptador.MARCA_
 export { executaveisDaVerificacao } from "./verbos.mjs";
 import { executaveisDaVerificacao } from "./verbos.mjs";
 
-function noPath(nome, repo, PATH = process.env.PATH ?? "") {
+export function noPath(nome, repo, PATH = process.env.PATH ?? "", home = process.env.HOME || homedir()) {
   const executavel = (f) => {
     try { accessSync(f, fsConstants.X_OK); return true; } catch { return false; }
   };
+  // `~/…` na Verificação é o home de quem roda (o shell expande; aqui também, senão sai binario-ausente).
+  if (nome === "~" || nome.startsWith("~/")) return executavel(path.join(home, nome.slice(1)));
   if (nome.includes("/")) return executavel(path.resolve(repo, nome));
   return PATH.split(path.delimiter).filter(Boolean).some((d) => executavel(path.join(d, nome)));
 }

@@ -34,7 +34,11 @@
  *                                          `auto-bump-updated.js` carimba `updated:` (HN-29 T42)
  *   worktrees_de_ciclo  { ramo, pasta }  — OPCIONAL: o layout das worktrees de ciclo — o prefixo
  *                                          do ramo e o nome da pasta (sem barra) onde elas moram;
- *                                          o coletor de decisões infere o ciclo por ele (HN-29 T27)
+ *                                          o coletor de decisões infere o ciclo por ele (HN-29 T27);
+ *                                          é também o sinal de que o projeto tem os verbos de
+ *                                          árvore (`arvore.mjs adotar`): sem ele, a condução não
+ *                                          cobra árvore pronta nem manda adotar (hotfix
+ *                                          vega-arvore-pronta-consumidor, 21/12/2026)
  *   posse               { comando }      — OPCIONAL: o comando (argv, rodado da raiz do projeto)
  *                                          que diz se a árvore é a dona do ciclo; o `git-guard`
  *                                          acrescenta `--arvore <raiz>` e lê uma linha JSON
@@ -307,6 +311,15 @@ export function saidasGeradas(repo) {
 export function raizDoGrafo(repo) {
   if (!existe(repo)) return null;
   return lerDeclaracao(repo).declaracao.raiz_do_grafo;
+}
+
+/**
+ * O layout das worktrees de ciclo que o projeto declara (`{ ramo, pasta }`), ou `null` quando a
+ * declaração está ausente ou não traz o campo. Declaração presente e ilegível lança `ErroDeclaracao`.
+ */
+export function worktreesDeCiclo(repo) {
+  if (!existe(repo)) return null;
+  return lerDeclaracao(repo).declaracao.worktrees_de_ciclo;
 }
 
 /**

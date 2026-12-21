@@ -29,6 +29,7 @@ const ESTADO_MJS = path.resolve(AQUI, "..", "..", "..", "..", "scripts", "estado
 
 export const ESCOPO_DO_TROPECO = "vega";
 export const EVENTO_NAO_GRAVADO = "tropeco-nao-gravado";
+export const MOTIVO_SOB_TESTE = "sob-runner-de-teste";
 
 export const ESPECIES_DE_TROPECO = Object.freeze({
   "conserto-no-teto": Object.freeze({ motivos: ["entrada-invalida", "trazida-sem-conferencia", "marcador-invalido", "posse-alheia"], titulo: "o conserto de protocolo estourou o teto da fase e a parada chegou ao operador" }),
@@ -88,9 +89,13 @@ function gatilho({ especie, ciclo, ocorrencias, motivos }) {
  * Grava (ou acrescenta ocorrência a) o débito do tropeço da saída. Nunca lança.
  * `{ gravado: true, id, ocorrencias, repetido }` ou `{ gravado: false, motivo }` (`sem-tropeco` = a saída não é um).
  */
-export function registrarTropeco({ saida, ciclo, phi, repo = RAIZ_DO_REPO, executar = executorPadrao(repo), agora = new Date() }) {
+export function registrarTropeco({ saida, ciclo, phi, repo = RAIZ_DO_REPO, executar: executarInjetado, agora = new Date(), env = process.env }) {
   const especie = especieDaSaida(saida);
   if (!especie) return { gravado: false, motivo: "sem-tropeco" };
+  // Sob o runner de teste (`node --test` exporta NODE_TEST_CONTEXT, inclusive aos filhos), o executor padrão do banco
+  // do harness NÃO corre: teste que não injeta o escritor não alcança o banco real (hotfix tropeco-teste-nao-grava-no-banco).
+  if (executarInjetado === undefined && env.NODE_TEST_CONTEXT) return { gravado: false, motivo: MOTIVO_SOB_TESTE };
+  const executar = executarInjetado ?? executorPadrao(repo);
   if (typeof phi !== "function") return { gravado: false, motivo: "phi-sem-gate" };
   try {
     const id = idDoTropeco({ ciclo, especie });
