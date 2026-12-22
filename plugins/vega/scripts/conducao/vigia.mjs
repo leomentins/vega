@@ -114,15 +114,36 @@ export function sinalDeVida({ ciclo, estado, intervaloMin, despertador, fase, ag
 
 const eventos = (linhas) => linhas.filter((l) => l?.linha === "evento" && typeof l.quando === "string" && !Number.isNaN(ms(l.quando)));
 
-/** Último `vida` do log (linha inteira), ou `null`. */
-export function ultimaVida(linhas) {
+/**
+ * Estado da vigia que cada ação de intenção do `proximo` implica (D-VEGA34-4): `perguntar` (e a
+ * `pergunta` registrada) ⇒ pergunta; `abrir`, `esperar` ⇒ operária; o resto ⇒ livre.
+ */
+export const ESTADO_DA_ACAO = Object.freeze({ perguntar: "pergunta", pergunta: "pergunta", abrir: "operaria", esperar: "operaria" });
+export const estadoDaAcao = (acao) => ESTADO_DA_ACAO[acao] ?? "livre";
+
+/** Último `vida` gravado de fato no log (linha inteira), ou `null`. */
+export function vidaExplicita(linhas) {
   const vidas = eventos(linhas).filter((l) => l.acao === ACAO_VIDA && ESTADOS.includes(l.atributos?.estado));
   return vidas.reduce((a, b) => (a === null || ms(b.quando) >= ms(a.quando) ? b : a), null);
 }
 
+/**
+ * Último sinal de vida: o `vida` explícito, ou a intenção mais nova do log (procedência `intencao`)
+ * quando é mais nova que ele, com o estado tirado da ação (D-VEGA34-4). Linha implícita é a própria
+ * intenção, com `atributos.estado` acrescentado e sem `despertador`.
+ */
+export function ultimaVida(linhas) {
+  const explicita = vidaExplicita(linhas);
+  const intencao = eventos(linhas)
+    .filter((l) => l.procedencia === "intencao" && typeof l.acao === "string")
+    .reduce((a, b) => (a === null || ms(b.quando) >= ms(a.quando) ? b : a), null);
+  if (!intencao || (explicita && ms(intencao.quando) <= ms(explicita.quando))) return explicita;
+  return { ...intencao, atributos: { ...(intencao.atributos ?? {}), estado: estadoDaAcao(intencao.acao) }, implicita: true };
+}
+
 /** Id do despertador do último sinal de vida — o que o próximo cancela (T25). */
 export function despertadorAnterior(linhas) {
-  return ultimaVida(linhas)?.atributos?.despertador ?? null;
+  return vidaExplicita(linhas)?.atributos?.despertador ?? null;
 }
 
 const ehAvisoDePergunta = (l) => l.acao === ACAO_AVISO && l.atributos?.estado === "pergunta";
@@ -205,7 +226,12 @@ export function decidir({ linhas, agora, todasAsLinhas = linhas, respondidas = n
   const t = ms(agora);
   if (Number.isNaN(t)) throw new Error(`agora ilegível: ${agora}`);
   const vida = ultimaVida(linhas);
-  if (!vida) return { situacao: "desconhecido", avisar: false, motivo: "sem-sinal-de-vida" };
+  if (!vida) {
+    // Pergunta registrada sem nenhum sinal de vida: avisa pelas regras de carência e teto (D-VEGA34-5).
+    const p = perguntaAberta(linhas);
+    if (p && !perguntaRespondida(linhas, respondidas)) return decidirPergunta({ base: { estado: "pergunta", vida: null, vidaEm: null, despertador: null }, linhas, t, agora, todasAsLinhas }, botoes);
+    return { situacao: "desconhecido", avisar: false, motivo: "sem-sinal-de-vida" };
+  }
   const estado = vida.atributos.estado;
   const desde = ms(vida.quando);
   const base = { estado, vida: vida.chave, vidaEm: vida.quando, despertador: vida.atributos.despertador ?? null };

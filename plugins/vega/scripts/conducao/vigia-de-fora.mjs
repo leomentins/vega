@@ -56,6 +56,8 @@ export const ACAO_AVISO_LIMPO = "aviso-limpo";
 // O slug é opcional (hotfix vega-sem-ramo-principal-preso): projeto consumidor nomeia o ciclo só `ATLAS-3`.
 // O id da era antiga é letras e número colados (`L4-exames-…`, `N7-…`), sem o `-<n>`
 // (hotfix vigia-de-fora-avisa-pergunta: o L4 fechado saía como queda porque o id recusava aqui).
+/** Id de pergunta do registro (`p-<hex>`): o rótulo do aviso da pergunta sem ciclo conduzido. */
+const PADRAO_PERGUNTA = /^p-[0-9a-f]{16}$/;
 const PADRAO_CICLO = /^(?:[A-Z][A-Z0-9]*-\d{1,4}|[A-Z]{1,8}\d{1,4})(?:-[a-z0-9][a-z0-9-]{0,80})?$/;
 const PADRAO_TASK = /^T\d{1,3}$/;
 const PADRAO_FASE = /^(F\d{1,2}|fechamento)$/;
@@ -117,7 +119,7 @@ export function montarAviso({ ciclo, fase, estado, silencioMin, vezes }) {
 
 /** Aviso de pergunta aberta, no molde fixo: só ciclo, fase e minutos — nunca o texto da pergunta. */
 export function montarAvisoDePergunta({ ciclo, fase, silencioMin, vezes }) {
-  if (typeof ciclo !== "string" || !PADRAO_CICLO.test(ciclo)) throw new Error("aviso recusado: ciclo fora do padrão");
+  if (typeof ciclo !== "string" || !(PADRAO_CICLO.test(ciclo) || PADRAO_PERGUNTA.test(ciclo))) throw new Error("aviso recusado: ciclo fora do padrão");
   if (fase !== null && fase !== undefined && (typeof fase !== "string" || !PADRAO_FASE.test(fase))) throw new Error("aviso recusado: fase fora do padrão");
   const min = Math.floor(Number(silencioMin));
   if (!Number.isFinite(min) || min < 0) throw new Error("aviso recusado: minutos ilegíveis");
@@ -133,7 +135,7 @@ export function montarAvisoDePergunta({ ciclo, fase, silencioMin, vezes }) {
 export function montarAvisoAgrupado({ itens }) {
   if (!Array.isArray(itens) || itens.length < 2) throw new Error("aviso recusado: grupo com menos de duas perguntas");
   const ids = itens.map(({ ciclo, task }) => {
-    if (typeof ciclo !== "string" || !PADRAO_CICLO.test(ciclo)) throw new Error("aviso recusado: ciclo fora do padrão");
+    if (typeof ciclo !== "string" || !(PADRAO_CICLO.test(ciclo) || PADRAO_PERGUNTA.test(ciclo))) throw new Error("aviso recusado: ciclo fora do padrão");
     if (task !== null && task !== undefined && (typeof task !== "string" || !PADRAO_TASK.test(task))) throw new Error("aviso recusado: task fora do padrão");
     return task ? `${ciclo} ${task}` : ciclo;
   });
@@ -201,6 +203,27 @@ export async function respondidasDoRegistro(repo, ciclo) {
   } catch {
     return new Set();
   }
+}
+
+/**
+ * As perguntas abertas do registro, para a vigia avisar as que nenhum log da condução vê (hotfix,
+ * sessão avulsa, ciclo sem log; D-VEGA34-6). Só as que seguem esperando o operador: `aberta`, nem
+ * `caducada` (passou do prazo do registro), nem `dispensada`, nem respondida com destino pendente.
+ * Devolve `[{ pergunta_id, ciclo, aberta_em }]`; registro fora do ar lança, e quem chama segue só com os logs.
+ */
+export async function abertasDoRegistro(repo) {
+  const { registroDoProjeto, ler } = await import("../pergunta/comando.mjs");
+  const registro = await registroDoProjeto(repo);
+  const r = await ler({ abertas: true }, { registro });
+  if (r.sem_registro) throw new Error("registro-fora-do-ar");
+  return aindaEsperando(r.abertas ?? []);
+}
+
+/** O corte de D-VEGA34-6: fica a `aberta` em dia; saem a `caducada`, a `dispensada` e a respondida com destino pendente. */
+export function aindaEsperando(abertas) {
+  return abertas
+    .filter((a) => a.estado === "aberta" && !a.caducada)
+    .map((a) => ({ pergunta_id: a.pergunta_id, ciclo: a.ciclo ?? null, aberta_em: a.aberta_em }));
 }
 
 /** Ciclos com log na pasta (`<ciclo>.jsonl`), fora a pasta da vigia. */
@@ -360,12 +383,42 @@ function linhaDaVigia(saida, agora, pastaDoLog) {
  * (`cicloEncerrado`) não conta: nem decisão, nem queda, nem checagem; sai em `encerrados`.
  * `enviar` e `encerrado` injetáveis para teste.
  */
-export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopico, servidor, repo = null, enviar = enviarNtfy, limpar = limparNtfy, encerrado = cicloEncerrado, respondidasDe = respondidasDoRegistro }, botoes = BOTOES) {
+export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopico, servidor, repo = null, enviar = enviarNtfy, limpar = limparNtfy, encerrado = cicloEncerrado, respondidasDe = respondidasDoRegistro, abertasDe = abertasDoRegistro }, botoes = BOTOES) {
   const { modo, motivo: motivoModo } = lerModo(arquivoModo);
   const doLog = ciclosDoLog(pastaDoLog);
   const porCiclo = new Map(doLog.map((c) => [c, logEventos.lerLog(logEventos.arquivoDoLog(c, pastaDoLog))]));
   const encerrados = doLog.filter((c) => encerrado(repo, c));
   const ciclos = doLog.filter((c) => !encerrados.includes(c));
+  // Perguntas do registro que nenhum log da condução vê (D-VEGA34-6): cada uma é uma entrada com a
+  // chave `p-…` do registro; o aviso e a checagem dela ficam no log da vigia (`vigia/<pergunta_id>.jsonl`).
+  const doRegistro = new Map();
+  let motivoRegistro = null;
+  if (repo) {
+    try {
+      for (const a of await abertasDe(repo)) {
+        if (!PADRAO_PERGUNTA.test(a.pergunta_id ?? "") || (a.ciclo && doLog.includes(a.ciclo))) continue;
+        doRegistro.set(a.pergunta_id, { rotulo: PADRAO_CICLO.test(a.ciclo ?? "") ? a.ciclo : a.pergunta_id, abertaEm: a.aberta_em });
+      }
+    } catch {
+      motivoRegistro = "registro-fora-do-ar";
+      linhaDaVigia({ acao: "checagem", ciclo: CICLO_DO_SERVICO, estado: "registro-fora-do-ar", motivo: motivoRegistro, instante: new Date(agora).toISOString() }, agora, pastaDoLog);
+    }
+  }
+  const rotuloDe = (c) => doRegistro.get(c)?.rotulo ?? c;
+  const pastaDe = (c) => (doRegistro.has(c) ? vigia.pastaDaVigia(pastaDoLog) : pastaDoLog);
+  const lerLinhas = (c) => {
+    const lidas = logEventos.lerLog(logEventos.arquivoDoLog(c, pastaDe(c)));
+    const r = doRegistro.get(c);
+    if (!r) return lidas;
+    // A abertura sintética é a intenção `perguntar` na hora em que o registro abriu a pergunta, com a
+    // chave igual ao `pergunta_id`: é a identidade que os avisos citam (`ref`) e que `decidir` conta.
+    const { linhas } = logEventos.linhasDoEvento({ acao: "perguntar", ciclo: c }, { procedencia: "intencao", quando: r.abertaEm });
+    return [...lidas, ...linhas.map((l) => (l.linha === "evento" ? { ...l, chave: c } : l))];
+  };
+  for (const c of doRegistro.keys()) {
+    ciclos.push(c);
+    porCiclo.set(c, lerLinhas(c));
+  }
   // O teto do dia conta o aviso enviado nesta mesma passada: depois de cada ciclo o log dele é
   // relido e `todas` recomposto, para o segundo ciclo em queda ver o aviso do primeiro.
   let todas = [...porCiclo.values()].flat();
@@ -376,9 +429,9 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
   const candidatas = [];
   for (const ciclo of ciclos) {
     const linhas = porCiclo.get(ciclo);
-    const respondidas = repo && vigia.perguntaAberta(linhas) ? await respondidasDe(repo, ciclo) : null;
+    const respondidas = repo && !doRegistro.has(ciclo) && vigia.perguntaAberta(linhas) ? await respondidasDe(repo, ciclo) : null;
     const d0 = vigia.decidir({ linhas, agora, todasAsLinhas: todas, respondidas }, botoes);
-    if (d0.avisar && d0.situacao === "esperando-operador") candidatas.push({ ciclo, perguntaEm: d0.perguntaEm, ref: d0.pergunta, task: taskDaPergunta(d0.perguntaLinha), prioridade: d0.prioridade });
+    if (d0.avisar && d0.situacao === "esperando-operador") candidatas.push({ ciclo, rotulo: rotuloDe(ciclo), perguntaEm: d0.perguntaEm, ref: d0.pergunta, task: taskDaPergunta(d0.perguntaLinha), prioridade: d0.prioridade });
   }
   const grupoDe = new Map();
   for (const g of vigia.agruparPerguntas(candidatas, botoes)) {
@@ -391,7 +444,7 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
   for (const ciclo of ciclos) {
     const linhas = porCiclo.get(ciclo);
     // O registro só se lê com pergunta aberta no log: ciclo sem espera não gasta uma chamada ao banco.
-    const respondidas = repo && vigia.perguntaAberta(linhas) ? await respondidasDe(repo, ciclo) : null;
+    const respondidas = repo && !doRegistro.has(ciclo) && vigia.perguntaAberta(linhas) ? await respondidasDe(repo, ciclo) : null;
     const d = vigia.decidir({ linhas, agora, todasAsLinhas: grupoDe.has(ciclo) ? todasDoInicio : todas, respondidas }, botoes);
     let decisao = d;
     let enviado = false;
@@ -410,9 +463,9 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
           aviso = grupo
             ? grupo.resultado
               ? { jaEnviado: true }
-              : { ...montarAvisoAgrupado({ itens: grupo.itens }), prioridade: Math.max(...grupo.itens.map((i) => i.prioridade ?? botoes.prioridadePerguntaDaTask)) }
+              : { ...montarAvisoAgrupado({ itens: grupo.itens.map((i) => ({ ...i, ciclo: i.rotulo })) }), prioridade: Math.max(...grupo.itens.map((i) => i.prioridade ?? botoes.prioridadePerguntaDaTask)) }
             : ehPergunta
-            ? montarAvisoDePergunta({ ciclo, fase: faseDaVida(d.perguntaLinha) ?? faseDaVida(vida), silencioMin: d.silencioMin, vezes: d.vezes + 1 })
+            ? montarAvisoDePergunta({ ciclo: rotuloDe(ciclo), fase: faseDaVida(d.perguntaLinha) ?? faseDaVida(vida), silencioMin: d.silencioMin, vezes: d.vezes + 1 })
             : montarAviso({ ciclo, fase: faseDaVida(vida), estado: d.estado, silencioMin: d.silencioMin, vezes: d.vezes + 1 });
         } catch (e) {
           linhaDaVigia({ acao: "aviso-recusado", ciclo, motivo: "campo-fora-do-padrao", instante: new Date(agora).toISOString() }, agora, pastaDoLog);
@@ -431,17 +484,17 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
         }
       }
     }
-    const limpou = await limparAvisoRespondido({ ciclo, linhas, respondidas, modo, arquivoTopico, servidor, limpar, agora, pastaDoLog });
+    const limpou = doRegistro.has(ciclo) ? false : await limparAvisoRespondido({ ciclo, linhas, respondidas, modo, arquivoTopico, servidor, limpar, agora, pastaDoLog });
     const saidas = vigia.eventosDaDecisao(ciclo, decisao, agora);
-    for (const s of saidas) logEventos.registrar(s, { procedencia: "observado", quando: agora, pasta: pastaDoLog });
+    for (const s of saidas) logEventos.registrar(s, { procedencia: "observado", quando: agora, pasta: pastaDe(ciclo) });
     if (saidas.length || limpou) {
-      porCiclo.set(ciclo, logEventos.lerLog(logEventos.arquivoDoLog(ciclo, pastaDoLog)));
+      porCiclo.set(ciclo, lerLinhas(ciclo));
       todas = [...porCiclo.values()].flat();
     }
     vigia.registrarChecagem({ ciclo, decisao, agora, pastaDoLog });
-    resultado.push({ ciclo, situacao: decisao.situacao, avisar: decisao.avisar, enviado, limpou, motivo: decisao.motivo ?? null });
+    resultado.push({ ciclo, ...(doRegistro.has(ciclo) ? { fonte: "registro" } : {}), situacao: decisao.situacao, avisar: decisao.avisar, enviado, limpou, motivo: decisao.motivo ?? null });
   }
-  return { acao: "vigia-de-fora", modo, motivoModo, agora: new Date(agora).toISOString(), ciclos: resultado, encerrados };
+  return { acao: "vigia-de-fora", modo, motivoModo, agora: new Date(agora).toISOString(), ciclos: resultado, encerrados, ...(motivoRegistro ? { motivoRegistro } : {}) };
 }
 
 /**

@@ -291,7 +291,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -1393,6 +1393,34 @@ export function pedirHerdeira({ repo, ciclo, nonce: n, entrada }) {
   const r = gitConducao.gravarPedido({ repo, ciclo, nonce: n, pedido: acao });
   if (r.acao === "perguntar") return r;
   return { ...r, fase: acao.fase, tipo: acao.tipo, para: acao.maestra, mensagem: acao.mensagem, depois: acao.depois };
+}
+
+/** O id local da sessão do host vem de uma variável de ambiente; o nome é achado por padrão para o núcleo não citar fornecedor. */
+const VAR_DA_SESSAO_LOCAL = Object.keys(process.env).find((k) => /^[A-Z]+_CODE_SESSION_ID$/.test(k)) ?? "";
+
+/**
+ * O par sessão local → ciclo da maestra (D-VEGA34-7), no cache do usuário, só com ciclo e instante e os
+ * `pergunta_id` já entregues. O gancho `pergunta-na-maestra` lê o mesmo arquivo (mesma pasta e forma:
+ * o gancho `pergunta-na-maestra`, na pasta de hooks do projeto); o plugin não importa de lá, por isso a escrita mora aqui.
+ */
+export function gravarMarcadorDaMaestra({ sessao, ciclo, env = process.env, agora = Date.now() } = {}) {
+  const reSessao = /^[A-Za-z0-9_-]{1,128}$/;
+  const reCiclo = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+  if (typeof sessao !== "string" || !reSessao.test(sessao) || typeof ciclo !== "string" || !reCiclo.test(ciclo)) return false;
+  const pasta = env.SISTOLI_MAESTRA_DIR || path.join(env.XDG_CACHE_HOME || path.join(homedir(), ".cache"), "sistoli-maestra");
+  const arquivo = path.join(pasta, `${sessao}.json`);
+  let entregues = [];
+  try {
+    const antes = JSON.parse(readFileSync(arquivo, "utf8"));
+    if (antes?.ciclo === ciclo && Array.isArray(antes.entregues)) entregues = antes.entregues;
+  } catch {
+    /* sem marcador anterior */
+  }
+  mkdirSync(pasta, { recursive: true });
+  const tmp = `${arquivo}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ ciclo, em: new Date(agora).toISOString(), entregues })}\n`);
+  renameSync(tmp, arquivo);
+  return true;
 }
 
 /**
@@ -4901,6 +4929,16 @@ export function main(argv) {
         herdeira: flag(resto, "--herdeira") ?? null,
         compactou: resto.includes("--compactou"),
       });
+      // D-VEGA34-7: o par sessão local → ciclo, para o gancho `pergunta-na-maestra` achar a maestra.
+      // A falha do marcador não trava o verbo, mas sai na resposta: sem ele a maestra não recebe as perguntas.
+      try {
+        if (!gravarMarcadorDaMaestra({ sessao: (VAR_DA_SESSAO_LOCAL && process.env[VAR_DA_SESSAO_LOCAL]) || null, ciclo })) {
+          saida.marcador = `nao-gravado: sem id de sessao valido em ${VAR_DA_SESSAO_LOCAL || "(variavel nao declarada)"}`;
+        }
+      } catch (e) {
+        saida.marcador = `nao-gravado: ${e?.code ?? e?.name ?? "erro"}`;
+      }
+      if (saida.marcador) process.stderr.write(`conducao maestra: marcador ${saida.marcador}; as perguntas das filhas nao chegam por gancho\n`);
       logar(saida, "intencao", undefined, decl);
       process.stdout.write(`${JSON.stringify(saida)}\n`);
       return saida.acao === "perguntar" ? 1 : 0;

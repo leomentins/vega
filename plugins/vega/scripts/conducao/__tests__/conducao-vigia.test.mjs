@@ -782,8 +782,8 @@ test("pergunta aberta ao operador não conta como queda", () => {
 
 test("sem sinal de vida o ciclo é desconhecido, nunca queda, e cada checagem grava uma linha", (t) => {
   const pasta = pastaTmp(t);
-  // Log do motor de `main`: eventos da condução, nenhum `vida`.
-  logEventos.registrar({ acao: "abrir", ciclo: CV, fase: "F1", task: "T1", tentativa: 1 }, { procedencia: "intencao", quando: em(0), pasta });
+  // Log sem `vida` e sem intenção do `proximo` (D-VEGA34-4: a intenção já vale como sinal): só um fato registrado.
+  logEventos.registrar({ acao: "abrir", ciclo: CV, fase: "F1", task: "T1", tentativa: 1 }, { procedencia: "registrado", quando: em(0), pasta });
   for (const min of [600, 605, 610]) {
     const r = vigia.checar({ ciclo: CV, agora: em(min), pastaDoLog: pasta, avisar: true });
     assert.equal(r.situacao, "desconhecido");

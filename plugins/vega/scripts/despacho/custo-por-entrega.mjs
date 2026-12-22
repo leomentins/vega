@@ -167,12 +167,15 @@ export function ligacaoPorNonce(logsPorCiclo) {
 
 /**
  * USD de uma linha plana pela tarifa de lista, ou `null` sem preço (modelo fora da tabela, sem
- * tokens, ou sem `tarifa`). `tarifa(modelo)` → `{ in, out, cacheRead, cacheWrite }` por 1M, ou `null`.
+ * tokens, ou sem `tarifa`). `tarifa(modelo, { host })` → `{ in, out, cacheRead, cacheWrite }` por 1M, ou `null`.
  */
 export function custoDaLinha(l, { tarifa = null } = {}) {
   if (l.entrada === null && l.saida === null) return { usd: null, fonte: FONTE_SEM_TOKENS };
+  // O transcript já traz o custo somado resposta a resposta (sessão com dois modelos, faixa de prompt).
+  if (l.usdMedido === null) return { usd: null, fonte: FONTE_SEM_PRECO };
+  if (typeof l.usdMedido === "number") return { usd: l.usdMedido, fonte: FONTE_TABELA };
   if (typeof tarifa !== "function") return { usd: null, fonte: FONTE_SEM_TARIFA };
-  const r = tarifa(l.modelo ?? "");
+  const r = tarifa(l.modelo ?? "", l.host ? { host: l.host } : {});
   if (!r) return { usd: null, fonte: FONTE_SEM_PRECO };
   const usd = (l.entrada ?? 0) * r.in + (l.saida ?? 0) * r.out + (l.cacheLido ?? 0) * r.cacheRead + (l.cacheEscrito ?? 0) * r.cacheWrite;
   return { usd: usd / 1e6, fonte: FONTE_TABELA };
@@ -192,6 +195,8 @@ export function completarComTranscripts(linhas, porNonce) {
       raciocinio: u.reasoning,
       modelo: l.modelo ?? u.models?.[0] ?? null,
       daTranscript: true,
+      // Leitor que dá `usd` manda nele; com resposta sem preço, o total seria menor que o real: `null`.
+      ...(typeof u.usd === "number" ? { usdMedido: u.unpriced ? null : u.usd } : {}),
     };
   });
 }

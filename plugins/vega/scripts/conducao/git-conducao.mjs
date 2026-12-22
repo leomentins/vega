@@ -3963,7 +3963,7 @@ export function avisoConfere(linha, task, nonce) {
   return partes.length >= 3 && [`${task}-OK`, `${task}-FALHA`, `${task}-PASSADA`].includes(partes[0]) && partes.at(-1) === nonce;
 }
 
-// Prazo padrao de 4 min: o cache de prompt e de 5 min (`FORCE_PROMPT_CACHING_5M`), e acordar a
+// Prazo padrao de 4 min: vale para o cache de 5 min (subagente, ou conversa principal com `FORCE_PROMPT_CACHING_5M=1`; sem a flag a conversa principal tem 60 min), e acordar a
 // condutora depois disso reescreve o contexto inteiro (1,25x a entrada) em vez de le-lo (0,1x).
 // Com 200k de contexto, 10 min custavam ~US$ 3,75 por acordar; 4 min, ~US$ 0,30 (hotfix 04/11/2026).
 export function esperarFilha({ repo, ciclo, task, tentativa, maxMin = 4, tetoChamadorMin, intervaloS = 30, desde = null, avisoTratado = null, dormir = dormirSegundos }) {
