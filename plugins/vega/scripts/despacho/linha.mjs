@@ -232,7 +232,9 @@ export async function executarEntrada(entrada, { env = process.env } = {}) {
   return { code: 2, saida: { ok: false, motivo: "op-desconhecida" } };
 }
 
-function chamarFilho(entrada, { env = process.env, timeout = TIMEOUT_DO_DESTINO_MS } = {}) {
+// `VEGA_LINHA_PRAZO_MS` existe para a suíte: com 8 arquivos de teste em paralelo só o node do filho já
+// passa de 1,5 s, e o teste media a máquina em vez da regra (CI de 23/12/2026, runner da VPS).
+function chamarFilho(entrada, { env = process.env, timeout = Number(env.VEGA_LINHA_PRAZO_MS) || TIMEOUT_DO_DESTINO_MS } = {}) {
   return execFileSync(process.execPath, [ESTE, "--stdin"], {
     input: JSON.stringify(entrada),
     timeout,

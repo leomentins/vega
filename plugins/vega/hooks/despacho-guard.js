@@ -990,7 +990,8 @@ function gravarLinhaDoDespacho(linha, raiz, env, arquivoDoLog) {
   try {
     execFileSync(process.execPath, [LINHA_DO_DESPACHO, "--stdin"], {
       input: JSON.stringify({ op: "gravar", raiz, linha }),
-      timeout: PRAZO_DO_DESTINO_MS,
+      // A env é da suíte (ver `linha.mjs`): estica o prazo com a máquina de teste cheia.
+      timeout: Number(env?.VEGA_LINHA_PRAZO_MS) || PRAZO_DO_DESTINO_MS,
       env,
       stdio: ["pipe", "ignore", "ignore"],
     });

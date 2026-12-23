@@ -205,7 +205,7 @@ A marca `niveis` (hotfix vega-conducao-niveis) só conta com o trailer `Conducao
 | `Conducao-Tentativa` | lerMarcas | a tentativa da task na marca `aposentada`: a mesma parada de volta para |
 | `Conducao-Niveis` | lerMarcas | precisa igualar o número do subject para a marca `niveis` valer |
 | `Conducao-Ponta-Alheia` | lerMarcas, shasAlheios, lerConsentimentos, commitsDoDesfazer, cicloEncerrado | na marca `alheia` (D48a do ATRM-61), lida só na linha principal (`--first-parent`): a ponta de outro ramo que o plano da task nomeia e o `trazer` trouxe (com `--aprovado` até o hotfix trazer-sem-pergunta, 16/12/2026; hoje o plano basta); o que só vem dela (`ponta ^marcador`, com o `Conducao-Marcador` da mesma marca) não é histórico deste ciclo |
-| `Conducao-Ciclo-Id` | lerMarcas | o ciclo da marca (só o ciclo sem ramo a grava): com o `ciclo` pedido, a marca de outro ciclo não entra |
+| `Conducao-Ciclo-Id` | lerMarcas, cicloEncerrado | o ciclo da marca (só o ciclo sem ramo a grava): com o `ciclo` pedido, a marca de outro ciclo não entra; na vigia de fora, marca com o id de outro ciclo não encerra este, e marca sem id que o principal do origin já alcança também não (o ramo aberto depois a herda) |
 | `Conducao-Task` | lerMarcas | precisa igualar a task do subject para a marca `corrigida` valer |
 | `Conducao-Sessao-De` | lerMarcas, decididasComSessaoDasMarcas | na `corrigida`: a sessão que a marca da task gravou; só a vigente da task se troca |
 | `Conducao-Sessao-Para` | lerMarcas, decididasComSessaoDasMarcas | na `corrigida`: a sessão da operária real, que passa a valer para a rede de arquivamento; igual à `De`, a marca não vale |

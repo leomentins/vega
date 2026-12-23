@@ -11,6 +11,7 @@ Objetivo: sair com um design aprovado por quem decide, uma decisão por vez.
 3. **Fronteira escrita.** O que entra, o que fica de fora, e o que é critério de pronto observável ("QUANDO … ENTÃO … DEVE …").
 4. **Riscos cedo.** Para cada premissa que, se falsa, derruba o design: como medir, e quanto custa medir. Premissa barata de medir vira tarefa de sonda no plano (§2, passo 3).
 5. **Design aprovado.** Resumir o design em poucas linhas e pedir o sim explícito. Sem sim, não há plano.
+6. **Parar no desenho.** Com o design aprovado e gravado no git, a sessão do brainstorm cria a maestra do ciclo (3 níveis; `create_session`) e para: ela não roda a revisão do desenho, o plano nem a revisão do plano. Um desenho que gera vários ciclos cria uma maestra para cada um. Quem roda o quê: §3.
 
 ## 2. Escrever o plano conduzível
 
@@ -31,6 +32,20 @@ Objetivo: um arquivo por ciclo que o adaptador declarado lê sem adivinhar nada.
 ## 3. De sessão a sessão
 
 Cada fase tem a sua condutora, chamada pelo nome da fase, e quem cria todas é a maestra do ciclo (sempre 3 níveis; D10c e D5b do L4): com o design aprovado, a maestra cria o ramo de planejamento e a condutora de planejamento; com o planejamento mesclado, o ramo de execução e a condutora da F0. Antes de criar, tudo no git, nenhuma decisão aberta.
+
+**Quem roda cada etapa.** É a regra comum a todo projeto conduzido. A skill de etapa do projeto aponta para esta tabela em vez de copiá-la, e a página do projeto guarda só o que é dele: o nome das etapas, onde o desenho é gravado e o que difere daqui, com a decisão que o mudou.
+
+| Etapa | Sessão que roda | Onde grava | Quem empurra | Pergunta ao operador |
+| --- | --- | --- | --- | --- |
+| desenho (brainstorm, validação, documento, deck) | a que o operador abriu, ou filha dela | onde o projeto grava o desenho | a que o operador abriu | direto, na sessão que o operador abriu; a filha pergunta por ela |
+| criar a maestra (3 níveis) | a que o operador abriu, que então para | — | — | — |
+| revisão do desenho, plano | uma filha da condutora de planejamento por etapa | ramo de planejamento | ninguém: a etapa só commita | sobe pela condutora e pela maestra (3 níveis; passo 4) |
+| revisão do plano | uma filha da condutora de planejamento por rodada | ramo de planejamento | a própria etapa, a cada rodada (a declarada `empurra`) | idem |
+| mesclar o planejamento | a maestra (3 níveis), com o sim do operador | ramo principal | — | direto, na maestra |
+| execução | uma condutora por fase, uma operária por tarefa | ramo de execução | a condutora, no fim da fase | sobe pela maestra (3 níveis) |
+| fechamento | a condutora de fechamento; a mescla é da maestra (3 níveis) | ramo de execução, depois o principal | a condutora | sobe pela maestra |
+
+A tabela diz o padrão, não uma proibição: o operador que pede uma etapa em outra sessão é atendido. Fora de ciclo, a sessão avulsa roda a skill. Travar a skill para só rodar digitada (`disable-model-invocation`) é escolha do projeto: a trava também pode recusar a sessão de etapa que a condutora cria.
 
 **A condutora de planejamento conduz o planejamento inteiro.** O pedido de conduzir um ciclo que ainda não tem plano conduzível **é** a fase de planejamento, não falha de pré-voo: a condutora não para por falta de plano e não pergunta ao operador se roda a etapa seguinte, nem onde. O laço:
 

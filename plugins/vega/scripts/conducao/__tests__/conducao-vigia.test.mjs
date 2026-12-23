@@ -906,6 +906,46 @@ test("ciclo fechado não conta na checagem de fora", async (t) => {
   assert.ok(semGit.ciclos.some((c) => c.ciclo === FECHADO));
 });
 
+test("ramo aberto depois de marca alheia no principal não herda o encerramento dela", (t) => {
+  const raiz = pastaTmp(t);
+  const g = (...a) => execFileSync("git", ["-C", raiz, ...a], { encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main");
+  g("config", "user.name", "t");
+  g("config", "user.email", "t@t");
+  g("config", "core.hooksPath", "/dev/null");
+  g("commit", "-q", "--allow-empty", "-m", "raiz");
+  const marca = (id) =>
+    g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo sessao encerrada", "-m", `Conducao-Encerrada: ciclo\nConducao-Nonce: abc${id ? `\nConducao-Ciclo-Id: ${id}` : ""}`);
+  const publicar = () => g("update-ref", "refs/remotes/origin/main", "refs/heads/main");
+  // Ramo nascido do principal que já tem a marca com o id de outro ciclo (sem ramo).
+  marca("ATLAS-3");
+  publicar();
+  g("checkout", "-q", "-b", "ciclo-GEMEO-4", "main");
+  g("commit", "-q", "--allow-empty", "-m", "trabalho do ciclo");
+  assert.equal(cicloEncerrado(raiz, "GEMEO-4"), false, "marca com o id de outro ciclo não encerra este");
+  assert.equal(cicloEncerrado(raiz, "ATLAS-3"), true, "o dono da marca segue encerrado");
+  // O id de outro ciclo não encerra nem fora do principal.
+  marca("OUTRO-9");
+  assert.equal(cicloEncerrado(raiz, "GEMEO-4"), false);
+  // Marca sem id que o principal do origin já alcança: o ramo aberto depois a herda, e ela não conta.
+  g("checkout", "-q", "main");
+  marca(null);
+  publicar();
+  g("checkout", "-q", "-b", "ciclo-GEMEO-5", "main");
+  g("commit", "-q", "--allow-empty", "-m", "trabalho do ciclo");
+  assert.equal(cicloEncerrado(raiz, "GEMEO-5"), false, "marca sem id herdada do principal não encerra");
+  // Principal ilegível (origin/HEAD pendurado): o erro do git não encerra, o ciclo segue checado.
+  g("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/sumiu");
+  assert.equal(cicloEncerrado(raiz, "GEMEO-5"), false, "erro do git não vira encerramento");
+  g("symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+  // A marca própria, só no ramo, encerra: sem id (ciclo com ramo) ou com o id dele.
+  marca(null);
+  assert.equal(cicloEncerrado(raiz, "GEMEO-5"), true);
+  g("checkout", "-q", "ciclo-GEMEO-4");
+  marca("GEMEO-4");
+  assert.equal(cicloEncerrado(raiz, "GEMEO-4"), true);
+});
+
 test("ciclo fechado com o ramo apagado depois da mescla segue fora da checagem", async (t) => {
   const pasta = pastaTmp(t);
   const MESCLADO = "TESTE-4-mesclado";

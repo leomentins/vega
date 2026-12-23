@@ -12,7 +12,7 @@ import { appendFileSync, cpSync, existsSync, readFileSync, rmSync, writeFileSync
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHAVES, arquivoPadrao, destinoPadrao, gravarSincrono, jeitoDaEstacao, montarLinha } from "../linha.mjs";
+import { CHAVES, TIMEOUT_DO_DESTINO_MS, arquivoPadrao, destinoPadrao, gravarSincrono, jeitoDaEstacao, montarLinha } from "../linha.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
@@ -31,6 +31,8 @@ const ESCADA = {
     inherit: { model: "inherit" },
   },
 };
+// Quem prova o prazo é o modo `lento`, com o prazo real; o resto não pode depender da carga da máquina.
+process.env.VEGA_LINHA_PRAZO_MS = "60000";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
 
 /** O repositório de teste, com um adaptador cujo destino grava em `LINHA_ARQ` e obedece a `LINHA_MODO`. */
@@ -48,7 +50,7 @@ export const despachoDoProjeto = {
   async destinoDaLinha(l) {
     const m = process.env.LINHA_MODO;
     if (m === "lanca") throw new Error("destino quebrado");
-    if (m === "lento") await new Promise((r) => setTimeout(r, 4000));
+    if (m === "lento") await new Promise((r) => setTimeout(r, 60000));
     __fs.appendFileSync(process.env.LINHA_ARQ, JSON.stringify(l) + "\\n");
   },
   acharDespacho(n) {
@@ -78,7 +80,7 @@ function rodarGuard(toolInput, modo) {
   const r = spawnSync(process.execPath, [GUARD], {
     input: JSON.stringify({ tool_name: "Agent", tool_input: toolInput }),
     encoding: "utf8",
-    env: { ...process.env, CLAUDE_PROJECT_DIR: RAIZ, ALTAIR_CONDUCAO_LOG_DIR: dir, LINHA_ARQ: arq, LINHA_MODO: modo ?? "", SISTOLI_HOST: "claude" },
+    env: { ...process.env, CLAUDE_PROJECT_DIR: RAIZ, ALTAIR_CONDUCAO_LOG_DIR: dir, LINHA_ARQ: arq, LINHA_MODO: modo ?? "", SISTOLI_HOST: "claude", ...(modo === "lento" ? { VEGA_LINHA_PRAZO_MS: "" } : {}) },
   });
   const log = path.join(dir, "despacho-guard.log");
   return { r, arq, dir, ms: Date.now() - t0, log: lerLinhas(log), linhas: lerLinhas(arq) };
@@ -172,10 +174,17 @@ test("guard: destino que lança ou demora sai com a mesma decisão; a linha-perd
       assert.deepEqual(Object.keys(perdida(x)[0]).sort(), ["acao", "despacho_id", "motivo", "ts"]);
       assert.equal(JSON.stringify(x.log).includes(SENTINELA), false);
     }
-    assert.ok(lento.ms < 4500, `o guard esperou o destino lento: ${lento.ms} ms`);
+    // O destino dorme 60 s: a folga até 30 s é da máquina carregada, nunca da espera.
+    assert.ok(lento.ms < 30000, `o guard esperou o destino lento: ${lento.ms} ms`);
   } finally {
     for (const x of [normal, lanca, lento]) rmSync(x.dir, { recursive: true, force: true });
   }
+});
+
+test("o prazo do destino no guard cabe com folga no timeout de 5 s do hook, e é o mesmo do linha.mjs", () => {
+  const doGuard = Number(/^const PRAZO_DO_DESTINO_MS = (\d+);$/m.exec(readFileSync(GUARD, "utf8"))?.[1]);
+  assert.equal(doGuard, TIMEOUT_DO_DESTINO_MS);
+  assert.ok(doGuard <= 3000, `prazo de ${doGuard} ms: o hook morreria antes de gravar a linha-perdida`);
 });
 
 test("guard: prompt com uma linha [modelo] antiga não é reescrito; o despacho_id novo vai a quem despacha", () => {

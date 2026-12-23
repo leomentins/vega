@@ -239,8 +239,9 @@ export function ciclosDoLog(pastaDoLog) {
 /**
  * O ciclo já fechou (D-VEGA37-37): algum ramo do ciclo no git de `repo` (`ciclo-<id>` ou
  * `ciclo-<id>-*`, local ou de remoto) traz a marca `Conducao: ciclo sessao encerrada` com o trailer
- * `Conducao-Encerrada: ciclo`; ou, depois da mescla, quando o ramo some (D-VEGA37-38), o ramo
- * principal do origin (`origin/HEAD`, senão `origin/main`) traz o squash do ciclo: subject que
+ * `Conducao-Encerrada: ciclo`, sem o `Conducao-Ciclo-Id` de outro ciclo e, sem id nenhum, fora do
+ * principal do origin (o ramo aberto depois herda as marcas que moram lá); ou, depois da mescla,
+ * quando o ramo some (D-VEGA37-38), o ramo principal do origin (`origin/HEAD`, senão `origin/main`) traz o squash do ciclo: subject que
  * começa por `<id> ` e corpo com a linha `* Conducao: ciclo sessao encerrada` e a linha
  * `Conducao-Encerrada: ciclo`; ou, no ciclo sem ramo, a marca com o `Conducao-Ciclo-Id` dele no
  * principal (`encerradoSemRamo`); ou o plano do ciclo arquivado no principal do origin, sem plano
@@ -271,12 +272,14 @@ export function cicloEncerrado(repo, ciclo) {
     } catch {
       continue;
     }
-    const log = git(["log", "-F", "--grep=Conducao-Encerrada: ciclo", "--format=%H%x1f%s%x1f%(trailers:key=Conducao-Encerrada,valueonly)%x1e", ref]);
+    const log = git(["log", "-F", "--grep=Conducao-Encerrada: ciclo", "--format=%H%x1f%s%x1f%(trailers:key=Conducao-Encerrada,valueonly)%x1f%(trailers:key=Conducao-Ciclo-Id,valueonly)%x1e", ref]);
     if (log.status !== 0) continue;
     for (const reg of log.stdout.split("\x1e")) {
-      const [sha, subject, enc] = reg.trim().split("\x1f");
+      const [sha, subject, enc, id] = reg.trim().split("\x1f");
       if (alheios.has(sha)) continue;
-      if (subject === "Conducao: ciclo sessao encerrada" && enc?.trim() === "ciclo") return true;
+      if (subject !== "Conducao: ciclo sessao encerrada" || enc?.trim() !== "ciclo") continue;
+      const deQual = id?.trim();
+      if (deQual ? deQual === ciclo : foraDoPrincipalDoOrigin(git, sha)) return true;
     }
   }
   return squashEncerradoNoPrincipal(git, ciclo) || encerradoSemRamo(git, repo, ciclo) || planoArquivadoNoPrincipal(git, repo, ciclo);
@@ -344,6 +347,20 @@ function encerradoSemRamo(git, repo, ciclo) {
     }
   }
   return false;
+}
+
+/**
+ * A marca sem id está fora do principal do origin: é do próprio ramo. A que o principal já alcança
+ * não diz de que ciclo é, e todo ramo aberto depois a herda. Só o status 1 do `merge-base` prova que
+ * está fora: git que falha (principal ilegível) ⇒ false, e o ciclo segue checado. Clone sem
+ * `origin/HEAD` nem `origin/main` ⇒ true: a marca conta, porque não há principal com que comparar.
+ * Limites declarados: projeto que mescla o ciclo sem squash leva a marca ao principal, e o ciclo só
+ * segue encerrado pelo plano arquivado (aviso a mais); e a marca sem id herdada de outro ramo de
+ * ciclo, ou de um principal que este clone ainda não buscou, ainda conta como do ramo (silêncio).
+ */
+function foraDoPrincipalDoOrigin(git, sha) {
+  const ref = principalDoOrigin(git);
+  return ref === null || git(["merge-base", "--is-ancestor", sha, ref]).status === 1;
 }
 
 /** O ramo principal do origin: `origin/HEAD` resolvido, senão `refs/remotes/origin/main`; ou null. */
