@@ -13,7 +13,7 @@ Verbos: `node <raiz do plugin>/scripts/conducao/conducao.mjs <verbo> --repo <wor
 
 ## Dois papéis de sessão
 
-Um ciclo tem três papéis (sempre 3 níveis, D10c do L4):
+Um ciclo tem três papéis (sempre 3 níveis):
 
 | Papel | Quantas | Quem cria | O que faz |
 | --- | --- | --- | --- |
@@ -34,7 +34,7 @@ O que sobe de papel a papel:
 
 ## Três níveis
 
-A sessão que o operador abre com "conduzir <ciclo>" é a maestra: `niveis` não pergunta, e sem marca vale 3 (a marca antiga de 2 só vale para ciclo legado). A maestra cria cada ramo sem checkout (`conducao.mjs criar-ramo --tipo plano|execucao`), a proposta em rascunho e a inscrição; o ramo vive na árvore da condutora da fase, que o adota pelos passos do texto da primeira. Ela mescla os dois ramos por squash — o de planejamento com o `/plan-review` executável e o sim do operador; o de execução no `MESCLAR <N> <sha>` do `/close-cycle`, respondendo `MESCLADO <sha>` —, apaga o ramo local e no origin e solta a inscrição.
+A sessão que o operador abre com "conduzir <ciclo>" é a maestra: `niveis` não pergunta, e sem marca vale 3 (a marca antiga de 2 só vale para ciclo legado). A maestra cria cada ramo sem checkout (`conducao.mjs criar-ramo --tipo plano|execucao`), a proposta em rascunho e a inscrição; o ramo vive na árvore da condutora da fase, que o adota pelos passos do texto da primeira. Ela mescla os dois ramos por squash (`references/maestra.md` §Mesclagem).
 
 Toda condutora é filha da maestra; só a passagem da maestra soma elo, e ela pergunta antes ao operador (`herdeira-da-maestra`). A condutora soma `maestra` e `linhagem` à entrada; na passagem o `proximo` emite `pedir-herdeira` (§3). O operador responde na sessão da maestra (`PERGUNTA`/`RESPOSTA` com `Recibo:`), e a condutora só aplica com `resposta-da-maestra` saindo `aplicar`. Detalhe: [`references/maestra.md`](references/maestra.md).
 
@@ -155,9 +155,9 @@ node <raiz do plugin>/scripts/conducao/conducao.mjs ci --push-em <hora> --runs r
 ```
 
    - `esperar` — run não nasceu dentro do prazo (`BOTOES.prazoRunCiMin`) ou está em curso.
-   - `avisar sem-run` — avisar o operador **sem ele pedir**, com o estado de mesclagem: proposta `CONFLICTING` não gera run, e o check fica pendente para sempre.
+   - `avisar sem-run` — avisar o operador **sem ele pedir**, com o estado de mesclagem (proposta `CONFLICTING` não gera run).
    - `avisar proposta-desalinhada` — `headRefOid` ≠ SHA; empurrar antes de ler.
-   - `ler-run` — `conclusion` não é veredito: ler por dentro (`lerPorDentro`, o agregador de desfechos, `--log-failed`).
+   - `ler-run` — ler por dentro (`lerPorDentro`, o agregador de desfechos, `--log-failed`).
 4. **Usar** — `{ sha, veredito, run }` entra como `ci` na entrada do `proximo`, que não lê run (limite declarado): o `encerrar-sessao` confia no veredito lido.
 
 ## 5. Regras

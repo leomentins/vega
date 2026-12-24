@@ -28,6 +28,8 @@
  *   vega-chave-do-log-da-conducao, 23/11/2026)
  *   (idempotente: o mesmo estado dá o mesmo `pergunta_id` e a mesma chave) e devolve o bloco. Registro
  *   fora do ar não trava: o bloco sai marcado `sem registro` e o evento fica na fila (D-VEGA19-24).
+ *   Ciclo já fechado sai fora de ciclo, na chave e no registro (`saiDoCicloFechado`; D30a,
+ *   24/12/2026), pela peça opcional `pecas.cicloFechado` do projeto.
  *   Reabertura calada some (T45, D-VEGA19-56): a mesma sessão, número e assunto com outro conteúdo
  *   recusa `conteudo-diferente`, e o número de decisão que outra pergunta do mesmo ciclo (fora de
  *   ciclo, da mesma sessão) já usou recusa `numero-ja-usado`, as duas citando o id existente, salvo
@@ -92,7 +94,7 @@ import { PONTEIRO_DO_AUTORIZAR, SESSAO_DO_CONSENTIMENTO } from "../conducao/cons
 import { carregar as carregarDestinatarios } from "./destinatarios.mjs";
 import { eventosDoTextoDoListEvents, hostProva, origemEfetiva as origemDaProva, SESSAO_DE_NUVEM, ultimaMensagemDoOperador } from "./prova.mjs";
 import { renderizar } from "./renderizar.mjs";
-import { chaveDoRamo, ramoAtual } from "./chave.mjs";
+import { chaveDoRamo, cicloDoRamo, ramoAtual } from "./chave.mjs";
 import { chaveDoLog, sessaoDaArvore } from "./chave-do-log.mjs";
 import { sombrear } from "./sombra.mjs";
 import { escolhasCitadas, lerTokens } from "./escolhas.mjs";
@@ -670,6 +672,73 @@ export function cicloDaAbertura(cicloDado, chave, { ramo = null, daChaveDada = n
   return null;
 }
 
+/** A pergunta que só se confere no ciclo dela (`PONTEIROS_DE_CICLO`). */
+function ponteiroDeCiclo(p) {
+  return typeof p.ponteiro === "string" && PONTEIROS_DE_CICLO.some((x) => p.ponteiro.startsWith(x));
+}
+
+/**
+ * A pergunta sai do ciclo porque ele já fechou (D30a, 24/12/2026: no fechamento do VEGA-43 o contador
+ * mandou numerar a partir de D1 e a chave saiu `VEGA-43-…/F4/-/1`)? `cicloFechado(ciclo)` é a peça
+ * opcional do projeto, que devolve booleano ou lança. Sem ela, ou sem resposta, a pergunta fica no
+ * ciclo, com aviso em stderr, e valem as recusas de sempre: a conferência não acrescenta nenhuma.
+ * Ficam no ciclo, mesmo fechado, a pergunta da condução (o ponteiro dela só se confere nele) e a que
+ * já foi aberta nele.
+ */
+async function saiDoCicloFechado(registro, { p, bruta, sessao, ciclo, supersedes, cicloFechado }) {
+  if (ciclo === null || ponteiroDeCiclo(p)) return false;
+  const segue = (porque) => {
+    process.stderr.write(`aviso: ciclo-fechado-nao-conferido: ${porque}; a pergunta segue no ciclo ${ciclo} (se o abrir a recusar pelo numero, rode de novo)\n`);
+    return false;
+  };
+  if (typeof cicloFechado !== "function") return segue("o projeto não entrega a peça cicloFechado");
+  let fechado;
+  try {
+    fechado = await cicloFechado(ciclo);
+  } catch (e) {
+    return segue(e instanceof Error ? e.message : String(e));
+  }
+  if (typeof fechado !== "boolean") return segue("a peça cicloFechado não devolveu booleano");
+  if (!fechado) return false;
+  const jaAberta = await jaAbertaNoCiclo(registro, { p, bruta, sessao, ciclo, supersedes });
+  if (jaAberta === null) return segue("registro fora do ar, não se sabe se a pergunta já era do ciclo");
+  if (jaAberta) return false;
+  process.stderr.write(`aviso: ciclo-fechado: ${ciclo} já fechou; a pergunta sai fora de ciclo, na chave e no registro, com o número corrido da sessão\n`);
+  return true;
+}
+
+/**
+ * A pergunta já é do ciclo: ela mesma ou a que ela supera foi aberta num ciclo, ou a reabertura que
+ * `conferirReabertura` reconhece ali (o id da v1, o mesmo assunto e número com outro conteúdo, o id de
+ * nuvem corrigido, a mesma pergunta ainda sem resposta aberta por outra sessão, que ela recusa citando
+ * o id). `null` quando o registro não responde.
+ */
+async function jaAbertaNoCiclo(registro, { p, bruta, sessao, ciclo, supersedes }) {
+  const aberturas = (l) => l.eventos.filter((e) => e.evento === "abertura" && (e.ciclo ?? null) !== null);
+  for (const id of [p.id, supersedes].filter((x) => x !== null)) {
+    const l = await registro.ler({ pergunta_id: id });
+    if (l.sem_registro) return null;
+    if (aberturas(l).some((a) => a.pergunta_id === id)) return true;
+  }
+  const l = await registro.ler({ ciclo });
+  if (l.sem_registro) return null;
+  if (l.truncado) process.stderr.write("aviso: conferencia-truncada: a leitura do ciclo fechado foi cortada no teto; reabertura mais antiga pode nao ter sido vista\n");
+  const base = { sessao, numero: p.numero, assunto: p.assunto, tentativa: bruta.tentativa ?? null };
+  const idDaV1 = idDaPergunta({ ...base, versao: 1 });
+  const respondidas = new Set(l.eventos.filter((e) => e.evento === "resposta").map((e) => e.pergunta_id));
+  return aberturas(l).some((a) => {
+    if (a.ciclo !== ciclo) return false;
+    if (mesmaAbertura(a, p) && (SESSAO_DE_NUVEM.test(a.sessao ?? "") || !respondidas.has(a.pergunta_id))) return true;
+    return a.pergunta_id === idDaV1 || (/^[0-9a-f]{16}$/.test(a.conteudo ?? "") && idDaPergunta({ ...base, conteudo: a.conteudo }) === a.pergunta_id);
+  });
+}
+
+/** A chave sem o ciclo fechado (nem a fase e a task dele); a origem fica, e o slug do ramo fora de ciclo entra. */
+function chaveForaDeCiclo(chave, ramo) {
+  const { ciclo: _c, fase: _f, task: _t, ...resto } = chave ?? {};
+  return completarChave(resto, { ramo: cicloDoRamo(ramo) === null ? ramo : null });
+}
+
 /**
  * As espécies próprias do projeto nas peças (VEGA-39 T4): `{ <coordenada>: { <gênero>: [espécie, …] } }`.
  * Ausentes ⇒ `null` (só o vocabulário do corpo). Presentes e fora dessa forma ⇒ recusa apontando o
@@ -686,18 +755,19 @@ function especiesDasPecas(pecas) {
 
 /**
  * Abre a pergunta: valida pela forma, grava a abertura e só então devolve o bloco.
+ * `cicloFechado` é a peça do projeto que o `principal` passa (`saiDoCicloFechado`).
  * Devolve `{ pergunta_id, texto, nativo, sem_registro, motivo, gravados, ja_existiam, fila }`.
  */
-export async function abrir(entrada, { registro, destinatarios = carregarDestinatarios(), carimbo, sombra = null, env = process.env, ramo = null, conducao = null } = {}) {
+export async function abrir(entrada, { registro, destinatarios = carregarDestinatarios(), carimbo, sombra = null, env = process.env, ramo = null, conducao = null, cicloFechado = null } = {}) {
   if (!entrada || typeof entrada !== "object" || Array.isArray(entrada)) throw new ErroComando("abrir: esperado objeto { sessao?, ciclo?, chave?, pergunta }");
   for (const k of Object.keys(entrada)) if (!CAMPOS_DO_ABRIR.has(k)) throw new ErroComando(`abrir: campo desconhecido ${k.replace(/[^A-Za-z0-9_]/g, "").slice(0, 40)}`);
   const { ciclo: cicloDado = null, achado = false, supersedes = null } = entrada;
   const sessao = sessaoDoAbrir(entrada.sessao, env);
-  const chave = completarChave(entrada.chave ?? null, { ciclo: cicloDado, ramo, log: logDaConducao(entrada, ramo, conducao) });
+  let chave = completarChave(entrada.chave ?? null, { ciclo: cicloDado, ramo, log: logDaConducao(entrada, ramo, conducao) });
   if (typeof achado !== "boolean") throw new ErroComando("abrir: achado e booleano");
   if (supersedes !== null && !(typeof supersedes === "string" && PERGUNTA_ID.test(supersedes))) throw new ErroComando("abrir: supersedes esperado p-<16 hex>");
   if (cicloDado !== null && !(typeof cicloDado === "string" && CICLO.test(cicloDado))) throw new ErroComando("abrir: ciclo fora da forma ([A-Za-z][A-Za-z0-9._-])");
-  const ciclo = cicloDaAbertura(cicloDado, chave, { ramo, daChaveDada: entrada.chave && typeof entrada.chave === "object" ? (entrada.chave.ciclo ?? null) : null });
+  let ciclo = cicloDaAbertura(cicloDado, chave, { ramo, daChaveDada: entrada.chave && typeof entrada.chave === "object" ? (entrada.chave.ciclo ?? null) : null });
   const bruta = entrada.pergunta && typeof entrada.pergunta === "object" ? { ...entrada.pergunta } : entrada.pergunta;
   if (bruta && typeof bruta === "object" && bruta.id == null && bruta.sessao === undefined) bruta.sessao = sessao;
   pecasDe(registro);
@@ -717,7 +787,7 @@ export async function abrir(entrada, { registro, destinatarios = carregarDestina
   }
   // A pergunta da condução (`autorizar-ciclo:` ou `conducao:`) só se confere no ciclo dela: sem ciclo
   // resolvido, recusa aqui, na abertura, e não depois da resposta, no verbo que a lê.
-  if (ciclo === null && typeof p.ponteiro === "string" && PONTEIROS_DE_CICLO.some((x) => p.ponteiro.startsWith(x)))
+  if (ciclo === null && ponteiroDeCiclo(p))
     throw new ErroComando(`abrir: pergunta-sem-ciclo: o ponteiro ${p.ponteiro.split(":")[0]}: e de ciclo, e nem --ciclo, nem a chave, nem o ramo da arvore dizem qual; passe --ciclo <id>`);
   // A do autorizar tem um item só (D-VEGA19-44): o `autorizar-ciclo` recusa a de vários, e sem esta
   // recusa o operador responde e tem de repetir o sim (ATLAS-5, 23/12/2026).
@@ -725,6 +795,11 @@ export async function abrir(entrada, { registro, destinatarios = carregarDestina
     throw new ErroComando(`abrir: autorizar-com-varios-itens: a pergunta ${PONTEIRO_DO_AUTORIZAR} tem um item so e veio com ${p.itens.length}; abra o item do autorizar sozinho numa pergunta, e os outros noutra, sem esse ponteiro`);
   // Pergunta sobre achado: as opcoes sao os destinos do contrato, e so eles (AC-VEGA19-4).
   if (achado) pecasDe(registro).conferirOpcoesDeAchado(p.itens, ErroComando);
+  // O ciclo já fechou: a pergunta nova sai fora dele, na chave e no registro (D30a).
+  if (await saiDoCicloFechado(registro, { p, bruta, sessao, ciclo, supersedes, cicloFechado })) {
+    chave = chaveForaDeCiclo(chave, ramo);
+    ciclo = null;
+  }
   // A reabertura calada some (D-VEGA19-56): conferida contra o registro antes de gravar.
   const reaberta = await conferirReabertura(registro, { p, bruta, sessao, ciclo, supersedes, opcoes });
   p = reaberta.pergunta;
@@ -1451,7 +1526,7 @@ export async function principal(argv, { registro = null, stdout = process.stdout
       entrada = chaveDosFlags(entrada, o);
       const ondeAbre = o.repo ? path.resolve(o.repo) : process.cwd();
       const esperar = o.esperar !== undefined ? minutosDaEspera(o.esperar) : null;
-      r = await abrir(entrada, { registro: reg, sombra: sombrear, ramo: ramoAtual(ondeAbre), conducao: conducaoDoCwd(o.repo ? path.resolve(o.repo) : raizPadrao(), ondeAbre) });
+      r = await abrir(entrada, { registro: reg, sombra: sombrear, ramo: ramoAtual(ondeAbre), conducao: conducaoDoCwd(o.repo ? path.resolve(o.repo) : raizPadrao(), ondeAbre), cicloFechado: reg.pecas?.cicloFechado ?? null });
       if (esperar !== null) {
         // Só com --esperar: sem ele o abrir já devolveu na hora (D-VEGA43-5).
         stdout.write(o.json ? "" : `${r.texto}\n`);
