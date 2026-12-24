@@ -19,21 +19,16 @@ pergunta de distância, e simplificar corta ruído, nunca corta opção.
 Dk. <título em linguagem de comportamento/UX — nunca de schema, coluna, função ou diff>
 
 <1-2 linhas do que está em jogo, em consequência observável>
-- (a) <opção em 1 linha>
-- (b) <opção em 1 linha>
-→ Recomendo (a) — <motivo em meia linha>
-_Decide:_ <papel — só quando ESTE item foge do papel do cabeçalho>
-
-D<k+1>. <item cuja opção esconde custo — §Pró e contra: as opções vão em tabela>
-
-<1-2 linhas do que está em jogo>
 
 | Opção | Pró | Contra |
 |---|---|---|
 | (a) <opção em 1 linha> | <o que se ganha> | <o que se paga> |
 | (b) <opção em 1 linha> | … | … |
 
-→ Recomendo (b) — <motivo em meia linha>
+→ Recomendo (a) — <motivo em meia linha>
+_Decide:_ <titular — só quando ESTE item foge do mandato do cabeçalho>
+
+D<k+1>. <o item seguinte, na mesma forma>
 
 Diz Dk-…-D<último k do bloco> e a letra, ou texto livre, para eu seguir.   (um item só: "Diz Dk e a letra, ou texto livre, para eu seguir.")
 <!-- decisao Dk = <ciclo>/<fase>/<task>/<código> · origem <papel> · estrago <g/e> · etapa <g/e> · quem <g/e> · toca <g/e> -->   (posições fixas, `-` no vazio; regra 5)
@@ -125,8 +120,12 @@ nunca no cabeçalho (regra 7).
    > D3. A recuperação depois de queda não tem como ser testada no servidor
    >
    > O teste precisa derrubar a rede, e o servidor de CI não deixa. Se seguir sem ele: a recuperação embarca sem prova.
-   > - (a) testar na estação, à mão, e registrar o resultado na fase
-   > - (b) adiar o teste para a fase de portabilidade
+   >
+   > | Opção | Pró | Contra |
+   > |---|---|---|
+   > | (a) testar na estação, à mão, e registrar o resultado na fase | a prova sai nesta fase | custa uma sessão |
+   > | (b) adiar o teste para a fase de portabilidade | nada a fazer agora | a recuperação embarca sem prova |
+   >
    > → Recomendo (a) — a prova sai nesta fase, e custa uma sessão
    >
    > Diz D3 e a letra, ou texto livre, para eu seguir.
@@ -151,7 +150,7 @@ nunca no cabeçalho (regra 7).
    (o singular ou o plural concorda com o número de itens); com outro mandato, o rótulo dele
    (`Decisão societária`, ou outro rótulo que o projeto nomeia). Mandato, nunca nome civil — eixos diferentes têm donos diferentes (a
    tabela de escalonamento do projeto diz qual), e um bloco sem destinatário chega a quem o leu
-   primeiro, não a quem pode cravar. O papel do cabeçalho cobre todos os itens; o item que foge
+   primeiro, não a quem pode cravar. O mandato do cabeçalho cobre todos os itens; o item que foge
    dele declara o seu numa linha `_Decide:_ <titular>` dentro do item. **Número no cabeçalho,
    nenhum** — nem contagem, nem a sequência da sessão: os números vivem só nos itens (regra 5), no
    fecho e na chave escondida. Com dois números disputando o cabeçalho (contagem do bloco ×
@@ -164,8 +163,8 @@ nunca no cabeçalho (regra 7).
    linha de rodapé a mais.
 9. **A primeira linha diz o tipo da saída.** Toda saída que para diante do operador abre com uma
    linha em negrito no molde do cabeçalho de decisão, e o leitor sabe o que é antes de ler o resto:
-   - **`Decisão de <papel> — <assunto>`** (plural `Decisões` com mais de um item) — depende de quem
-     o papel nomeia; regras 1-8.
+   - **`Decisão de <mandato> — <assunto>`** (plural `Decisões` com mais de um item) — depende de quem
+     tem o mandato; regras 1-8.
    - **`Relatório — <o que rodou>: <resultado em comportamento>`** — o que aconteceu; nada depende
      dele, salvo decisões pendentes, que vão no fim, em bloco de decisão próprio.
    - **`Aviso — <o quê>`** — informação que muda o que ele faz em seguida, sem pergunta.

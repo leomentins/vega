@@ -47,7 +47,7 @@ Cada mensagem de condutora deste ciclo tem a primeira linha numa destas formas:
 
 Entre mensagens, a maestra para. Quem a acorda é a mensagem seguinte, ou o operador.
 
-**Antes de dormir:** no fim do turno, antes de parar à espera de filha, rodar `conducao.mjs antes-de-dormir --espera-min <n>`, com `<n>` o maior `prazoMin` das filhas em curso. `compactar` ⇒ compactar o contexto agora, porque a espera passa do tempo de vida do cache (5 min com `FORCE_PROMPT_CACHING_5M=1` no ambiente da sessão, 60 sem ela) e o acordar reescreveria o contexto inteiro; `seguir` ⇒ parar como está. A linha de andamento das filhas que não pede ação (só fim de task ou pergunta, como o contrato delas já diz) não pede resposta além de uma linha.
+**Antes de dormir:** no fim do turno, antes de parar à espera de filha, rodar `conducao.mjs antes-de-dormir --espera-min <n>`, com `<n>` o maior `prazoMin` das filhas em curso. `compactar` ⇒ a espera passa do tempo de vida do cache (5 min com `FORCE_PROMPT_CACHING_5M=1` no ambiente da sessão, 60 sem ela) e o acordar reescreveria o contexto inteiro: com autocompact em vigor (§Autocompact), só ler, sem nada ao operador; sem ele, pedir o `/compact` ao operador (§Herdeira); `seguir` ⇒ parar como está. A linha de andamento das filhas que não pede ação (só fim de task ou pergunta, como o contrato delas já diz) não pede resposta além de uma linha.
 
 **Nunca trocar modelo ou ferramentas no meio da sessão** (`/model`, ligar ou desligar MCP): a troca invalida o cache do prefixo e a maestra paga o contexto de novo. Mudança de modelo vai pela herdeira (`passar-maestra`).
 

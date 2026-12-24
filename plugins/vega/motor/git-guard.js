@@ -812,7 +812,8 @@ const SUBAGENT_BLOCKED = [
 // atravessa `/` (o do shell nao): alarga o casamento, nunca o estreita. Expansao na palavra
 // (`$PWD/.claude/st*/…`, `$'o'`, `$(pwd)`) vale `.*` quando a palavra ja tem curinga; sem curinga,
 // e o residual `$a$b` de cima.
-const MENCAO_DE_ESTADO = /(?<!-)-mode|(?<!-)-allow|\.claude[\\/]+state/i;
+// `read-mode-file.js` e a lib que LE o modo: citar o nome dela nao e mencao.
+const MENCAO_DE_ESTADO = /(?<!-)-mode(?!-file\.js)|(?<!-)-allow|\.claude[\\/]+state/i;
 // Lista FECHADA (VEGA-20 T9, D9a do operador): verbo que so le. `git` entra so com subcomando de
 // leitura (`SUBCOMANDOS_GIT_DE_LEITURA`). Verbo da lista que grava ou executa por OPCAO segue
 // barrado (`opcaoQueGrava`). Interpretador (`node`, `python3`, `perl`, `ruby`, `awk`, `sed`, `find`,
@@ -1069,9 +1070,27 @@ function curingaParaRegex(palavra) {
   return new RegExp("^(?:.*/)?(?:" + re + ")$", "i");
 }
 
+// `cat > arquivo <<'EOF'`: com o marcador entre aspas o corpo e dado, e o shell nao expande nada
+// nele (regex de um teste, `!(a && b)`). Sai so da busca por CURINGA, e so quando o resto do comando
+// apenas le: qualquer outro verbo (`bash`, `pytest`, `make`) pode executar o que foi gravado. O nome
+// literal segue julgado sobre o comando cru.
+const CORPO_DE_ARQUIVO =
+  /(^|[\n;&|])[ \t]*cat[ \t]+(?:(>>?[ \t]*[\w./@-]+)[ \t]+<<-?[ \t]*(['"])(\w+)\3|<<-?[ \t]*(['"])(\w+)\5[ \t]*(>>?[ \t]*[\w./@-]+))[ \t]*\n(?:(?!\t*\4\6(?:\n|$))[^\n]*\n)*\t*\4\6(?=\n|$)/g;
+const NAO_EXECUTA = new Set([...VERBOS_DE_LEITURA, "sed", "echo", "mkdir"]);
+function semCorpoDeArquivo(cmd) {
+  const resto = cmd.replace(CORPO_DE_ARQUIVO, "$1");
+  // substituicao executa por dentro; aspa em comentario engoliria a linha seguinte na leitura
+  if (/\$\(|`|[<>]\(|\$['"]|(?:^|\s)#[^\n]*['"]/.test(resto)) return cmd;
+  const soLe = desaspar(resto.replace(/(^|\s)#[^\n]*/g, "$1")).texto.split(/[|;&\n]+/).every((seg) => {
+    const palavras = seg.trim().split(/\s+/);
+    return !palavras[0] || (NAO_EXECUTA.has(palavras[0]) && !opcaoQueGrava(palavras, []));
+  });
+  return soLe ? cmd.replace(CORPO_DE_ARQUIVO, "$1 cat $2$7") : cmd;
+}
+
 function curingaAlcancaEstado(cmd, cwd) {
   let alvos = null;
-  for (const palavra of palavrasDoShell(cmd)) {
+  for (const palavra of palavrasDoShell(semCorpoDeArquivo(cmd))) {
     if (palavra.length > MAX_PALAVRA && palavra.some((p) => !p.literal && /[*?[{]/.test(p.c))) return true;
     const re = curingaParaRegex(palavra);
     if (re === null) continue;
