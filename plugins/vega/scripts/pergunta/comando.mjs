@@ -88,9 +88,9 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { conferirPor, conteudoDaPergunta, criarPergunta, ESQUEMA_VERSAO, ESQUEMAS_ACEITOS, estadoComLigacoes, idDaPergunta, ligacoesDasPerguntas, MANDATOS, mandatoDoPapel, mesmoEscopo, numerosDoItem } from "./forma.mjs";
-import { SESSAO_DO_CONSENTIMENTO } from "../conducao/consentimento.mjs";
+import { PONTEIRO_DO_AUTORIZAR, SESSAO_DO_CONSENTIMENTO } from "../conducao/consentimento.mjs";
 import { carregar as carregarDestinatarios } from "./destinatarios.mjs";
-import { eventosDoTextoDoListEvents, origemEfetiva as origemDaProva, SESSAO_DE_NUVEM, ultimaMensagemDoOperador } from "./prova.mjs";
+import { eventosDoTextoDoListEvents, hostProva, origemEfetiva as origemDaProva, SESSAO_DE_NUVEM, ultimaMensagemDoOperador } from "./prova.mjs";
 import { renderizar } from "./renderizar.mjs";
 import { chaveDoRamo, ramoAtual } from "./chave.mjs";
 import { chaveDoLog, sessaoDaArvore } from "./chave-do-log.mjs";
@@ -719,6 +719,10 @@ export async function abrir(entrada, { registro, destinatarios = carregarDestina
   // resolvido, recusa aqui, na abertura, e não depois da resposta, no verbo que a lê.
   if (ciclo === null && typeof p.ponteiro === "string" && PONTEIROS_DE_CICLO.some((x) => p.ponteiro.startsWith(x)))
     throw new ErroComando(`abrir: pergunta-sem-ciclo: o ponteiro ${p.ponteiro.split(":")[0]}: e de ciclo, e nem --ciclo, nem a chave, nem o ramo da arvore dizem qual; passe --ciclo <id>`);
+  // A do autorizar tem um item só (D-VEGA19-44): o `autorizar-ciclo` recusa a de vários, e sem esta
+  // recusa o operador responde e tem de repetir o sim (ATLAS-5, 23/12/2026).
+  if (typeof p.ponteiro === "string" && p.ponteiro.startsWith(PONTEIRO_DO_AUTORIZAR) && p.itens.length > 1)
+    throw new ErroComando(`abrir: autorizar-com-varios-itens: a pergunta ${PONTEIRO_DO_AUTORIZAR} tem um item so e veio com ${p.itens.length}; abra o item do autorizar sozinho numa pergunta, e os outros noutra, sem esse ponteiro`);
   // Pergunta sobre achado: as opcoes sao os destinos do contrato, e so eles (AC-VEGA19-4).
   if (achado) pecasDe(registro).conferirOpcoesDeAchado(p.itens, ErroComando);
   // A reabertura calada some (D-VEGA19-56): conferida contra o registro antes de gravar.
@@ -967,6 +971,24 @@ function escolhasEcoadas(literal) {
   return [...String(literal ?? "").matchAll(/(?<![A-Za-z0-9])D(\d{1,4})([a-z])(?![A-Za-z0-9])/g)].map((m) => ({ numero: Number(m[1]), letra: m[2] }));
 }
 
+/** As autorias provadas da pergunta: origem que prova, letras ecoadas e host que prova (sem prova do host, não conta como a primeira). */
+function provadasDe(daPergunta) {
+  return daPergunta.filter((e) => e.evento === "autoria" && ORIGENS_QUE_PROVAM.includes(e.origem_resposta) && hostProva(e.host ?? "claude") && escolhasEcoadas(e.resposta_literal).length > 0);
+}
+
+/**
+ * A primeira resposta provada vale (D-VEGA43-5, AC-VEGA43-7): a repetida não muda nada e a diferente
+ * é recusada com o motivo. Devolve `{ veredito: "repetida"|"diferente"|"livre", motivo }`; `livre` =
+ * ainda não há resposta provada (a sem prova nunca é a primeira). Exportado.
+ */
+export function julgarFrenteAProvada(pergunta_id, eventos, escolhas) {
+  const provadas = provadasDe((eventos ?? []).filter((e) => e?.pergunta_id === pergunta_id));
+  if (provadas.length === 0) return { veredito: "livre", motivo: null };
+  const primeira = provadas[0];
+  if (mesmasLetras(escolhasEcoadas(primeira.resposta_literal), escolhas)) return { veredito: "repetida", motivo: "resposta-provada-ja-gravada" };
+  return { veredito: "diferente", motivo: `a primeira resposta provada (${escolhasEcoadas(primeira.resposta_literal).map((x) => `D${x.numero}${x.letra}`).join(" ")}) vale; a diferente é recusada` };
+}
+
 const mesmasLetras = (a, b) => {
   const chave = (xs) => [...new Set(xs.map((x) => `${x.numero ?? ""}${x.letra}`))].sort().join(" ");
   return chave(a) === chave(b);
@@ -982,7 +1004,7 @@ const mesmasLetras = (a, b) => {
  */
 export function cedeAProvada(pergunta_id, eventos, escolhas, { origemFn = origemDaProva } = {}) {
   const daPergunta = (eventos ?? []).filter((e) => e?.pergunta_id === pergunta_id);
-  const provadas = daPergunta.filter((e) => e.evento === "autoria" && ORIGENS_QUE_PROVAM.includes(e.origem_resposta) && escolhasEcoadas(e.resposta_literal).length > 0);
+  const provadas = provadasDe(daPergunta);
   if (provadas.length > 0) return provadas.some((e) => mesmasLetras(escolhasEcoadas(e.resposta_literal), escolhas)) ? "resposta-provada-ja-gravada" : null;
   let o;
   try {
@@ -992,6 +1014,35 @@ export function cedeAProvada(pergunta_id, eventos, escolhas, { origemFn = origem
     throw new ErroComando(`pergunta ${pergunta_id} ja respondida com outro texto, e a origem da gravada nao se leu (${String(e?.message ?? e).split("\n")[0].slice(0, 160)}): nada gravado`);
   }
   return o && o.origem !== null && !ORIGENS_QUE_PROVAM.includes(o.origem) ? "resposta-sem-prova-cede" : null;
+}
+
+/**
+ * O teto da espera opcional do `abrir --esperar`, em minutos: o p99 da duração da operária medido em
+ * T2 (`operaria-p99-min: 493`, `notes/prazos-medidos-T2.md`, 22/12/2026) — nenhuma pergunta da
+ * condução espera mais que a operária mais longa já medida. Remedir em T2 antes de mexer.
+ */
+export const TETO_DA_ESPERA_MIN = 493;
+
+/** `--esperar <min>`: inteiro de 1 até o teto; fora disso recusa dizendo o teto (nunca corta calado). */
+export function minutosDaEspera(valor) {
+  const n = Number(valor);
+  if (!Number.isInteger(n) || n < 1) throw new ErroComando(`--esperar: esperado um inteiro de minutos (1 a ${TETO_DA_ESPERA_MIN})`, EXIT.USO);
+  if (n > TETO_DA_ESPERA_MIN) throw new ErroComando(`--esperar ${n}: acima do teto de ${TETO_DA_ESPERA_MIN} min (p99 da operária, T2); o \`abrir\` sem --esperar devolve na hora`, EXIT.USO);
+  return n;
+}
+
+/**
+ * Espera opcional pela resposta da pergunta aberta: relê o registro a cada `passoMs` até o teto.
+ * `abrir` nunca chama isto sozinho (devolve na hora, D-VEGA43-5). Devolve `{ respondida, resposta }`.
+ */
+export async function esperarResposta(pergunta_id, { registro, minutos, passoMs = 5000, dormir = (ms) => new Promise((r) => setTimeout(r, ms)), agora: relogio = Date.now } = {}) {
+  const limite = relogio() + minutosDaEspera(minutos) * 60000;
+  for (;;) {
+    const { resposta } = await estadoDe(registro, pergunta_id);
+    if (resposta) return { respondida: true, resposta };
+    if (relogio() >= limite) return { respondida: false, resposta: null };
+    await dormir(passoMs);
+  }
 }
 
 export async function responder({ pergunta_id, literal, origem = "agente", carimbo = agora(), destino: pedido = null, debito = null, recibo = null, por = null } = {}, { registro, origemFn } = {}) {
@@ -1028,6 +1079,10 @@ export async function responder({ pergunta_id, literal, origem = "agente", carim
   if (difere && !leitura.alternativa_livre && leitura.escolhas.length > 0) {
     const cede = cedeAProvada(pergunta_id, doRegistro?.eventos ?? [], leitura.escolhas, origemFn ? { origemFn } : {});
     if (cede) return { pergunta_id, ...leitura, destino, ja_respondida: true, cede, sem_registro: false, gravados: 0, ja_existiam: 0, fila: null };
+  }
+  if (!leitura.alternativa_livre && leitura.escolhas.length > 0) {
+    const frente = julgarFrenteAProvada(pergunta_id, doRegistro?.eventos ?? [], leitura.escolhas);
+    if (frente.veredito === "diferente") throw new ErroComando(`pergunta ${pergunta_id}: resposta-provada-diferente: ${frente.motivo}; uma resposta por pergunta; nada gravado`);
   }
   if (resposta && resposta.resposta_literal !== resposta_literal) {
     throw new ErroComando(`pergunta ${pergunta_id} ja respondida com outro texto; uma resposta por pergunta`);
@@ -1271,7 +1326,7 @@ export function formatarLeitura(r, { formatarAbertas } = {}) {
 // ── CLI ─────────────────────────────────────────────────────────────────────
 
 const USO =
-  "uso: comando.mjs abrir --arquivo <json|-> [--supersedes <p-id>] [--ciclo <id>] [--fase F<n>] [--task T<k>] [--origem <papel>] [--json]\n" +
+  "uso: comando.mjs abrir --arquivo <json|-> [--supersedes <p-id>] [--ciclo <id>] [--fase F<n>] [--task T<k>] [--origem <papel>] [--esperar <min>] [--json]\n" +
   "     comando.mjs responder --pergunta <p-id> --literal <texto> [--origem agente] [--recibo \"<sessao> <evento>\"] [--por <direto|hub:<sessao>|pessoa:<id>>]\n" +
   "                 [--destino <destino> [--porque <da lista curta> --severidade <s> --gatilho <texto> [--porque-livre <linha>]]] [--json]\n" +
   "     comando.mjs dispensar --pergunta <p-id> [--motivo <texto>] [--json]\n" +
@@ -1282,7 +1337,7 @@ const USO =
   "     (--repo <raiz> em todos; padrao: a raiz git do cwd com .vega/declaracao.json)";
 
 const FLAGS = {
-  abrir: ["arquivo", "supersedes", "ciclo", "fase", "task", "origem", "repo"],
+  abrir: ["arquivo", "supersedes", "ciclo", "fase", "task", "origem", "repo", "esperar"],
   responder: ["pergunta", "literal", "origem", "recibo", "por", "destino", "porque", "porque-livre", "severidade", "gatilho", "repo"],
   dispensar: ["pergunta", "motivo", "repo"],
   destino: ["pergunta", "ponteiro", "repo"],
@@ -1395,8 +1450,15 @@ export async function principal(argv, { registro = null, stdout = process.stdout
       }
       entrada = chaveDosFlags(entrada, o);
       const ondeAbre = o.repo ? path.resolve(o.repo) : process.cwd();
+      const esperar = o.esperar !== undefined ? minutosDaEspera(o.esperar) : null;
       r = await abrir(entrada, { registro: reg, sombra: sombrear, ramo: ramoAtual(ondeAbre), conducao: conducaoDoCwd(o.repo ? path.resolve(o.repo) : raizPadrao(), ondeAbre) });
-      stdout.write(o.json ? `${JSON.stringify(r, null, 2)}\n` : `${r.texto}\n`);
+      if (esperar !== null) {
+        // Só com --esperar: sem ele o abrir já devolveu na hora (D-VEGA43-5).
+        stdout.write(o.json ? "" : `${r.texto}\n`);
+        const e = await esperarResposta(r.pergunta_id, { registro: reg, minutos: esperar });
+        r = { ...r, respondida: e.respondida, resposta_literal: e.resposta?.resposta_literal ?? null };
+        stdout.write(o.json ? `${JSON.stringify(r, null, 2)}\n` : `${r.pergunta_id} · ${e.respondida ? `respondida: ${r.resposta_literal}` : `sem resposta em ${esperar} min`}\n`);
+      } else stdout.write(o.json ? `${JSON.stringify(r, null, 2)}\n` : `${r.texto}\n`);
     } else if (o.verbo === "responder") {
       const temDivida = ["porque", "porque-livre", "severidade", "gatilho"].some((k) => o[k] !== undefined);
       const debito = temDivida ? { porque: o.porque, porque_texto: o["porque-livre"] ?? null, severidade: o.severidade, gatilho: o.gatilho } : null;

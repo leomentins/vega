@@ -84,7 +84,11 @@ test("perguntas abertas na mesma janela saem num aviso so", async (t) => {
   assert.match(agrupado.corpo, /TESTE-2-b T9/);
   assert.doesNotMatch(agrupado.corpo, /TESTE-3-c/);
   assert.match(agrupado.sequencia ?? "", /^q-/, "o aviso agrupado leva sequencia, para a limpeza o alcancar");
-  assert.equal(agrupado.sequencia, sequenciaDoAviso(vigia.perguntaAberta(linhasDe(pasta, ciclos[0])).ref));
+  for (const ciclo of ciclos.slice(0, 2)) {
+    const { ref, avisos } = vigia.perguntaAberta(linhasDe(pasta, ciclo));
+    assert.notEqual(agrupado.sequencia, sequenciaDoAviso(ref), "a sequência é do grupo: limpar uma pergunta não apaga a outra");
+    assert.equal(avisos[0].atributos.aviso, agrupado.sequencia, "cada membro guarda a sequência em que saiu");
+  }
   // cada pergunta do par grava o seu `aviso-da-vigia`: nenhuma avisa de novo na passada seguinte
   for (const ciclo of ciclos) assert.equal(vigia.perguntaAberta(linhasDe(pasta, ciclo)).avisos.length, 1, ciclo);
   assert.ok(r.ciclos.every((x) => x.enviado));

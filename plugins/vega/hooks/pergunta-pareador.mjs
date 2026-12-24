@@ -84,9 +84,10 @@ export async function rodar(entrada, { env = process.env } = {}) {
   const sessao = path.basename(transcript, ".jsonl");
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessao)) return { pulado: "sessao-ilegivel" };
   const P = await import("../scripts/pergunta/pareador.mjs");
-  const { acharTranscript, lerTranscript } = await import("../scripts/pergunta/prova.mjs");
+  const { acharTranscript, comDigitadasNoOrca, lerTranscript } = await import("../scripts/pergunta/prova.mjs");
   const pasta = path.dirname(path.join(raiz, arquivo));
-  const entradas = lerTranscript(transcript);
+  const lidas = lerTranscript(transcript);
+  const entradas = lidas && comDigitadasNoOrca(lidas, { sessao, env });
   if (!entradas) return { gravados: 0, ja_existiam: 0, aviso: `pergunta-pareador: o transcript da sessao nao se le; a autoria deste turno nao foi gravada` };
   // A prova `transcript:` só resolve com o caminho que o leitor acha pela sessão (`acharTranscript`):
   // grava esse; sem ele, o do payload.

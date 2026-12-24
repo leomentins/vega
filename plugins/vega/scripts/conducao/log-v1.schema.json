@@ -120,6 +120,8 @@
           "additionalProperties": false,
           "properties": {
             "nonce": { "$ref": "#/$defs/valorDeAtributo" },
+            "host": { "$ref": "#/$defs/valorDeAtributo" },
+            "custo": { "$ref": "#/$defs/valorDeAtributo" },
             "nonceTentativa": { "$ref": "#/$defs/valorDeAtributo" },
             "nonceArquivar": { "$ref": "#/$defs/valorDeAtributo" },
             "sha": { "$ref": "#/$defs/valorDeAtributo" },

@@ -631,3 +631,29 @@ test("escrita em refs/conducao-local pelo Bash recusa em qualquer sessão; ler n
     assert.strictEqual(decisaoOuNada("Bash", { command }, MAESTRA), null, command);
   }
 });
+
+// D29a (D-VEGA43-25): o erro interno deste guarda recusa (exit 2) com qualquer mode-file, ou sem ele.
+test("o erro interno do guard de alcance recusa em qualquer modo", () => {
+  const preload = path.join(pastaTemporaria("alcance-preload-"), "preload.cjs");
+  // Faz o hook lançar só dentro de `decidir`, onde o alvo da chamada é conferido com `trim`.
+  fs.writeFileSync(
+    preload,
+    `const orig = String.prototype.trim;\nString.prototype.trim = function () {\n  if (new Error().stack.includes("at decidir ")) throw new Error("falha-injetada");\n  return orig.call(this);\n};\n`,
+  );
+  for (const modo of ["hard", "soft", "shadow", "off", null]) {
+    const projeto = pastaTemporaria("alcance-erro-");
+    const logs = pastaTemporaria("alcance-log-");
+    if (modo) {
+      fs.mkdirSync(path.join(projeto, ".claude", "state"), { recursive: true });
+      fs.writeFileSync(path.join(projeto, ".claude", "state", "operaria-alcance-guard-mode"), `${modo}\n`);
+    }
+    const r = spawnSync(process.execPath, ["--require", preload, HOOK], {
+      input: JSON.stringify({ tool_name: ARQUIVAR, tool_input: { session_id: OUTRA } }),
+      encoding: "utf8",
+      env: { ...process.env, CLAUDE_PROJECT_DIR: projeto, ALTAIR_CONDUCAO_LOG_DIR: logs },
+    });
+    assert.strictEqual(r.status, 2, `${modo ?? "sem mode-file"}: ${r.stderr}`);
+    assert.strictEqual(r.stdout, "");
+    assert.match(fs.readFileSync(path.join(logs, "operaria-alcance-guard.log"), "utf8"), /"acao":"erro-interno"/);
+  }
+});

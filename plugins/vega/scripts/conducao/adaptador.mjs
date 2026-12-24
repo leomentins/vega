@@ -73,6 +73,8 @@
  *                                         traz `tetoPonte`. `"codigo"` ⇒ a função `capacidade()` do código
  *                                         do adaptador mede (exige `codigo`); `"padrao"` ⇒ o teto padrão do
  *                                         núcleo (`tetoFilhasPadrao` de `botoes.mjs`)
+ *   hosts       { ciclo?, tipo? }        — qualquer versão, OPCIONAL (VEGA-43 T16): o host que o operador
+ *                                          declara por ciclo e por tipo de trabalho (`hosts/escolha.mjs`)
  *   semRamo     [{ ciclo, principal? }]  — só na v7, OPCIONAL (hotfix vega-conducao-sem-ramo): os ciclos
  *                                         conduzidos direto no ramo principal (`principal`, default `main`),
  *                                         sem `ciclo-<id>` e sem proposta; ausente ⇒ todo ciclo tem ramo
@@ -96,6 +98,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { tentarGit } from "./git-exec.mjs";
 import * as logEventos from "./log-eventos.mjs";
+import { ESFORCO_DO_TIPO } from "../despacho/regra.mjs";
 import * as vega from "../vega/declaracao.mjs";
 
 /** A declaração do projeto que ainda não migrou para o `.vega/` (a de antes da HN-29 T11). */
@@ -174,9 +177,10 @@ export function caminhoDoEmbutido(nome) {
 
 const CAMPOS = Object.freeze({
   raiz: ["projeto", "operadores", "estado", "log", "pergunta"],
-  opcionais: ["versao", "codigo", "pagina", "conferencia", "ci", "sessao", "publicacao", "verificacao", "guardas", "tiers", "capacidade", "semRamo"],
+  opcionais: ["versao", "codigo", "pagina", "conferencia", "ci", "sessao", "publicacao", "verificacao", "guardas", "tiers", "capacidade", "semRamo", "hosts"],
   semRamo: ["ciclo"],
   semRamoOpcionais: ["principal"],
+  hosts: ["ciclo", "tipo"],
   sessao: ["modosSemClique"],
   sessaoV5: ["cli", "settings", "variavelDoTrafego", "ponte", "instrucoes"],
   ponte: ["unidade"],
@@ -325,6 +329,7 @@ export function validar(bruto) {
   const tiers = validarTiers(d.tiers, versao);
   const capacidade = validarCapacidade(d.capacidade, versao, d.codigo);
   const semRamo = validarSemRamo(d.semRamo, versao);
+  const hosts = validarHosts(d.hosts);
   return Object.freeze({
     versao,
     ...(d.codigo === undefined ? {} : { codigo: d.codigo }),
@@ -343,6 +348,32 @@ export function validar(bruto) {
     tiers,
     capacidade,
     semRamo,
+    ...(hosts === undefined ? {} : { hosts }),
+  });
+}
+
+const CICLO_DE_HOST = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const NOME_DE_HOST = /^[a-z][a-z0-9-]{0,31}$/;
+
+/**
+ * `hosts` (VEGA-43 T16, D-VEGA43-10): `{ ciclo?: { <id>: host }, tipo?: { <tipo de trabalho>: host } }`.
+ * Só a forma: o registro dos hosts é de `hosts/escolha.mjs`, que recusa na leitura, sem derrubar a declaração.
+ */
+function validarHosts(h) {
+  if (h === undefined) return undefined;
+  objeto(h, "hosts");
+  soCampos(h, [], "hosts", CAMPOS.hosts);
+  const mapa = (nome, chaveValida) => {
+    const m = objeto(h[nome] === undefined ? {} : h[nome], `hosts.${nome}`);
+    for (const [chave, host] of Object.entries(m)) {
+      if (!chaveValida(chave)) throw new ErroAdaptador(`hosts.${nome}: chave desconhecida ${JSON.stringify(chave)}`);
+      if (typeof host !== "string" || !NOME_DE_HOST.test(host)) throw new ErroAdaptador(`hosts.${nome}.${chave}: esperado nome de host, minúsculas, dígitos e hífen`);
+    }
+    return Object.freeze({ ...m });
+  };
+  return Object.freeze({
+    ciclo: mapa("ciclo", (c) => CICLO_DE_HOST.test(c)),
+    tipo: mapa("tipo", (t) => Object.hasOwn(ESFORCO_DO_TIPO, t)),
   });
 }
 
@@ -733,7 +764,9 @@ function funcao(v, onde) {
 }
 
 const OBRIGATORIOS_DO_CODIGO = Object.freeze(["plano", "publicacao", "caminhosProtegidos", "telasProtegidasDosSteps", "foraDasTelasDosSteps", "carimbo", "ci"]);
-const OPCIONAIS_DO_CODIGO = Object.freeze(["marcasDeRodadas", "alcanceDosHooks", "fechamentoDoCiclo", "capacidade", "esperandoAVez", "caminhosQuePerguntam", "respostasDasParadas", "definemAParada", "etapasDoPlanejamento", "derivadoDaTask", "migracoes", "contextoDaSessao"]);
+const OPCIONAIS_DO_CODIGO = Object.freeze(["marcasDeRodadas", "alcanceDosHooks", "fechamentoDoCiclo", "capacidade", "esperandoAVez", "caminhosQuePerguntam", "respostasDasParadas", "definemAParada", "etapasDoPlanejamento", "derivadoDaTask", "migracoes", "contextoDaSessao", "repositoriosVizinhos"]);
+/** Nome de repositório vizinho: sem `@`, espaço nem barra, que delimitam o `<repositório>@<sha>`. */
+const NOME_DE_REPOSITORIO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 // Nome antigo → nome novo (HN-29 T41): lido até a migração dos adaptadores na F5.
 const NOMES_ANTIGOS_DO_CODIGO = Object.freeze([
   ["caminhosClinicos", "caminhosProtegidos"],
@@ -799,6 +832,11 @@ function comNomesNovos(c, onde) {
  * devolve `{ usados, origem }` do transcript local da sessão que chama, que o
  * verbo `maestra` usa no lugar do `--contexto` atrasado pela compactação;
  * default `null`, e vale o `--contexto`);
+ * `repositoriosVizinhos` (hotfix passada-maquina-outro-repo, 23/12/2026:
+ * `{ nomes, ponte }` — os repositórios fora deste em que uma passada de
+ * máquina pode consertar, e a função `(pastaDoPlano, task) => caminho` da
+ * nota-ponte que liga a task ao commit de lá; default `null`, e a passada só
+ * fecha com conserto neste repositório);
  * [fora do `default`] `registrosDeHook` (VEGA-39 T12, `consentimento-registros-declarados-por-host-pos-mescla`:
  * onde cada host registra hook e configuração, `[{ host, globs }]` — o teste
  * estrutural dos registros lê daqui em vez de ter a lista dentro dele; os globs
@@ -845,6 +883,14 @@ export function validarCodigo(bruto, onde = "código do adaptador") {
   const definemAParada = c.definemAParada === undefined ? null : lista(c.definemAParada, `${onde}.definemAParada`);
   const derivadoDaTask = c.derivadoDaTask === undefined ? null : funcao(c.derivadoDaTask, `${onde}.derivadoDaTask`);
   const migracoes = c.migracoes === undefined ? Object.freeze([]) : lista(c.migracoes, `${onde}.migracoes`);
+  let repositoriosVizinhos = null;
+  if (c.repositoriosVizinhos !== undefined) {
+    const k = objeto(c.repositoriosVizinhos, `${onde}.repositoriosVizinhos`);
+    soCampos(k, ["nomes", "ponte"], `${onde}.repositoriosVizinhos`);
+    const nomes = lista(k.nomes, `${onde}.repositoriosVizinhos.nomes`);
+    if (!nomes.length || !nomes.every((n) => NOME_DE_REPOSITORIO.test(n))) throw new ErroAdaptador(`${onde}.repositoriosVizinhos.nomes: esperados nomes de repositório, sem espaço, @ nem barra`);
+    repositoriosVizinhos = Object.freeze({ nomes, ponte: funcao(k.ponte, `${onde}.repositoriosVizinhos.ponte`) });
+  }
   const etapasDoPlanejamento = c.etapasDoPlanejamento === undefined ? Object.freeze([]) : etapas(c.etapasDoPlanejamento, `${onde}.etapasDoPlanejamento`);
   const caminhosProtegidos = lista(c.caminhosProtegidos, `${onde}.caminhosProtegidos`);
   const caminhosQuePerguntam = c.caminhosQuePerguntam === undefined ? caminhosProtegidos : lista(c.caminhosQuePerguntam, `${onde}.caminhosQuePerguntam`);
@@ -875,6 +921,7 @@ export function validarCodigo(bruto, onde = "código do adaptador") {
     etapasDoPlanejamento,
     derivadoDaTask,
     migracoes,
+    repositoriosVizinhos,
   });
 }
 
@@ -1113,7 +1160,8 @@ export function capacidadeDoProjeto(repo) {
  * com o número que recebeu (o lado seguro), e o `erro` sai na resposta para não sumir calado.
  * Opcionais na resposta (hotfix maestra-autocompact): `janela`, o tamanho da janela do modelo, que
  * vence o máximo do `get_session` (com autocompact ele dá a janela do autocompact, não a do modelo);
- * `autocompact` `{ teto, valeAte }`, o experimento que o projeto registra para a maestra. Campo
+ * `autocompact` `{ teto, valeAte }`, o que o projeto registra para a maestra; `valeAte` ausente ou nulo
+ * é sem prazo, e sai nulo. Campo
  * opcional fora da forma é descartado, e o verbo fica sem ele.
  */
 export function contextoDaSessaoDoProjeto(repo) {
@@ -1129,7 +1177,9 @@ export function contextoDaSessaoDoProjeto(repo) {
     if (r === null || r === undefined) return null;
     if (!(Number.isSafeInteger(r.usados) && r.usados > 0)) return { erro: `resposta fora da forma (${JSON.stringify(r)?.slice(0, 80)})` };
     const a = r.autocompact;
-    const autocompact = a && Number.isSafeInteger(a.teto) && a.teto > 0 && typeof a.valeAte === "string" && Number.isFinite(Date.parse(a.valeAte)) ? { teto: a.teto, valeAte: a.valeAte } : null;
+    const valeAte = a?.valeAte ?? null;
+    const prazoLegivel = valeAte === null || (typeof valeAte === "string" && Number.isFinite(Date.parse(valeAte)));
+    const autocompact = a && Number.isSafeInteger(a.teto) && a.teto > 0 && prazoLegivel ? { teto: a.teto, valeAte } : null;
     return {
       usados: r.usados,
       origem: typeof r.origem === "string" ? r.origem : null,

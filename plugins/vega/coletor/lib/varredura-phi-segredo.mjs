@@ -174,6 +174,8 @@ export function hostReservado(host) {
   return HOSTS_RESERVADOS.has(h) || SUFIXOS_RESERVADOS.some((s) => h.endsWith(s));
 }
 
+export const comoGlobal = (re) => (re.global ? re : new RegExp(re.source, `${re.flags}g`));
+
 /**
  * Nome do detector de segredo que casa a linha, ou `null`. Sem marcador de fixture nem allow.
  * O gate de commit isenta a linha inteira que tem cara de placeholder; `estrito` (a exportação)
@@ -184,10 +186,8 @@ export function detectarSegredo(line, { estrito = false, detectores = null } = {
   for (const d of DETECTORS) {
     if (detectores && !detectores.includes(d.name)) continue;
     if (d.soEstrito && !estrito) continue;
-    // Detector global (`/g`) julga toda ocorrência da linha: a primeira isenta não esconde a segunda.
-    const casos = d.re.global ? line.matchAll(d.re) : [d.re.exec(line)];
-    for (const m of casos) {
-      if (!m) continue;
+    // Julga toda ocorrência da linha: a primeira isenta não esconde a segunda.
+    for (const m of line.matchAll(comoGlobal(d.re))) {
       const value = m[1] || m[0];
       const ehMarcador = d.placeholder ? d.placeholder(value) : PLACEHOLDER.test(value);
       if (ehMarcador || (!estrito && PLACEHOLDER.test(line))) continue;

@@ -73,8 +73,9 @@ describe("responder — grava a-confirmar e nao fecha a pergunta", () => {
   test("os dois casos: evento a-confirmar com o literal, a pergunta segue aberta, sem erro", async () => {
     const b = banco();
     const { pergunta_id } = await abrir(entrada(), { registro: b.registro, destinatarios });
-    for (const [literal, leitura] of [["D7a", "D7a não existe neste bloco"], ["D1d", "D1d: d não é opção de D1"]]) {
-      const r = await responder({ pergunta_id, literal }, { registro: b.registro });
+    // Um carimbo para cada: ele é a chave do `a-confirmar`, e duas respostas no mesmo milissegundo viram uma.
+    for (const [literal, leitura, carimbo] of [["D7a", "D7a não existe neste bloco", "2026-12-23T10:00:00.000Z"], ["D1d", "D1d: d não é opção de D1", "2026-12-23T10:01:00.000Z"]]) {
+      const r = await responder({ pergunta_id, literal, carimbo }, { registro: b.registro });
       assert.equal(r.tipo, A_CONFIRMAR);
       assert.equal(r.leitura, leitura);
       assert.match(r.confirmar, new RegExp(leitura));

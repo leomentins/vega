@@ -18,7 +18,8 @@
 // ESFORÇO (novo). `create_session` e `Agent` sem `effort` recusam com motivo `sem-esforco`; o
 // `fork` fica fora (roda no esforço de quem despacha e ignora `effort`). No host cujo
 // `modelo_por_host.<host>.<tier>.effort` é `null` para o modelo pedido (o nível vai no slug do
-// modelo), o guard cobra só `model`. O host vem de `SISTOLI_HOST` (padrão `claude`).
+// modelo), o guard cobra só `model`. O host vem de `SISTOLI_HOST` (padrão `claude`),
+// pela `hostAtual` de `conducao/hosts/escolha.mjs`; fora do registro dela, recusa em hard.
 //
 // REPASSE (VEGA-40 T19, D-VEGA40-10). `create_session` cujo prompt não traz a cláusula de repasse
 // (`CLAUSULA_DE_REPASSE`: a filha manda à mãe, por `send_message` para `@parent`, toda decisão ou
@@ -751,7 +752,25 @@ async function executar(bruto, opcoes = {}) {
   const modos = resolverModos(opcoes.modos, raiz, env, projeto.ok);
   if (modos.modelo === "off") return saida;
 
-  const host = texto(env.SISTOLI_HOST) ? env.SISTOLI_HOST.trim() : HOST_PADRAO;
+  // Onde este processo roda (VEGA-43 T16): só escolhe a escada de modelo; para onde a task abre é da declaração.
+  let host = texto(env.SISTOLI_HOST) ? env.SISTOLI_HOST.trim() : HOST_PADRAO;
+  try {
+    const { hostAtual } = await import(path.join(PASTA_DO_NUCLEO, "conducao", "hosts", "escolha.mjs"));
+    host = hostAtual(env);
+  } catch (e) {
+    const doHost = e && e.codigo === "host-fora-do-registro";
+    const bloqueia = doHost && modos.modelo === "hard";
+    log(
+      doHost
+        ? { acao: bloqueia ? "recusou" : "recusaria", motivo: e.codigo, modo: modos.modelo, ferramenta, host }
+        : { acao: "escolha-ilegivel", erro: String((e && e.message) || e).slice(0, 300) },
+    );
+    if (bloqueia) {
+      saida.code = 2;
+      saida.stderr = `${NOME}: ${e.message}\n`;
+      return saida;
+    }
+  }
   let mapa = null;
   if (projeto.despacho && typeof projeto.despacho.escadaDoHost === "function")
     try {
@@ -1010,7 +1029,19 @@ function gravarLinhaDoDespacho(linha, raiz, env, arquivoDoLog) {
   }
 }
 
-/** Lê o stdin, roda `executar` e sai com o código dele. Erro interno sai 0 com log. */
+/** Modo do guarda para o erro interno: o da casca ou o do adaptador (`despacho-tier-guard`); sem leitura, `shadow`. */
+function modoDoErroInterno(opcoes, env) {
+  try {
+    if (opcoes.modos && opcoes.modos.modelo) return opcoes.modos.modelo;
+    const raiz = path.resolve(opcoes.raiz || env.CLAUDE_PROJECT_DIR || process.cwd());
+    const m = modoDoAdaptador("despacho-tier-guard", raiz, env);
+    return (m && m.valor) || "shadow";
+  } catch {
+    return "shadow";
+  }
+}
+
+/** Lê o stdin, roda `executar` e sai com o código dele. Erro interno: `exit 2` em hard, `exit 0` com log nos demais. */
 function rodarComoHook(opcoes = {}) {
   let bruto = "";
   process.stdin.setEncoding("utf8");
@@ -1035,11 +1066,15 @@ function rodarComoHook(opcoes = {}) {
       })
       .catch((e) => {
         const env = opcoes.env || process.env;
+        // D-VEGA43-21: guarda de trava em `hard` recusa no erro interno; em soft e shadow passa, com a linha
+        const modo = modoDoErroInterno(opcoes, env);
         gravar(
           opcoes.arquivoDoLog || path.join(pastaBase(env), `${NOME}.log`),
-          { acao: "erro-interno", err: String(e) },
+          { acao: "erro-interno", modo, err: String(e) },
         );
-        process.exit(0);
+        if (modo === "hard")
+          process.stderr.write(`${NOME}: erro interno com o guarda em hard; ferramenta recusada.\n`);
+        process.exit(modo === "hard" ? 2 : 0);
       });
   });
 }

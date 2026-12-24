@@ -89,6 +89,15 @@ export const CONFERENCIAS_DA_HERDEIRA = Object.freeze(["arvore-na-ponta", "epoca
 const MARCAS_DE_JULGAMENTO = Object.freeze(["fechamento-de-fase", "review-gate"]);
 const HOOKS_DO_PLUGIN = path.join(adaptador.RAIZ_DO_PLUGIN, "hooks", "hooks.json");
 const SCRIPT_RE = /[\w.-]+\.(?:js|mjs|cjs)\b/g;
+/**
+ * Comandos do plugin que o projeto pode registrar nos próprios settings (lista
+ * fechada, cada um casado contra o comando inteiro): a cópia do repositório do
+ * guard de alcance, achada pela pasta do projeto, para o `send_message` passar por
+ * ele também sem o plugin carregado. Rodar o guard duas vezes não muda a resposta.
+ */
+const COMANDOS_DO_PROJETO = Object.freeze([
+  /^node "\$\{[A-Z]+_PROJECT_DIR:-\$\(git rev-parse --show-toplevel\)\}"\/\.[a-z]+\/skills\/vega\/hooks\/operaria-alcance-guard\.js$/,
+]);
 
 /** Roda `argv` sem shell, com prazo; `{ ok, stdout }` ou `{ ok: false, encontrado, ausente }`. */
 export function rodar(argv, { cwd, env, prazoMs = PRAZO_MS }) {
@@ -363,7 +372,7 @@ function instalacaoUnica(decl, lista, settings) {
     );
   const { comandos, scripts } = hooksDoPlugin();
   for (const { rel, json } of settings.lidos) {
-    const doPlugin = comandosDeHook(json?.hooks).filter((c) => comandos.includes(c) || scripts.some((s) => (c.match(SCRIPT_RE) ?? []).includes(s)));
+    const doPlugin = comandosDeHook(json?.hooks).filter((c) => !COMANDOS_DO_PROJETO.some((re) => re.test(c)) &&(comandos.includes(c) || scripts.some((s) => (c.match(SCRIPT_RE) ?? []).includes(s))));
     if (doPlugin.length) problemas.push(`${rel} registra hook do plugin: ${[...new Set(doPlugin)].join(" · ")}`);
   }
   if (problemas.length)

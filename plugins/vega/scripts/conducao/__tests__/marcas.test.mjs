@@ -69,6 +69,10 @@ const TABELA = [
   ["Conducao: T21 sessao corrigida", { "Conducao-Task": "T22", "Conducao-Sessao-De": "session_A", "Conducao-Sessao-Para": "session_B" }, null],
   ["Conducao: T21 sessao corrigida", { "Conducao-Task": "T21", "Conducao-Sessao-De": "session_A" }, null],
   ["Conducao: T21 sessao corrigida", { "Conducao-Task": "T21", "Conducao-Sessao-De": "session_A", "Conducao-Sessao-Para": "session_A" }, null],
+  // A marca com host e modelo (VEGA-43 T10): só com a task do subject e os dois trailers.
+  ["Conducao: T5 marcada", { "Conducao-Task": "T5", "Conducao-Host": "orca", "Conducao-Modelo": "m-1" }, { tipo: "marcada", task: "T5", host: "orca", modelo: "m-1" }],
+  ["Conducao: T5 marcada", { "Conducao-Task": "T6", "Conducao-Host": "orca", "Conducao-Modelo": "m-1" }, null],
+  ["Conducao: T5 marcada", { "Conducao-Task": "T5", "Conducao-Host": "orca" }, null],
   // Não são marca: subject a mais ou a menos, ou `encerrada` sem o trailer que a confirma.
   ["Conducao: F1 autorizada ", {}, null],
   ["Conducao: F100 autorizada", {}, null],

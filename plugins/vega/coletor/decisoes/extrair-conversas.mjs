@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
 import { ErroDestino, escaparRegex, eventosDeLinha, gravarEventosNoGit, lerDestino, raizDoProjeto, raizPrincipal, varrerPhi } from "./destino.mjs";
+import { chaveDoItem, chavesTipadas, desescaparComentario, opcaoDeTabela, ORIGENS_DA_CHAVE } from "../estado/lib/bloco-de-decisao.mjs";
 
 // Uso: node extrair-conversas.mjs --raiz <pasta projects do Claude Code> --saida <pasta de saida> [--projeto <regex>] [--repo <arvore>]
 // Saida: <saida>/resumo.json e, para cada conversa, o destino que o `.vega/` do projeto dela diz
@@ -192,69 +193,10 @@ const RE_OPCAO = /^\s*(?:[-*•]\s*)?\(([a-z])\)\s*(.*)$/;
 // linha de tabela sem letra (tabela de dados no contexto) segue como contexto.
 const RE_CABECALHO_TABELA = /^\s*\|\s*Op[çc][ãa]o\s*\||^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$/i;
 
-// Opcao numa linha da tabela Opcao | Pro | Contra (16/11/2026). Copia de `opcaoDeTabela` em
-// `estado/lib/bloco-de-decisao.mjs`: este extrator viaja sozinho na vitrine e nao importa de la.
-function opcaoDeTabela(linha) {
-  if (!/^\s*\|/.test(linha)) return null;
-  const celulas = linha
-    .trim()
-    .replace(/^\|/, "")
-    .replace(/(?<!\\)\|\s*$/, "")
-    .split(/(?<!\\)\|/)
-    .map((c) => c.trim().replace(/\\\|/g, "|"));
-  const m = celulas[0].match(/^\*{0,2}\(([a-z])\)\*{0,2}\s*(.*)$/);
-  if (!m) return null;
-  let texto = m[2].trim();
-  let resto = celulas.slice(1);
-  if (!texto && resto.length) [texto, ...resto] = resto;
-  const [pro, contra] = resto;
-  return { letra: m[1], texto, ...(pro ? { pro } : {}), ...(contra ? { contra } : {}) };
-}
-// Chave escondida do item (contrato `decisao/output-format`): `<!-- decisao D3 = <ciclo>/<fase>/<task>/<codigo> · origem <papel> -->`.
-// Copia da forma de `chavesTipadas` em `estado/lib/bloco-de-decisao.mjs` (este extrator viaja sozinho).
-// Aceita tambem a forma escapada (`&lt;!-- … --&gt;`), que chega quando o bloco passa por mensagem
-// entre sessoes. Regra: chave de quatro posicoes com origem do vocabulario vence a deducao do ciclo;
-// `-` na posicao do ciclo cai na deducao; chave fora da forma nao vence nada e e contada no resumo.
-// Desde o hotfix vega-bloco-com-coordenadas (21/12/2026) a chave leva tambem as quatro coordenadas,
-// em segmentos depois da origem (`· estrago <g/e> · etapa <g/e> · quem <g/e> · toca <g/e>`); copia de
-// `segmentosDaChave`. Elas vao cruas a linha (`coordenadas`); quem confere o genero e deriva mandato e
-// dominio e o registro (`normalizarDecisao`), que grava `sem_coordenada` na que nao confere.
-const RE_CHAVE = /<!--\s*decis(?:ão|ao)\s+D?(\d{1,4})\s*=\s*([^·\s][^·]*?)\s*((?:·[^·]*?)*)\s*-->/gi;
-const ORIGENS = Object.freeze(["maestra", "condutora", "filha", "neta", "hotfix", "docs", "shaping", "planejamento", "fechamento", "avulsa"]);
-const SEGMENTOS_DE_COORDENADA = Object.freeze({ estrago: "estrago", etapa: "etapa", quem: "quem_decide", toca: "o_que_toca" });
-function segmentosDaChave(resto) {
-  let origem = null;
-  const coordenadas = {};
-  for (const cru of String(resto ?? "").split("·")) {
-    const m = cru.trim().match(/^([a-z_]{2,20})\s+(\S{1,130})$/i);
-    const nome = m ? m[1].toLowerCase() : null;
-    if (nome === "origem" && /^[A-Za-z][\w-]{0,39}$/.test(m[2])) origem = m[2].toLowerCase();
-    else if (nome && Object.hasOwn(SEGMENTOS_DE_COORDENADA, nome)) coordenadas[SEGMENTOS_DE_COORDENADA[nome]] = m[2];
-  }
-  return { origem, coordenadas: Object.keys(coordenadas).length ? coordenadas : null };
-}
-const desescaparComentario = (t) => t.replace(/&lt;!--/g, "<!--").replace(/--&gt;/g, "-->");
-function chavesDoTexto(texto) {
-  const out = new Map();
-  for (const m of desescaparComentario(texto).matchAll(RE_CHAVE)) {
-    const chave = m[2].trim().slice(0, 200);
-    if (!chave) continue;
-    const { origem, coordenadas } = segmentosDaChave(m[3]);
-    const seg = chave.split("/");
-    const fixa = seg.length === 4 && seg.every((x) => x.trim() !== "") && ORIGENS.includes(origem ?? "");
-    const vazio = (x) => (x.trim() === "-" ? null : x.trim());
-    const visivel = String(Number(m[1]));
-    out.set(visivel, {
-      visivel,
-      chave,
-      origem,
-      forma: fixa ? "fixa" : "livre",
-      ...(fixa ? { ciclo: vazio(seg[0]), fase: vazio(seg[1]), task: vazio(seg[2]), codigo: vazio(seg[3]) } : {}),
-      ...(coordenadas ? { coordenadas } : {}),
-    });
-  }
-  return out;
-}
+// Chave escondida do item e opcao em tabela: a leitura e a do ao vivo (`estado/lib/bloco-de-decisao.mjs`).
+// Chave de quatro posicoes com origem do vocabulario vence a deducao do ciclo; `-` na posicao do ciclo cai
+// na deducao; chave fora da forma nao vence nada e e contada no resumo. As coordenadas vao cruas a linha:
+// quem confere o genero e deriva mandato e dominio e o registro (`normalizarDecisao`).
 
 /** As coordenadas da chave do item na forma do registro (`[{ numero, … }]`), so com as quatro escritas. */
 function coordenadasDaLinha(it) {
@@ -349,11 +291,10 @@ function parseBloco(texto) {
   const validos = filtrados.filter((it, i) => ultimoIdx.get(it.item ?? `#${i}`) === i);
   // A chave fica no fim do bloco, depois do fecho: le do cabecalho ao fim do texto. So item de
   // numero inteiro (`D3`, `3`) leva chave; `13.1`/`F0.2` sao a forma antiga.
-  const chaves = chavesDoTexto(cru.slice(ini >= 0 ? ini : 0).join("\n"));
+  const chaves = chavesTipadas(cru.slice(ini >= 0 ? ini : 0).join("\n"));
   for (const it of validos) {
     if (it.item === null) it.item = "sem-numero";
-    const vis = /^D?\d+$/.test(it.item) ? String(Number(it.item.replace(/^D/, ""))) : null;
-    it.chave_tipada = (vis !== null && chaves.get(vis)) || null;
+    it.chave_tipada = chaveDoItem(chaves, it.item);
     const ctx = it.ctx.join("\n").trim();
     it.contexto = ctx ? ctx.slice(0, 1000) : null;
     delete it.ctx;
@@ -705,7 +646,7 @@ if (principalIndeterminada) {
   resumo.arvores_com_principal_indeterminada = principalIndeterminada;
   console.error(`aviso: ${principalIndeterminada} arvore(s) em que o git nao disse a arvore principal — decidido pelo caminho (dentro de ${PRINCIPAL_DO_REPO ?? ARVORE} = mesmo projeto)`);
 }
-if (resumo.chaves_malformadas) console.error(`aviso: ${resumo.chaves_malformadas} chave(s) escondida(s) fora da forma <ciclo>/<fase>/<task>/<codigo> · origem <${ORIGENS.join("|")}> — ciclo pela deducao`);
+if (resumo.chaves_malformadas) console.error(`aviso: ${resumo.chaves_malformadas} chave(s) escondida(s) fora da forma <ciclo>/<fase>/<task>/<codigo> · origem <${ORIGENS_DA_CHAVE.join("|")}> — ciclo pela deducao`);
 fs.writeFileSync(path.join(SAIDA, "resumo.json"), JSON.stringify(resumo, null, 2) + "\n");
 console.log(JSON.stringify(resumo, null, 2));
 if (falhou) process.exitCode = 1;

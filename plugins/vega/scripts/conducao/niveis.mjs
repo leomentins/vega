@@ -36,11 +36,12 @@ export const PONTEIRO_DA_HERDEIRA = "maestra:herdeira";
 export const TETO_DA_MAESTRA = 0.5;
 
 /**
- * O experimento de autocompact da maestra (`{ teto, valeAte }`), se vale em `agora`; senão `null`.
- * Fora da forma ou vencido ⇒ `null`, e a régua de hoje volta sozinha.
+ * O registro de autocompact da maestra (`{ teto, valeAte }`), se vale em `agora`; senão `null`.
+ * `valeAte` ausente ou nulo ⇒ sem prazo. Fora da forma ou vencido ⇒ `null`, e vale a régua sem ele.
  */
 export function experimentoEmVigor(autocompact, agora = Date.now()) {
   if (!autocompact || !Number.isSafeInteger(autocompact.teto) || autocompact.teto <= 0) return null;
+  if (autocompact.valeAte === undefined || autocompact.valeAte === null) return { teto: autocompact.teto, valeAte: null };
   const ate = typeof autocompact.valeAte === "string" ? Date.parse(autocompact.valeAte) : NaN;
   return Number.isFinite(ate) && Number.isFinite(agora) && agora < ate ? { teto: autocompact.teto, valeAte: autocompact.valeAte } : null;
 }
@@ -330,8 +331,8 @@ export function textoDaMaestra({ ciclo, anterior, nonce = null, ordinal, registr
  *   operador roda e o texto da retomada): a maestra cria a condutora pedida, responde, e só então
  *   pede o comando ao operador. Com `ultimaMaestra` quando o corte passou mas a cadeia não comporta
  *   outra maestra: segue nesta sessão, e o aviso oferece compactar ou limpar com a retomada.
- * - `autocompact` `{ teto, valeAte }` (hotfix maestra-autocompact): o experimento que o projeto
- *   registra. Enquanto `agora < valeAte`, abaixo do `teto` o corte não vale — a compactação
+ * - `autocompact` `{ teto, valeAte }` (hotfix maestra-autocompact): o registro do projeto. Sem
+ *   `valeAte` (sem prazo) ou enquanto `agora < valeAte`, abaixo do `teto` o corte não vale — a compactação
  *   automática é o corte —, e `criar-condutora` leva `experimentoAutocompact`, só para o log; no
  *   teto ou acima (compactar não resolveu), a pergunta volta, recomendando a herdeira. Vencido o
  *   prazo, nada muda.

@@ -54,7 +54,7 @@ test("pergunta de sessão avulsa no registro avisa sem log da condução", async
   assert.equal(tarde.ciclos[0].avisar, true);
   assert.equal(tarde.ciclos[0].enviado, true);
   assert.equal(c.enviados.length, 1);
-  assert.match(c.enviados[0].titulo, new RegExp(`^Pergunta aberta: ${AVULSA}$`));
+  assert.match(c.enviados[0].titulo, /^Pergunta aberta: sessão avulsa$/);
   assert.doesNotMatch(JSON.stringify(c.enviados[0]), /d-[0-9a-f]{8,}/, "o id opaco da decisão não vai ao celular");
   const gravados = avisosGravados(pasta, AVULSA);
   assert.equal(gravados.length, 1);

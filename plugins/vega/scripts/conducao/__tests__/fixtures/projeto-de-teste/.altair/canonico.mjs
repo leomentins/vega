@@ -125,6 +125,9 @@ export default Object.freeze({
   /** As migrations: o conserto, sob carimbo, da que o ciclo criou e não publicou segue com aviso. */
   migracoes: Object.freeze(["db/migrations/**"]),
 
+  /** Repositório vizinho em que uma passada de máquina pode consertar, e a nota-ponte da task que o cita. */
+  repositoriosVizinhos: Object.freeze({ nomes: Object.freeze(["vizinho"]), ponte: (pastaDoPlano, task) => `${pastaDoPlano}/notes/ponte/${task}.md` }),
+
   /** O que define a parada de publicação no projeto, somado ao que o motor guarda (`.vega/**`, `.altair/**`). */
   definemAParada: Object.freeze(["**/hooks/gate-de-publicacao.js", "**/liberacao-da-publicacao.mjs", "db/scripts/**"]),
 

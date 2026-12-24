@@ -718,3 +718,144 @@ test("--rodada maquina depois de uma rodada do operador guarda o número do appr
   assert.equal(a.g("log", "-1", "--format=%(trailers:key=Conducao-Rodada-Approval,valueonly=true)"), "1");
   a.abrirPeloProximo("T1", 3);
 });
+
+// ── passada de máquina com o conserto em outro repositório (D38b do GAME-3) ──
+//
+// Medido no GAME-3, T29: a passada consertou o repositório vizinho, e a faixa daqui
+// só trouxe prosa — a nota da jornada, o carimbo `sha: <repositório>@<sha>` e a
+// ponte `T<k> → <repositório>@<sha>`. `--rodada maquina` recusava
+// `rodada-maquina-sem-conserto`, e a tentativa não tinha como fechar.
+
+const PONTE = `${PASTA}/notes/ponte/T1.md`;
+const VIZINHO = `vizinho@${SHA_QUALQUER}`;
+const OUTRO_SHA = "89abcdef0123456789abcdef0123456789abcdef";
+const ponteCom = (valor, tk = "T1") => `---\nphase: F1\n---\n\n# ${tk}, passada de máquina 1\n\n${tk} → ${valor}\n\nTrês commits, não empurrados.\n`;
+/** A faixa do T29: nota, carimbo e ponte num commit só. `sobre` troca ou tira (null) arquivos. */
+const faixaVizinha = (sobre = {}) =>
+  Object.fromEntries(
+    Object.entries({
+      [`${PASTA}/notes/jornadas-1.md`]: "# jornadas\n",
+      [carimboDoCiclo(SHA_QUALQUER)]: carimboCom(VIZINHO, "APPROVED — o HIGH foi consertado; três LOW abertos"),
+      [PONTE]: ponteCom(VIZINHO),
+      ...sobre,
+    }).filter(([, v]) => v !== null),
+  );
+function trazerVizinha(a, n, arquivos, aviso = "T1-PASSADA {sha8} {nonce}") {
+  empurrarFilha(a, n, [arquivos]);
+  avisar(a, n, aviso);
+  a.ok("trazer", "T1", "--tentativa", String(n), "--sessao", `filha-T1-${n}`);
+}
+
+test("--rodada maquina fecha a faixa só de prosa cujo carimbo e ponte nomeiam o conserto no repositório vizinho", async (t) => {
+  const { passadaAnterior, anexarAoBrief } = await import("../git-conducao.mjs");
+  const { a } = deFoto(t, "aberta");
+  trazerVizinha(a, 1, faixaVizinha());
+  const s = a.ok("registrar-conferencia", "T1", "--rodada", "maquina");
+  assert.equal(s.conserto, VIZINHO);
+  assert.equal(s.carimbo, carimboDoCiclo(SHA_QUALQUER));
+  assert.match(s.veredito, /^APPROVED/);
+  assert.equal(a.g("log", "-1", "--format=%(trailers:key=Conducao-Passada-Conserto,valueonly=true)"), VIZINHO);
+  assert.equal(a.g("log", "-1", "--format=%(trailers:key=Conducao-Passada-Carimbo,valueonly=true)"), carimboDoCiclo(SHA_QUALQUER));
+
+  // O brief da n+1 nomeia o conserto e não diz que ele está na árvore da operária.
+  a.abrirPeloProximo("T1", 2);
+  const pa = passadaAnterior(a.maestra, "T1", 2, CICLO);
+  assert.deepEqual(pa, { task: "T1", conserto: VIZINHO, carimbo: carimboDoCiclo(SHA_QUALQUER) });
+  const brief = anexarAoBrief("brief\n", { passada: pa });
+  assert.ok(brief.includes(`conserto \`${VIZINHO}\``), brief);
+  assert.match(brief, /outro repositório/);
+  assert.doesNotMatch(brief, /já estão no seu ponto de partida/);
+  assert.match(anexarAoBrief("brief\n", { passada: { ...pa, conserto: SHA_QUALQUER } }), /já estão no seu ponto de partida/);
+
+  // O mesmo conserto de novo não é passada que consertou, mesmo com outra passada no meio.
+  const novo = `vizinho@${OUTRO_SHA}`;
+  trazerVizinha(a, 2, { [PONTE]: ponteCom(novo), [carimboDoCiclo(OUTRO_SHA)]: carimboCom(novo, "APPROVED") });
+  assert.equal(a.ok("registrar-conferencia", "T1", "--rodada", "maquina").conserto, novo);
+  a.abrirPeloProximo("T1", 3);
+  trazerVizinha(a, 3, { [PONTE]: `${ponteCom(VIZINHO)}\nnota\n`, [carimboDoCiclo(SHA_QUALQUER)]: `${carimboCom(VIZINHO, "APPROVED")}\nnota\n` });
+  a.recusa("rodada-maquina-sem-conserto", "registrar-conferencia", "T1", "--rodada", "maquina");
+});
+
+test("a ponte com uma linha por passada vale pela última", (t) => {
+  const { a } = deFoto(t, "aberta");
+  const novo = `vizinho@${OUTRO_SHA}`;
+  trazerVizinha(a, 1, faixaVizinha({ [PONTE]: `${ponteCom(VIZINHO)}\nT1 → ${novo}\n`, [carimboDoCiclo(OUTRO_SHA)]: carimboCom(novo, "APPROVED") }));
+  const s = a.ok("registrar-conferencia", "T1", "--rodada", "maquina");
+  assert.equal(s.conserto, novo);
+  assert.equal(s.carimbo, carimboDoCiclo(OUTRO_SHA));
+});
+
+test("--rodada maquina com conserto vizinho recusa o que falta na faixa, sem gravar marca", (t) => {
+  const C = carimboDoCiclo(SHA_QUALQUER);
+  const casos = [
+    ["sem o aviso PASSADA", faixaVizinha(), "rodada-maquina-sem-aviso", "T1-OK {sha8} {nonce}"],
+    ["approval na faixa", faixaVizinha({ [APPROVAL]: approval("NEEDS_REWORK", 1) }), "rodada-maquina-com-approval"],
+    ["prosa sem conserto nomeado", faixaVizinha({ [C]: null, [PONTE]: null }), "rodada-maquina-sem-conserto"],
+    ["carimbo que não aprova", faixaVizinha({ [C]: carimboCom(VIZINHO, "REJECTED") }), "rodada-maquina-carimbo-nao-aprova"],
+    ["carimbo sem ponte", faixaVizinha({ [PONTE]: null }), "rodada-maquina-ponte-diverge"],
+    // Código daqui na faixa: o caminho de sempre, que cobra o carimbo do commit daqui.
+    ["código deste repositório junto", faixaVizinha({ "src/t1.mjs": "export const x = 1;\n" }), "rodada-maquina-sem-carimbo"],
+  ];
+  for (const [nome, arquivos, codigo, aviso] of casos) {
+    const { a } = deFoto(t, "aberta");
+    trazerVizinha(a, 1, arquivos, aviso);
+    const r = a.cli("registrar-conferencia", "T1", "--rodada", "maquina");
+    assert.equal(r.status, 1, nome);
+    assert.match(r.stderr, new RegExp(`^conducao: ${codigo}:`, "m"), `${nome}\n${r.stderr}`);
+    assert.ok(!a.marcas().some((m) => /rodada$/.test(m)), nome);
+  }
+});
+
+test("consertoVizinho: ponte e carimbo nomeiam o mesmo conserto, de repositório declarado e sha completo", async () => {
+  const { consertoVizinho } = await import("../verbos.mjs");
+  const { default: adaptador } = await import("./fixtures/projeto-de-teste/.altair/canonico.mjs");
+  const C = carimboDoCiclo(SHA_QUALQUER);
+  const alheio = `alheio@${SHA_QUALQUER}`;
+  const ler = (ponte, ...carimbos) =>
+    consertoVizinho({
+      task: "T1",
+      nomes: ["vizinho"],
+      ponte: { caminho: PONTE, texto: ponte },
+      carimbos: carimbos.map((texto) => ({ caminho: C, texto })),
+      achar: (sha, arquivosDoHead, lerArquivo) => adaptador.carimbo.achar({ sha, arquivosDoHead, lerArquivo }),
+    });
+  const bom = carimboCom(VIZINHO, "APPROVED");
+  assert.deepEqual(ler(ponteCom(VIZINHO), bom), { conserto: VIZINHO, carimbo: C });
+  assert.equal(ler(null), null);
+  // Sem carimbo que valha: o chamador recusa `rodada-maquina-sem-carimbo`.
+  assert.deepEqual(ler(ponteCom(VIZINHO)), { conserto: VIZINHO, carimbo: null });
+  assert.deepEqual(ler(ponteCom(VIZINHO), bom.replace("typescript-reviewer", "")), { conserto: VIZINHO, carimbo: null });
+  // Carimbo de commit daqui não nomeia conserto vizinho.
+  assert.deepEqual(ler(ponteCom(VIZINHO), carimboCom(SHA_QUALQUER, "APPROVED")), { conserto: VIZINHO, carimbo: null });
+  for (const [nome, codigo, ...args] of [
+    ["ponte só de outra task", "rodada-maquina-ponte-diverge", ponteCom(VIZINHO, "T2"), bom],
+    ["ponte com outro sha", "rodada-maquina-ponte-diverge", ponteCom(`vizinho@${OUTRO_SHA}`), bom],
+    ["sha incompleto na ponte", "rodada-maquina-conserto-invalido", ponteCom("vizinho@01234567"), bom],
+    ["sha incompleto no carimbo", "rodada-maquina-conserto-invalido", ponteCom(VIZINHO), carimboCom("vizinho@01234567", "APPROVED")],
+    ["repositório não declarado", "rodada-maquina-conserto-invalido", ponteCom(alheio), carimboCom(alheio, "APPROVED")],
+    ["ponte sem repositório", "rodada-maquina-conserto-invalido", ponteCom(SHA_QUALQUER), bom],
+    ["última linha da ponte com texto a mais", "rodada-maquina-conserto-invalido", `${ponteCom(VIZINHO)}\nT1 → vizinho@${OUTRO_SHA} (passada 2)\n`, bom],
+    ["carimbo com texto a mais no sha", "rodada-maquina-conserto-invalido", ponteCom(VIZINHO), carimboCom(`${VIZINHO} (gêmeo)`, "APPROVED")],
+    ["segundo carimbo fora da ponte", "rodada-maquina-ponte-diverge", ponteCom(VIZINHO), bom, carimboCom(`vizinho@${OUTRO_SHA}`, "REJECTED")],
+  ])
+    assert.throws(() => ler(...args), (e) => e.codigo === codigo, nome);
+});
+
+test("validarCodigo: repositoriosVizinhos é opcional, com nomes simples e a função da ponte", async () => {
+  const { validarCodigo } = await import("../adaptador.mjs");
+  const f = () => null;
+  const minimo = {
+    plano: { raiz: "docs", casa: f, ler: f, brief: f },
+    publicacao: [],
+    caminhosProtegidos: [],
+    telasProtegidasDosSteps: [],
+    foraDasTelasDosSteps: [],
+    carimbo: null,
+    ci: null,
+  };
+  assert.equal(validarCodigo(minimo).repositoriosVizinhos, null);
+  const bom = { nomes: ["vizinho"], ponte: f };
+  assert.deepEqual(validarCodigo({ ...minimo, repositoriosVizinhos: bom }).repositoriosVizinhos, bom);
+  for (const ruim of [{ nomes: ["vizinho"] }, { nomes: [], ponte: f }, { nomes: ["a@b"], ponte: f }, { nomes: ["a b"], ponte: f }, { nomes: ["vizinho"], ponte: "x" }])
+    assert.throws(() => validarCodigo({ ...minimo, repositoriosVizinhos: ruim }), /repositoriosVizinhos/);
+});

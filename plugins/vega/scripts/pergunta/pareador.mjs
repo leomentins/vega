@@ -38,6 +38,7 @@ import path from "node:path";
 import { escolhasCitadas, escolhasDoTexto } from "./escolhas.mjs";
 import { MANDATOS, mandatoDoPapel } from "./forma.mjs";
 import {
+  comDigitadasNoOrca,
   acharTranscript,
   chamadasDeGetEvent,
   ehMensagemHumana,
@@ -363,7 +364,7 @@ export function parearTranscript(entradas, { sessao, transcript, desde = 0, aber
         if (!doTurno || emitidas.has(`${e.uuid}|${pid}`)) continue;
         emitidas.add(`${e.uuid}|${pid}`);
         const abertura = aberturas.get(pid);
-        eventos.push(autoriaDe({ abertura, sessao, carimbo: quando, origem_resposta: "digitado", prova: `transcript:${transcript}#${e.uuid}`, escolhas }));
+        eventos.push(autoriaDe({ abertura, sessao, carimbo: quando, origem_resposta: "digitado", prova: e.provaDoOrca ?? `transcript:${transcript}#${e.uuid}`, escolhas }));
         registros.push({ evento: "autoria", uuid: e.uuid, pergunta_id: pid, origem_resposta: "digitado" });
         if (respostaFalta(pid)) {
           comResposta.add(pid);
@@ -575,8 +576,9 @@ export function autoriasDoTurno(pergunta_id, { eventos = [], achar = acharTransc
   for (const [s, soRecibo] of [[sessao, false], ...(local ? [[local, true]] : [])]) {
     const arquivo = achar(s);
     if (!arquivo) continue;
-    const entradas = lerEntradas(arquivo);
-    if (!Array.isArray(entradas) || entradas.length === 0) continue;
+    const lidas = lerEntradas(arquivo);
+    if (!Array.isArray(lidas) || lidas.length === 0) continue;
+    const entradas = comDigitadasNoOrca(lidas, { sessao: s });
     // Na sessão local, a abertura é de outra sessão: entra pelo registro, mesmo com o ciclo do ramo diferente.
     const aberturas = soRecibo ? new Map([[pergunta_id, aberturaDoRegistro(abertura)]].filter(([, a]) => a)) : aberturasDoTurno(entradas, daPergunta, { sessao: s });
     const respondidas = new Set(daPergunta.some((e) => e.evento === "resposta") ? [pergunta_id] : []);

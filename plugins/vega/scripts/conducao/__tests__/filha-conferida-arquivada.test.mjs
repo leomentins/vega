@@ -22,6 +22,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { gravarTroca } from "../marcas.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -204,4 +205,74 @@ test("verbo que refaz o proximo sem entrada (empurrar-ramo, herdar-autorizacao) 
   const arquivada = r.proximo({ filhas: [{ sessao: "s-T1", estado: "archived" }], tetoPonte: 4 });
   assert.equal(semLista.acao, "abrir", JSON.stringify(semLista));
   assert.equal(semLista.nonce, arquivada.nonce);
+});
+
+// Troca de conta (hotfix vega-troca-de-conta-operarias, 23/12/2026): o `assumir` grava o marco da troca, e a
+// operária decidida antes dele não é alcançável pela conta que entra.
+const conferirT2 = (r) => r.vazio("Conducao: T2 conferida", "Conducao-Task: T2\nConducao-Sha-Filha: abcdef34\nConducao-Sessao-Filha: s-T2\nConducao-Nonce: nonceT2a");
+
+test("troca: a decidida antes do assumir, fora da entrada, não gera arquivar", (t) => {
+  const r = novoRepo(t);
+  assert.equal(gravarTroca(r.dir, CICLO, "lock-1"), true);
+  const p = r.proximo({ filhas: [], tetoPonte: 4 });
+  assert.equal(p.acao, "abrir", JSON.stringify(p));
+});
+
+test("troca, contraprova: a decidida depois do assumir segue gerando arquivar, e só ela falta", (t) => {
+  const r = novoRepo(t);
+  gravarTroca(r.dir, CICLO, "lock-1");
+  conferirT2(r);
+  const p = r.proximo({ filhas: [], tetoPonte: 4 });
+  assert.equal(p.acao, "arquivar", JSON.stringify(p));
+  assert.equal(p.sessao, "s-T2");
+  assert.deepEqual(p.faltando, ["s-T2"]);
+});
+
+test("troca: o assumir repetido com a mesma posse não anda o marco; posse nova grava outro", (t) => {
+  const r = novoRepo(t);
+  gravarTroca(r.dir, CICLO, "lock-1");
+  conferirT2(r);
+  assert.equal(gravarTroca(r.dir, CICLO, "lock-1"), false);
+  assert.equal(r.proximo({ filhas: [], tetoPonte: 4 }).sessao, "s-T2");
+  assert.equal(gravarTroca(r.dir, CICLO, "lock-2"), true);
+  assert.notEqual(r.proximo({ filhas: [], tetoPonte: 4 }).acao, "arquivar");
+});
+
+test("troca: a sessão com rodada antes do assumir e conferência depois é da condutora de antes", (t) => {
+  const r = novoRepo(t);
+  r.vazio("Conducao: T2 tentativa 1 rodada", "Conducao-Task: T2\nConducao-Rodada: 1\nConducao-Sha-Filha: abcdef34\nConducao-Sessao-Filha: s-T2\nConducao-Nonce: nonceT2a");
+  gravarTroca(r.dir, CICLO, "lock-1");
+  conferirT2(r);
+  assert.notEqual(r.proximo({ filhas: [], tetoPonte: 4 }).acao, "arquivar");
+});
+
+test("troca com a mesma conta: a decidida antes que a entrada traz viva segue gerando arquivar", (t) => {
+  const r = novoRepo(t);
+  gravarTroca(r.dir, CICLO, "lock-1");
+  const p = r.proximo({ filhas: [{ sessao: "s-T1", estado: "idle" }], tetoPonte: 4 });
+  assert.equal(p.acao, "arquivar", JSON.stringify(p));
+  assert.equal(p.sessao, "s-T1");
+});
+
+test("troca: o marco de outro ciclo não vale aqui", (t) => {
+  const r = novoRepo(t);
+  gravarTroca(r.dir, "OUTRO-1-ciclo", "lock-1");
+  assert.equal(r.proximo({ filhas: [], tetoPonte: 4 }).sessao, "s-T1");
+});
+
+test("troca: o passar não recusa pela decidida antes do assumir; pela decidida depois, recusa", (t) => {
+  const r = novoRepo(t);
+  gravarTroca(r.dir, CICLO, "lock-1");
+  const nota = path.join(r.dir, "..", "nota.md");
+  writeFileSync(nota, "## Objetivo\n\nx\n");
+  const passar = () => {
+    const s = r.rodar("passar", "F1", "--nota", nota, "--entrada", JSON.stringify({ filhas: [] }));
+    return s.stdout + s.stderr;
+  };
+  assert.doesNotMatch(passar(), /s-T1/);
+  conferirT2(r);
+  const depois = passar();
+  assert.match(depois, /fronteira-suja/);
+  assert.match(depois, /s-T2/);
+  assert.doesNotMatch(depois, /s-T1/);
 });

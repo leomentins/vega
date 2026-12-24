@@ -15,6 +15,7 @@ import { ErroPlano, casaAlgum, casaProtegido } from "./ler-plano.mjs";
 import { perguntar as construirPergunta } from "./pergunta.mjs";
 import { CASOS, SETTINGS_DO_HOST, conferirPeloSimAgora, definemAParadaDe, migrationRenumerada, pedidoDeCaso } from "./consentimento.mjs";
 import { ACAO_DA_VOLTA as VOLTA_DA_CALIBRACAO } from "./calibracao.mjs";
+import { hostDoAmbiente } from "./hosts/escolha.mjs";
 import { createRequire } from "node:module";
 
 const { parsePhaseCommit, sameCycle } = createRequire(import.meta.url)("../../hooks/lib/phase-commit-regex.js");
@@ -1044,9 +1045,10 @@ export function exigirCarimboDoConserto({ carimbos, conserto, cobre }) {
  * - a faixa trazida não escreveu o arquivo do caso (`approval` = o caminho):
  *   approval escrito é rodada do operador, por `--rodada nao|needs-rework` ou
  *   pela conferência verde (`rodada-maquina-com-approval`);
- * - a faixa tem conserto, um commit de código (`conserto`, null sem ele):
- *   passada sem conserto chama o operador, não fecha por máquina
- *   (`rodada-maquina-sem-conserto`);
+ * - a faixa tem conserto (`conserto`, null sem ele): um commit de código
+ *   daqui ou, na faixa só de prosa, o `<repositório>@<sha>` de um repositório
+ *   vizinho (`consertoVizinho`); passada sem conserto chama o operador, não
+ *   fecha por máquina (`rodada-maquina-sem-conserto`);
  * - o carimbo do conserto existe e aprova (`carimbo` = o caminho achado, ou
  *   null; `veredito` = a linha `veredito:` dele): `rodada-maquina-sem-carimbo`,
  *   `rodada-maquina-carimbo-nao-aprova`.
@@ -1076,14 +1078,53 @@ export function exigirAvisoDePassada({ task, tentativa, nonce, linha, erro = nul
   );
 }
 
-export function exigirPassadaDeMaquina({ task, tentativa, approval, mudancas, conserto, carimbo, veredito }) {
+/** A primeira das três exigências, à parte: vale antes de procurar o conserto. */
+export function exigirFaixaSemApproval({ task, tentativa, approval, mudancas }) {
   exigir(
     !mudancas.some((m) => m.caminho === approval),
     "rodada-maquina-com-approval",
     `${task} tentativa ${tentativa} escreveu ${approval} — com approval a tentativa é rodada do operador: --rodada nao|needs-rework, ou a conferência verde`,
   );
-  exigir(conserto, "rodada-maquina-sem-conserto", `${task} tentativa ${tentativa} não traz commit de código — passada sem conserto chama o operador, não fecha como rodada de máquina`);
-  exigir(carimbo, "rodada-maquina-sem-carimbo", `o conserto ${conserto?.slice(0, 8)} de ${task} não tem carimbo no HEAD — a passada que consertou fecha com o carimbo`);
+}
+
+const SHA_COMPLETO = /^[0-9a-f]{40}$/;
+const SHA_DO_CARIMBO_RE = /^sha:[ \t]*(\S.*?)[ \t]*$/m;
+
+/**
+ * O conserto que mora num repositório vizinho (D38b do GAME-3), puro: a faixa só de prosa o
+ * nomeia duas vezes, na ponte da task (linha `T<k> → <repositório>@<sha completo>`; com várias, a
+ * última) e no `sha:` de um carimbo; todo conserto que um carimbo da faixa cita está na ponte. `nomes` = os repositórios que o adaptador declara; `ponte` =
+ * `{ caminho, texto }` (`texto` null fora da faixa); `carimbos` = `[{ caminho, texto }]` da faixa;
+ * `achar(sha, candidatos, lerTexto)` = a busca do adaptador, que cobra revisor e o nome do arquivo.
+ * Devolve `{ conserto, carimbo }` (`carimbo` null sem um que valha), ou null se nada nomeia
+ * conserto vizinho. É afirmação de quem fez a passada, não prova: ninguém aqui lê o outro repositório.
+ */
+export function consertoVizinho({ task, nomes, ponte, carimbos, achar }) {
+  const linhas = [...String(ponte.texto ?? "").matchAll(/^(T\d{1,3})[ \t]*→[ \t]*(\S.*?)[ \t]*$/gm)].filter((m) => m[1] === task).map((m) => m[2]);
+  const daPonte = linhas.at(-1) ?? null;
+  const citados = carimbos.map((c) => ({ ...c, valor: SHA_DO_CARIMBO_RE.exec(c.texto)?.[1] ?? "" })).filter((c) => c.valor.includes("@"));
+  if (!daPonte && !citados.length) return null;
+  const valido = (v) => {
+    const i = v.lastIndexOf("@");
+    return nomes.includes(v.slice(0, i)) && SHA_COMPLETO.test(v.slice(i + 1));
+  };
+  const invalido = [...linhas.map((valor) => ({ caminho: ponte.caminho, valor })), ...citados].find((x) => !valido(x.valor));
+  exigir(!invalido, "rodada-maquina-conserto-invalido", `${invalido?.caminho} nomeia ${invalido?.valor} — o conserto fora deste repositório é \`<repositório>@<sha de 40 dígitos>\`, num repositório que o adaptador declara (${nomes.join(", ")})`);
+  const cobrem = citados.filter((c) => c.valor === daPonte);
+  exigir(
+    daPonte && (cobrem.length || !citados.length) && citados.every((c) => linhas.includes(c.valor)),
+    "rodada-maquina-ponte-diverge",
+    `a ponte ${ponte.caminho} ${daPonte ? `cita ${daPonte}` : `não traz, nesta faixa, a linha "${task} → <repositório>@<sha>"`}, e o carimbo cita ${citados.map((c) => c.valor).join(", ")} — os dois têm de nomear o mesmo conserto`,
+  );
+  const sha = daPonte.slice(daPonte.lastIndexOf("@") + 1);
+  // O adaptador lê `sha: <hex>`: o prefixo do repositório, já conferido, sai antes da busca.
+  const semPrefixo = new Map(cobrem.map((c) => [c.caminho, c.texto.replace(SHA_DO_CARIMBO_RE, `sha: ${sha}`)]));
+  return { conserto: daPonte, carimbo: cobrem.length ? achar(sha, [...semPrefixo.keys()], (p) => semPrefixo.get(p)) : null };
+}
+
+export function exigirPassadaDeMaquina({ task, tentativa, conserto, carimbo, veredito }) {
+  exigir(conserto, "rodada-maquina-sem-conserto", `${task} tentativa ${tentativa} não traz commit de código nem nomeia conserto novo em repositório vizinho — passada sem conserto chama o operador, não fecha como rodada de máquina`);
+  exigir(carimbo, "rodada-maquina-sem-carimbo", `o conserto ${conserto?.includes("@") ? conserto : conserto?.slice(0, 8)} de ${task} não tem carimbo que valha no HEAD (<sha8>.md no destino, com sha: e reviewers:) — a passada que consertou fecha com o carimbo`);
   exigir(
     vereditoAprova(veredito),
     "rodada-maquina-carimbo-nao-aprova",
@@ -1323,4 +1364,27 @@ function palavrasDoSegmento(seg) {
  */
 export function mainAFrente({ doMain, descende }) {
   return !!doMain && descende() !== true;
+}
+
+// ── a marca com host e modelo (VEGA-43 T10, D-VEGA43-4) ──────────────────────
+
+const SLUG_DA_MARCA_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+/**
+ * A política do verbo `marcar T<k>`: de que host e de que modelo é a marca, e se ela já está gravada.
+ * O host vem de `--host`, senão de `SISTOLI_AGENTE`; sem nenhum dos dois, do host que se reconhece no
+ * ambiente (`hostDoAmbiente`, do registro da porta); sem ele, recusa (`host-ausente`): host adivinhado é marca falsa.
+ * O modelo vem de `--modelo`, senão de `SISTOLI_MODELO`; sem ele, recusa (`modelo-ausente`).
+ * A mesma marca (task, host e modelo) não se grava de novo: devolve `ja-marcada` com a sha da existente.
+ */
+export function decidirMarca({ task, host = null, modelo = null, env = {}, marcas = [] }) {
+  exigir(TASK_RE.test(task ?? ""), "uso", `marcar exige T<k> (veio ${JSON.stringify(task ?? null)})`);
+  const h = (host || env.SISTOLI_AGENTE || hostDoAmbiente(env) || "").trim().toLowerCase();
+  exigir(h, "host-ausente", "marcar: sem --host nem SISTOLI_AGENTE, e o ambiente não é o de um host que a condução reconheça: diga o host com --host");
+  exigir(SLUG_DA_MARCA_RE.test(h), "uso", `marcar: host ${JSON.stringify(h)} fora da forma (minúsculas, dígitos, ponto, hífen)`);
+  const m = String(modelo || env.SISTOLI_MODELO || "").trim();
+  exigir(m, "modelo-ausente", "marcar: sem --modelo nem SISTOLI_MODELO: a marca grava o modelo declarado, não adivinha");
+  exigir(/^\S{1,80}$/.test(m), "uso", `marcar: modelo ${JSON.stringify(m)} fora da forma (uma palavra, até 80 caracteres)`);
+  const igual = marcas.findLast((x) => x.tipo === "marcada" && x.task === task && x.host === h && x.modelo === m);
+  return igual ? { gravar: false, host: h, modelo: m, sha: igual.sha } : { gravar: true, host: h, modelo: m, sha: null };
 }

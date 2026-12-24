@@ -298,15 +298,61 @@ function decidir(input, env = process.env) {
   );
 }
 
+/** Modo do guarda (`operaria-alcance-guard-mode`); sem leitura, `shadow`. */
+function modoDoErroInterno(env = process.env) {
+  try {
+    const { lerModoDoGuarda } = require(path.join(__dirname, "lib", "modo-do-guarda.js"));
+    const raiz = env.CLAUDE_PROJECT_DIR || process.cwd();
+    return lerModoDoGuarda("operaria-alcance-guard", raiz, env).valor;
+  } catch {
+    return "shadow";
+  }
+}
+
+/** A linha `erro-interno` no log do guarda; o log é auxiliar. */
+function gravarErroInterno(modo, e, env = process.env) {
+  try {
+    const fs = require("node:fs");
+    const os = require("node:os");
+    const pasta =
+      env.ALTAIR_CONDUCAO_LOG_DIR ||
+      path.join(env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "altair", "conducao");
+    fs.mkdirSync(pasta, { recursive: true });
+    fs.appendFileSync(
+      path.join(pasta, "operaria-alcance-guard.log"),
+      JSON.stringify({ ts: new Date().toISOString(), acao: "erro-interno", modo, err: String((e && e.message) || e).slice(0, 300) }) + "\n",
+    );
+  } catch {
+    /* log é auxiliar */
+  }
+}
+
 if (require.main === module) {
   let raw = "";
   process.stdin.on("data", (c) => (raw += c));
   process.stdin.on("end", () => {
     let d;
+    let entrada;
+    let legivel = true;
     try {
-      d = decidir(JSON.parse(raw));
+      entrada = JSON.parse(raw);
     } catch {
+      legivel = false;
       d = recusa("entrada do hook ilegível; chamada recusada.");
+    }
+    if (legivel && (entrada === null || typeof entrada !== "object")) {
+      legivel = false;
+      d = recusa("entrada do hook ilegível; chamada recusada.");
+    }
+    if (legivel) {
+      try {
+        d = decidir(entrada);
+      } catch (e) {
+        // D29a (D-VEGA43-25): este guarda recusa no erro interno em qualquer modo; o modo só vai na linha do log.
+        gravarErroInterno(modoDoErroInterno(), e);
+        process.stderr.write("operaria-alcance-guard: erro interno; ferramenta recusada.\n");
+        process.exit(2);
+      }
     }
     if (d === null) process.exit(0); // `Bash` fora do aviso: não decide, vale o fluxo normal
     try {

@@ -249,6 +249,28 @@ describe("pré-voo: uma falha por conferência", () => {
     falhouSo(p, preVoo(p), "instalacao-unica", new RegExp(`${rel.replace(/\./g, "\\.")} registra hook do plugin: .*conducao-nonce-guard\\.js`));
   });
 
+  const GUARD_DE_ALCANCE = 'node "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}"/.claude/skills/vega/hooks/operaria-alcance-guard.js';
+  const comComandos = (...comandos) => {
+    const [rel] = DECLARACAO.sessao.settings;
+    return projeto({ settings: { [rel]: { hooks: { PreToolUse: [{ matcher: "", hooks: comandos.map((command) => ({ type: "command", command })) }] } } } });
+  };
+
+  test("o guard de alcance registrado nos settings do projeto passa no pré-voo", () => {
+    const p = comComandos(GUARD_DE_ALCANCE);
+    const r = preVoo(p);
+    assert.equal(r.status, 0, r.stderr);
+  });
+
+  test("outro gancho do plugin ao lado do guard de alcance segue recusado", () => {
+    const variacao = `${GUARD_DE_ALCANCE} || true`;
+    const outro = "node /x/plugins/vega/hooks/conducao-nonce-guard.js";
+    const p = comComandos(GUARD_DE_ALCANCE, variacao, outro);
+    const r = preVoo(p);
+    falhouSo(p, r, "instalacao-unica", /registra hook do plugin: /);
+    const citado = r.saida.falhas[0].encontrado.split("registra hook do plugin: ")[1].split(" — ")[0];
+    assert.deepEqual(citado.split(" · "), [variacao, outro]);
+  });
+
   test("contraprova: settings com hook que não é do plugin não acusa", () => {
     const [rel] = DECLARACAO.sessao.settings;
     const settings = { [rel]: { hooks: { Stop: [{ hooks: [{ type: "command", command: "node .host/hooks/outro-guard.js" }] }] } } };

@@ -19,6 +19,7 @@
         "hooks": [
           {
             "type": "command",
+            "onFailure": "block",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/operaria-alcance-guard.js\"",
             "timeout": 10
           }
@@ -39,6 +40,7 @@
         "hooks": [
           {
             "type": "command",
+            "onFailure": "block",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/despacho-guard.js\"",
             "timeout": 10
           }

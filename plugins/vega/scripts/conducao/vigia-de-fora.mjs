@@ -18,6 +18,13 @@
  * ausente, ilegível ou fora do padrão ⇒ `canal-indisponivel` no log da vigia e o aviso NÃO conta
  * como enviado (o `aviso-da-vigia` só se grava depois do envio aceito).
  *
+ * Só avisa pergunta que segue esperando o operador deste celular (hotfix vega-aviso-so-verdadeiro,
+ * 23/12/2026: 12 dos 23 avisos de uma noite eram de pergunta morta). Fica fora a do registro cujo
+ * ciclo fechou, cujo dono é outro operador, ou cuja sessão já recebeu fala do operador depois da
+ * abertura; e o log de ciclo que não existe no git. Para isso a checagem lê o transcript local, só
+ * para saber SE houve fala: nenhum texto dele sai daqui. O aviso já entregue da pergunta que morreu
+ * é limpo no celular.
+ *
  * Modo (`--modo <arquivo>`, lido a cada checagem): `ligado` avisa; `seco` decide e registra
  * (`queda`, checagem com motivo `seco`) sem avisar. Arquivo ausente ou valor desconhecido = `seco`,
  * com o motivo na linha da checagem.
@@ -29,8 +36,9 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline";
 // O adaptador só serve ao encerramento do ciclo (sem ramo, plano arquivado): falha de carga dele não derruba a vigia.
 let modoDoCiclo = null;
 let codigoDoAdaptador = null;
@@ -99,6 +107,17 @@ export function faseDaVida(linhaVida) {
   return null;
 }
 
+/** Minutos inteiros na unidade que se lê de relance: `12 min`, `5 h`, `4 dias`. */
+export function duracaoLegivel(min) {
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 48) return `${h} h`;
+  return `${Math.floor(h / 24)} dias`;
+}
+
+/** O nome que o celular mostra: a pergunta sem ciclo sai como sessão avulsa, nunca como o id opaco. */
+const nomeNoAviso = (ciclo) => (PADRAO_PERGUNTA.test(ciclo) ? "sessão avulsa" : ciclo);
+
 /**
  * Título e corpo do aviso, no molde fixo. Campo que não casa o padrão recusa o aviso inteiro —
  * nunca vai texto do log ao celular.
@@ -113,7 +132,7 @@ export function montarAviso({ ciclo, fase, estado, silencioMin, vezes }) {
   const onde = fase ? `${ciclo} ${fase}` : ciclo;
   return {
     titulo: `Condução parada: ${onde}`,
-    corpo: `${onde} sem sinal de vida há ${min} min (estado ${estado}). Aviso ${n}.`,
+    corpo: `${onde} sem sinal de vida há ${duracaoLegivel(min)} (estado ${estado}).${n > 1 ? " Lembrete." : ""}`,
   };
 }
 
@@ -124,8 +143,9 @@ export function montarAvisoDePergunta({ ciclo, fase, silencioMin, vezes }) {
   const min = Math.floor(Number(silencioMin));
   if (!Number.isFinite(min) || min < 0) throw new Error("aviso recusado: minutos ilegíveis");
   const n = Number.isInteger(vezes) && vezes > 0 ? vezes : 1;
-  const onde = fase ? `${ciclo} ${fase}` : ciclo;
-  return { titulo: `Pergunta aberta: ${onde}`, corpo: `${onde} espera o operador há ${min} min. Aviso ${n}.`, tags: "question" };
+  const nome = nomeNoAviso(ciclo);
+  const onde = fase ? `${nome} ${fase}` : nome;
+  return { titulo: `Pergunta aberta: ${onde}`, corpo: `Espera a sua resposta há ${duracaoLegivel(min)}.${n > 1 ? " Lembrete." : ""}`, tags: "question" };
 }
 
 /**
@@ -137,7 +157,7 @@ export function montarAvisoAgrupado({ itens }) {
   const ids = itens.map(({ ciclo, task }) => {
     if (typeof ciclo !== "string" || !(PADRAO_CICLO.test(ciclo) || PADRAO_PERGUNTA.test(ciclo))) throw new Error("aviso recusado: ciclo fora do padrão");
     if (task !== null && task !== undefined && (typeof task !== "string" || !PADRAO_TASK.test(task))) throw new Error("aviso recusado: task fora do padrão");
-    return task ? `${ciclo} ${task}` : ciclo;
+    return task ? `${nomeNoAviso(ciclo)} ${task}` : nomeNoAviso(ciclo);
   });
   return { titulo: `${itens.length} perguntas abertas`, corpo: `${itens.length} perguntas esperam o operador: ${ids.join(", ")}.`, tags: "question" };
 }
@@ -157,12 +177,15 @@ export function sequenciaDoAviso(ref) {
   return `q-${createHash("sha256").update(String(ref)).digest("hex").slice(0, 16)}`;
 }
 
+/** Cabeçalho HTTP só leva ASCII: o título com acento vai em RFC 2047, que o ntfy decodifica (cru, "Condução" chegava como "Condu\uFFFDo"). */
+export const cabecalhoAscii = (texto) => (/^[\x20-\x7e]*$/.test(texto) ? texto : `=?UTF-8?B?${Buffer.from(texto, "utf8").toString("base64")}?=`);
+
 /** Envio pelo ntfy (POST no tópico). Com `sequencia`, o aviso entra numa sequência que `limparNtfy` apaga. Devolve `{ ok, motivo }`, nunca lança. */
 export async function enviarNtfy({ servidor = SERVIDOR_PADRAO, topico, titulo, corpo, tags = "warning", sequencia = null, prioridade = null }, { fetch: f = globalThis.fetch } = {}) {
   try {
     const r = await f(`${servidor.replace(/\/+$/, "")}/${topico}`, {
       method: "POST",
-      headers: { Title: titulo, Tags: tags === "question" ? "question" : "warning", ...(sequencia ? { "X-Sequence-ID": sequencia } : {}), ...(Number.isInteger(prioridade) && prioridade >= 1 && prioridade <= 5 ? { Priority: String(prioridade) } : {}) },
+      headers: { Title: cabecalhoAscii(titulo), Tags: tags === "question" ? "question" : "warning", ...(sequencia ? { "X-Sequence-ID": sequencia } : {}), ...(Number.isInteger(prioridade) && prioridade >= 1 && prioridade <= 5 ? { Priority: String(prioridade) } : {}) },
       body: corpo,
       signal: AbortSignal.timeout(PRAZO_ENVIO_MS),
     });
@@ -209,7 +232,7 @@ export async function respondidasDoRegistro(repo, ciclo) {
  * As perguntas abertas do registro, para a vigia avisar as que nenhum log da condução vê (hotfix,
  * sessão avulsa, ciclo sem log; D-VEGA34-6). Só as que seguem esperando o operador: `aberta`, nem
  * `caducada` (passou do prazo do registro), nem `dispensada`, nem respondida com destino pendente.
- * Devolve `[{ pergunta_id, ciclo, aberta_em }]`; registro fora do ar lança, e quem chama segue só com os logs.
+ * Devolve `[{ pergunta_id, ciclo, aberta_em, sessao, dono, papel }]`; registro fora do ar lança, e quem chama segue só com os logs.
  */
 export async function abertasDoRegistro(repo) {
   const { registroDoProjeto, ler } = await import("../pergunta/comando.mjs");
@@ -223,8 +246,79 @@ export async function abertasDoRegistro(repo) {
 export function aindaEsperando(abertas) {
   return abertas
     .filter((a) => a.estado === "aberta" && !a.caducada)
-    .map((a) => ({ pergunta_id: a.pergunta_id, ciclo: a.ciclo ?? null, aberta_em: a.aberta_em }));
+    .map((a) => ({ pergunta_id: a.pergunta_id, ciclo: a.ciclo ?? null, aberta_em: a.aberta_em, sessao: a.sessao ?? null, dono: a.dono ?? null, papel: a.papel ?? null }));
 }
+
+/**
+ * O operador falou na sessão que perguntou, depois da abertura: ele esteve lá e viu a pergunta, e o
+ * aviso não tem mais o que dizer, com ou sem a resposta gravada no registro. Sessão sem transcript
+ * nesta máquina ⇒ false: sem prova da fala, o aviso segue. Transcript ilegível lança, e quem chama
+ * registra o motivo e trata a pergunta como viva.
+ */
+export async function operadorFalouDepois({ sessao, aberta_em }, { achar = null } = {}) {
+  const desde = Date.parse(aberta_em ?? "");
+  if (!sessao || Number.isNaN(desde)) return false;
+  const { acharTranscript, ehMensagemHumana } = await import("../pergunta/prova.mjs");
+  const arquivo = (achar ?? acharTranscript)(sessao);
+  if (!arquivo || statSync(arquivo).mtimeMs <= desde) return false;
+  for await (const linha of createInterface({ input: createReadStream(arquivo, "utf8"), crlfDelay: Infinity })) {
+    // A fala do operador sempre traz a marca `human` da plataforma: o resto nem se decodifica.
+    if (!linha.includes("human")) continue;
+    let e;
+    try {
+      e = JSON.parse(linha);
+    } catch {
+      continue; // linha ainda sendo escrita
+    }
+    if (Date.parse(e.timestamp ?? "") > desde && ehMensagemHumana(e)) return true;
+  }
+  return false;
+}
+
+/** O handle de quem recebe neste celular: o primeiro operador da declaração do projeto. */
+async function donoDoCelular(repo) {
+  const { lerAdaptador } = await import("./adaptador.mjs");
+  return lerAdaptador(repo).operador?.handle ?? null;
+}
+
+/**
+ * Por que a pergunta do registro não avisa mais, ou `null` se ela segue esperando. `encerrados` são
+ * os ciclos fechados com log: o registro às vezes guarda só o id curto (`ATRM-40`), que casa pelo começo.
+ * A de outro operador só se cala quando quem decide é o operador da sessão (`papel: operador`): a que
+ * ele sobe a outro papel, ou sem papel gravado, segue avisando.
+ */
+async function motivoDaMorta(a, { repo, encerrado, encerrados, dono, falou }) {
+  if (dono && a.dono && a.dono !== dono && a.papel === "operador") return "de-outro-operador";
+  if (a.ciclo && (encerrados.some((c) => c.startsWith(`${a.ciclo}-`)) || encerrado(repo, a.ciclo))) return "ciclo-encerrado";
+  return (await falou(a)) ? "operador-ja-esteve-na-sessao" : null;
+}
+
+/**
+ * O log não é de ciclo nenhum: só tem pergunta, sem uma ação de condução sequer, e o git não tem nem
+ * ramo nem plano com esse id (o pré-voo de diagnóstico com id inventado, `X-1-a`, avisava como ciclo).
+ * Git ou adaptador que não responde ⇒ false: segue checado.
+ */
+export function cicloFantasma(repo, ciclo, linhas) {
+  const doVigia = new Set([vigia.ACAO_AVISO, vigia.ACAO_QUEDA, ACAO_AVISO_LIMPO]);
+  if (!repo || linhas.some((l) => l?.linha === "evento" && !doVigia.has(l.acao) && l.acao !== "perguntar" && l.acao !== "pergunta")) return false;
+  const git = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+  const refs = git(["for-each-ref", "--format=%(refname)", ...ramosDoCiclo(ciclo)]);
+  if (refs.status !== 0 || refs.stdout.trim()) return false;
+  try {
+    const plano = codigoDoAdaptador(repo).plano;
+    const ref = principalDoOrigin(git);
+    if (!plano?.raiz || !ref) return false;
+    const ls = git(["ls-tree", "-r", "--name-only", ref, "--", plano.raiz]);
+    // Pasta do ciclo, com ou sem slug, ou arquivo do plano (`docs/planos/<id>.md`): cada projeto tem a sua forma.
+    const comeca = (parte) => parte === ciclo || parte.startsWith(`${ciclo}-`) || parte.startsWith(`${ciclo}.`);
+    return ls.status === 0 && !ls.stdout.split("\n").some((c) => c.split("/").some(comeca));
+  } catch {
+    return false;
+  }
+}
+
+/** Os ramos de um ciclo, locais e de remoto (`ciclo-<id>` e `ciclo-<id>-<slug>`). */
+const ramosDoCiclo = (ciclo) => [`refs/heads/ciclo-${ciclo}`, `refs/heads/ciclo-${ciclo}-*`, `refs/remotes/*/ciclo-${ciclo}`, `refs/remotes/*/ciclo-${ciclo}-*`];
 
 /** Ciclos com log na pasta (`<ciclo>.jsonl`), fora a pasta da vigia. */
 export function ciclosDoLog(pastaDoLog) {
@@ -256,8 +350,7 @@ export function cicloEncerrado(repo, ciclo) {
   const git = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
   // Os mesmos ramos que a condução aceita (`ehRamoDoCiclo`: `ciclo-<id>` e `ciclo-<id>-<slug>`). Limite
   // declarado: id sem slug (`ATLAS-3`) também casa `ciclo-ATLAS-3-foo`, ramo de um ciclo `ATLAS-3-foo`.
-  const padroes = [`refs/heads/ciclo-${ciclo}`, `refs/heads/ciclo-${ciclo}-*`, `refs/remotes/*/ciclo-${ciclo}`, `refs/remotes/*/ciclo-${ciclo}-*`];
-  const refs = git(["for-each-ref", "--format=%(refname)", ...padroes]);
+  const refs = git(["for-each-ref", "--format=%(refname)", ...ramosDoCiclo(ciclo)]);
   if (refs.status !== 0) return false;
   for (const ref of refs.stdout.split("\n").filter(Boolean)) {
     // O que só vem de ponta alheia trazida (D48a do ATRM-61) não encerra este ciclo; a busca que falha
@@ -400,20 +493,51 @@ function linhaDaVigia(saida, agora, pastaDoLog) {
  * (`cicloEncerrado`) não conta: nem decisão, nem queda, nem checagem; sai em `encerrados`.
  * `enviar` e `encerrado` injetáveis para teste.
  */
-export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopico, servidor, repo = null, enviar = enviarNtfy, limpar = limparNtfy, encerrado = cicloEncerrado, respondidasDe = respondidasDoRegistro, abertasDe = abertasDoRegistro }, botoes = BOTOES) {
+export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopico, servidor, repo = null, enviar = enviarNtfy, limpar = limparNtfy, encerrado = cicloEncerrado, respondidasDe = respondidasDoRegistro, abertasDe = abertasDoRegistro, falou = operadorFalouDepois, dono = undefined, registroInteiro = abertasDe === abertasDoRegistro }, botoes = BOTOES) {
   const { modo, motivo: motivoModo } = lerModo(arquivoModo);
   const doLog = ciclosDoLog(pastaDoLog);
   const porCiclo = new Map(doLog.map((c) => [c, logEventos.lerLog(logEventos.arquivoDoLog(c, pastaDoLog))]));
   const encerrados = doLog.filter((c) => encerrado(repo, c));
-  const ciclos = doLog.filter((c) => !encerrados.includes(c));
+  const fantasmas = doLog.filter((c) => !encerrados.includes(c) && cicloFantasma(repo, c, porCiclo.get(c)));
+  const ciclos = doLog.filter((c) => !encerrados.includes(c) && !fantasmas.includes(c));
   // Perguntas do registro que nenhum log da condução vê (D-VEGA34-6): cada uma é uma entrada com a
   // chave `p-…` do registro; o aviso e a checagem dela ficam no log da vigia (`vigia/<pergunta_id>.jsonl`).
   const doRegistro = new Map();
+  const mortas = [];
+  const comPendencia = []; // o ciclo, como o registro o escreveu, de cada pergunta que segue aberta lá
+  const vivas = new Set(); // toda pergunta do registro que segue esperando, inclusive a que o log do ciclo avisa
+  const filtroFora = (alvo, e) => linhaDaVigia({ acao: "checagem", ciclo: alvo, estado: "filtro-indisponivel", motivo: `filtro-${e?.code ?? e?.name ?? "erro"}`, instante: new Date(agora).toISOString() }, agora, pastaDoLog);
   let motivoRegistro = null;
   if (repo) {
     try {
-      for (const a of await abertasDe(repo)) {
-        if (!PADRAO_PERGUNTA.test(a.pergunta_id ?? "") || (a.ciclo && doLog.includes(a.ciclo))) continue;
+      const abertas = await abertasDe(repo);
+      let doCelular = dono ?? null;
+      if (dono === undefined) {
+        try {
+          doCelular = await donoDoCelular(repo);
+        } catch (e) {
+          filtroFora(CICLO_DO_SERVICO, e);
+        }
+      }
+      for (const a of abertas) {
+        if (!PADRAO_PERGUNTA.test(a.pergunta_id ?? "")) continue;
+        if (a.ciclo) comPendencia.push(a.ciclo);
+        if (a.ciclo && doLog.includes(a.ciclo)) {
+          if (!encerrados.includes(a.ciclo)) vivas.add(a.pergunta_id);
+          continue;
+        }
+        // Filtro que quebra não cala ninguém: a pergunta segue viva, e o motivo fica no log da vigia.
+        let morta = null;
+        try {
+          morta = await motivoDaMorta(a, { repo, encerrado, encerrados, dono: doCelular, falou });
+        } catch (e) {
+          filtroFora(a.pergunta_id, e);
+        }
+        if (morta) {
+          mortas.push({ pergunta_id: a.pergunta_id, motivo: morta });
+          continue;
+        }
+        vivas.add(a.pergunta_id);
         doRegistro.set(a.pergunta_id, { rotulo: PADRAO_CICLO.test(a.ciclo ?? "") ? a.ciclo : a.pergunta_id, abertaEm: a.aberta_em });
       }
     } catch {
@@ -444,20 +568,55 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
 
   // Agrupamento (D-VEGA42-5): as perguntas que avisam nesta passada e abriram dentro da janela sobem num aviso só.
   const candidatas = [];
+  // Sequências do celular que ainda cobrem pergunta viva: aqui as da pergunta do registro que hoje é o
+  // log do ciclo que avisa; as dos ciclos e perguntas em espera entram no laço.
+  const emUso = new Set();
+  // O que se limpa além da resposta gravada: a pergunta que a condução deixou para trás (não é mais a
+  // atual do ciclo) e a do ciclo que fechou. Não achar no registro só prova que ela passou com a leitura
+  // inteira e sem NENHUMA aberta do ciclo, pelo id inteiro ou curto; na dúvida o aviso fica, e segura o grupo.
+  const paraTras = new Map();
+  if (repo)
+    for (const c of doLog) {
+      if (fantasmas.includes(c)) continue;
+      const linhas = porCiclo.get(c);
+      const recentes = refsRecentes(linhas, agora);
+      if (!recentes.length) continue;
+      if (encerrados.includes(c)) {
+        paraTras.set(c, recentes);
+        continue;
+      }
+      // A atual fica com as regras dela: em espera segura a sequência no laço, respondida sai lá mesmo.
+      // Condução que já seguiu (intenção mais nova que a pergunta, como o `abrir` depois do autorizar) não tem atual.
+      const esperando = vigia.decidir({ linhas, agora }, botoes).situacao === "esperando-operador";
+      const atual = esperando ? vigia.perguntaAberta(linhas) : null;
+      const doAtual = new Set([atual?.ref, ...(atual?.avisos ?? []).map((l) => l.atributos.ref)]);
+      const antigas = recentes.filter((ref) => !doAtual.has(ref));
+      if (registroInteiro && !motivoRegistro && !comPendencia.some((a) => a === c || c.startsWith(`${a}-`))) paraTras.set(c, antigas);
+      else {
+        // Na dúvida o aviso fica, menos o da pergunta com resposta gravada: esse o laço limpa.
+        const respondida = antigas.length && vigia.perguntaAberta(linhas) ? vigia.perguntaRespondida(linhas, await respondidasDe(repo, c))?.ref : null;
+        for (const ref of antigas) if (ref !== respondida) for (const q of sequenciasPorRef(linhas).get(ref)) emUso.add(q);
+      }
+    }
+  for (const id of vivas)
+    if (!doRegistro.has(id))
+      for (const qs of sequenciasPorRef(logEventos.lerLog(logEventos.arquivoDoLog(id, vigia.pastaDaVigia(pastaDoLog)))).values()) for (const q of qs) emUso.add(q);
   for (const ciclo of ciclos) {
     const linhas = porCiclo.get(ciclo);
     const respondidas = repo && !doRegistro.has(ciclo) && vigia.perguntaAberta(linhas) ? await respondidasDe(repo, ciclo) : null;
     const d0 = vigia.decidir({ linhas, agora, todasAsLinhas: todas, respondidas }, botoes);
+    if (d0.situacao === "esperando-operador") for (const l of vigia.perguntaAberta(linhas)?.avisos ?? []) emUso.add(l.atributos.aviso ?? sequenciaDoAviso(l.atributos.ref));
     if (d0.avisar && d0.situacao === "esperando-operador") candidatas.push({ ciclo, rotulo: rotuloDe(ciclo), perguntaEm: d0.perguntaEm, ref: d0.pergunta, task: taskDaPergunta(d0.perguntaLinha), prioridade: d0.prioridade });
   }
   const grupoDe = new Map();
   for (const g of vigia.agruparPerguntas(candidatas, botoes)) {
     if (g.length < 2) continue;
     const itens = g.map((c) => candidatas.find((x) => x.ciclo === c));
-    const compartilhado = { itens, resultado: null };
+    const compartilhado = { itens, resultado: null, sequencia: sequenciaDoAviso(itens.map((x) => x.ref).join("+")) };
     for (const c of g) grupoDe.set(c, compartilhado);
   }
 
+  const canalDeLimpeza = { emUso, modo, arquivoTopico, servidor, limpar, agora, pastaDoLog };
   for (const ciclo of ciclos) {
     const linhas = porCiclo.get(ciclo);
     // O registro só se lê com pergunta aberta no log: ciclo sem espera não gasta uma chamada ao banco.
@@ -491,7 +650,7 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
         if (aviso) {
           const r = aviso.jaEnviado
             ? grupo.resultado
-            : await enviar({ servidor: servidor ?? SERVIDOR_PADRAO, topico, ...aviso, ...(ehPergunta && !grupo ? { sequencia: sequenciaDoAviso(d.pergunta), ...(d.prioridade ? { prioridade: d.prioridade } : {}) } : {}), ...(grupo ? { sequencia: sequenciaDoAviso(grupo.itens[0].ref) } : {}) });
+            : await enviar({ servidor: servidor ?? SERVIDOR_PADRAO, topico, ...aviso, ...(ehPergunta && !grupo ? { sequencia: sequenciaDoAviso(d.pergunta), ...(d.prioridade ? { prioridade: d.prioridade } : {}) } : {}), ...(grupo ? { sequencia: grupo.sequencia } : {}) });
           if (grupo) grupo.resultado = r;
           if (r.ok) enviado = true;
           else {
@@ -501,8 +660,10 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
         }
       }
     }
-    const limpou = doRegistro.has(ciclo) ? false : await limparAvisoRespondido({ ciclo, linhas, respondidas, modo, arquivoTopico, servidor, limpar, agora, pastaDoLog });
-    const saidas = vigia.eventosDaDecisao(ciclo, decisao, agora);
+    const fechada = doRegistro.has(ciclo) ? null : vigia.perguntaRespondida(linhas, respondidas);
+    const limpou = fechada ? await limparAvisos({ ciclo, linhas, refs: [fechada.ref], pasta: pastaDoLog, ...canalDeLimpeza }) : false;
+    const noCelular = ehPergunta && enviado ? { aviso: grupoDe.get(ciclo)?.sequencia ?? sequenciaDoAviso(d.pergunta) } : {};
+    const saidas = vigia.eventosDaDecisao(ciclo, decisao, agora).map((x) => ({ ...x, ...noCelular }));
     for (const s of saidas) logEventos.registrar(s, { procedencia: "observado", quando: agora, pasta: pastaDe(ciclo) });
     if (saidas.length || limpou) {
       porCiclo.set(ciclo, lerLinhas(ciclo));
@@ -511,28 +672,79 @@ export async function checarTodos({ pastaDoLog, agora, arquivoModo, arquivoTopic
     vigia.registrarChecagem({ ciclo, decisao, agora, pastaDoLog });
     resultado.push({ ciclo, ...(doRegistro.has(ciclo) ? { fonte: "registro" } : {}), situacao: decisao.situacao, avisar: decisao.avisar, enviado, limpou, motivo: decisao.motivo ?? null });
   }
-  return { acao: "vigia-de-fora", modo, motivoModo, agora: new Date(agora).toISOString(), ciclos: resultado, encerrados, ...(motivoRegistro ? { motivoRegistro } : {}) };
+  // O aviso que ficou no celular de pergunta que não espera mais ninguém: ciclo que não existe, e
+  // pergunta que saiu do registro ou morreu. Registro fora do ar não prova saída: aí nada dele se limpa.
+  const limpos = [];
+  const limparLog = async (c, pasta) => {
+    if (await limparAvisos({ ciclo: c, linhas: logEventos.lerLog(logEventos.arquivoDoLog(c, pasta)), pasta, ...canalDeLimpeza })) limpos.push(c);
+  };
+  for (const c of fantasmas) await limparLog(c, pastaDoLog);
+  for (const [c, refs] of paraTras)
+    if (refs.length && (await limparAvisos({ ciclo: c, linhas: porCiclo.get(c), refs, pasta: pastaDoLog, ...canalDeLimpeza }))) limpos.push(c);
+  if (repo && !motivoRegistro)
+    for (const c of ciclosDoLog(vigia.pastaDaVigia(pastaDoLog))) if (PADRAO_PERGUNTA.test(c) && !vivas.has(c)) await limparLog(c, vigia.pastaDaVigia(pastaDoLog));
+  return { acao: "vigia-de-fora", modo, motivoModo, agora: new Date(agora).toISOString(), ciclos: resultado, encerrados, fantasmas, mortas, limpos, ...(motivoRegistro ? { motivoRegistro } : {}) };
 }
 
 /**
- * A pergunta respondida limpa no celular o aviso que já soou: uma vez, pelo `aviso-limpo` no log do
- * ciclo (ref = identidade da pergunta). Só com aviso mandado antes (`avisos` da pergunta) e modo
- * `ligado`; canal que falha deixa o `aviso-limpo` sem gravar, e a próxima passada tenta de novo.
+ * As sequências do ntfy em que os avisos de pergunta de um log saíram, por identidade: a gravada no
+ * `aviso-da-vigia` (`aviso`), que no grupo é a do grupo; no aviso antigo, sem ela, a da própria pergunta.
  */
-async function limparAvisoRespondido({ ciclo, linhas, respondidas, modo, arquivoTopico, servidor, limpar, agora, pastaDoLog }) {
-  if (modo !== "ligado") return false;
-  const fechada = vigia.perguntaRespondida(linhas, respondidas);
-  if (!fechada || !fechada.avisos.length) return false;
-  if (linhas.some((l) => l?.linha === "evento" && l.acao === ACAO_AVISO_LIMPO && l.atributos?.ref === fechada.ref)) return false;
-  const { topico } = lerTopico(arquivoTopico);
-  if (!topico) return false;
-  const r = await limpar({ servidor: servidor ?? SERVIDOR_PADRAO, topico, sequencia: sequenciaDoAviso(fechada.ref) });
-  if (!r.ok) {
-    linhaDaVigia({ acao: "canal-indisponivel", ciclo, motivo: r.motivo, instante: new Date(agora).toISOString() }, agora, pastaDoLog);
-    return false;
+function sequenciasPorRef(linhas) {
+  const porRef = new Map();
+  for (const l of linhas) {
+    if (l?.linha !== "evento" || l.acao !== vigia.ACAO_AVISO || l.atributos?.estado !== "pergunta") continue;
+    const { ref, aviso } = l.atributos;
+    porRef.set(ref, (porRef.get(ref) ?? new Set()).add(aviso ?? sequenciaDoAviso(ref)));
   }
-  logEventos.registrar({ acao: ACAO_AVISO_LIMPO, ciclo, ref: fechada.ref, dia: vigia.diaBrt(agora) }, { procedencia: "observado", quando: agora, pasta: pastaDoLog });
-  return true;
+  return porRef;
+}
+
+/** Identidades cuja última notícia no celular é a limpeza: a que voltou a avisar depois dela se limpa de novo. */
+function refsLimpas(linhas) {
+  const ultima = new Map();
+  for (const l of linhas) {
+    const limpeza = l?.linha === "evento" && l.acao === ACAO_AVISO_LIMPO;
+    if (!limpeza && !(l?.linha === "evento" && l.acao === vigia.ACAO_AVISO && l.atributos?.estado === "pergunta")) continue;
+    const t = Date.parse(l.quando);
+    const antes = ultima.get(l.atributos.ref);
+    if (!antes || t >= antes.t) ultima.set(l.atributos.ref, { t, limpeza });
+  }
+  return new Set([...ultima].filter(([, u]) => u.limpeza).map(([ref]) => ref));
+}
+
+/** Identidades avisadas nas últimas 24 h e ainda não limpas: o aviso mais velho não se varre, para não gastar o canal com o histórico. */
+function refsRecentes(linhas, agora) {
+  const evs = linhas.filter((l) => l?.linha === "evento");
+  const limpas = refsLimpas(linhas);
+  const desde = Date.parse(agora) - 24 * 60 * 60_000;
+  const avisos = evs.filter((l) => l.acao === vigia.ACAO_AVISO && l.atributos?.estado === "pergunta" && Date.parse(l.quando) >= desde);
+  return [...new Set(avisos.map((l) => l.atributos.ref))].filter((ref) => !limpas.has(ref));
+}
+
+/**
+ * Limpa no celular os avisos das identidades `refs` (padrão: todas as do log), uma vez cada
+ * (`aviso-limpo`). Sequência que ainda cobre pergunta viva (`emUso`, o aviso de grupo) fica: o último
+ * membro a morrer a limpa. Canal que falha não grava, e a próxima passada tenta de novo.
+ */
+async function limparAvisos({ ciclo, linhas, refs = null, pasta, emUso, modo, arquivoTopico, servidor, limpar, agora, pastaDoLog }) {
+  if (modo !== "ligado") return false;
+  const limpas = refsLimpas(linhas);
+  let limpou = false;
+  for (const [ref, sequencias] of sequenciasPorRef(linhas)) {
+    if (limpas.has(ref) || (refs && !refs.includes(ref)) || [...sequencias].some((q) => emUso.has(q))) continue;
+    const { topico } = lerTopico(arquivoTopico);
+    if (!topico) return limpou;
+    for (const sequencia of sequencias) {
+      const r = await limpar({ servidor: servidor ?? SERVIDOR_PADRAO, topico, sequencia });
+      if (r.ok) continue;
+      linhaDaVigia({ acao: "canal-indisponivel", ciclo, motivo: r.motivo, instante: new Date(agora).toISOString() }, agora, pastaDoLog);
+      return limpou;
+    }
+    logEventos.registrar({ acao: ACAO_AVISO_LIMPO, ciclo, ref, dia: vigia.diaBrt(agora), instante: new Date(agora).toISOString() }, { procedencia: "observado", quando: agora, pasta });
+    limpou = true;
+  }
+  return limpou;
 }
 
 /** `falha <timestamp>` no log da vigia: o serviço caiu (ExecStopPost). */

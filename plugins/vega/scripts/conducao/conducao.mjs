@@ -131,6 +131,10 @@
  *      só lê: o que a tentativa mudou (marcador local → ponta do origin) contra os Outputs da task no
  *      plano do HEAD, com `protegidosForaDosOutputs` — o que o re-plano tem de pôr nos Outputs para o
  *      `trazer` não parar. Nunca buscar a referência do origin por cima de `refs/conducao-local/…`
+ *   saber gravar --texto <texto> | saber ler [--ref <ref>]
+ *      o que a maestra sabe e o plano não guarda (D-VEGA43-13): uma linha por entrada em
+ *      `notes/saber-da-maestra.md` do ciclo, commitada e com a cópia empurrada; só ids e decisões.
+ *      `ler` lê do commit (default HEAD) e não exige posse (saber-da-maestra.mjs)
  *   conferir-carimbo T<k>
  *   registrar-conferencia T<k> --verificacao verde|declarada-pos-merge --publicacao feita|nao-se-aplica [--sessao <id>] [--sim <texto>] [--operador <texto>]
  *      task cuja linha **Publicação:** põe o push no Pós-merge do `/close-cycle` fecha `nao-se-aplica`
@@ -161,7 +165,8 @@
  *      mesma task, caso por arquivo, tentativa avisada `T<k>-PASSADA` (passada de máquina que consertou, sem
  *      approval — rito do gate, D48a do LABS-24): grava a marca `rodada` com `Conducao-Rodada: maquina`, fora
  *      do teto de falhas, e o brief da n+1 começa por outra passada. Exige o aviso PASSADA da tentativa, faixa sem o arquivo do caso, com
- *      commit de código e carimbo que aprova (`rodada-maquina-*`)
+ *      commit de código e carimbo que aprova (`rodada-maquina-*`); faixa só de prosa: o conserto no repositório
+ *      vizinho que o adaptador declara, nomeado igual no carimbo e na ponte da task (`<repositório>@<sha completo>`)
  *   (toda conferência e rodada de operária recusa `--sessao`, ou a sessão do trazer, igual à de quem conduz:
  *      `sessao-da-condutora`; hotfix vega-sessao-da-marca)
  *   corrigir-sessao T<k> --de <sessão gravada> --para <sessão da operária>
@@ -180,6 +185,9 @@
  *      aviso atual `T<k>-FALHA pergunta <nonce>` da tentativa (o do origin; o visto pela espera só com o origin ilegível; sha no trailer
  *      `Conducao-Aviso`); sem ele sai `perguntar pergunta-sem-aviso` sem gravar. Tentativa já marcada com
  *      outra coberta sai `perguntar coberta-diverge-da-marca`: a marca não se reclassifica
+ *   responder-filha T<k> --tentativa <n> --texto <resposta>
+ *      a resposta do operador à pergunta de operária aberta fora do host da lista, pelo adaptador dele
+ *      (D-VEGA43-49); o aviso respondido deixa de voltar no `proximo`
  *   antes-de-dormir --espera-min <n>
  *      `decisao` = `compactar` | `seguir`: compacta quando a espera passa do tempo de vida do cache
  *      (5 min com FORCE_PROMPT_CACHING_5M=1 no ambiente da sessão, 60 sem ela)
@@ -291,7 +299,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -300,8 +308,11 @@ import * as adaptador from "./adaptador.mjs";
 import * as calibracao from "./calibracao.mjs";
 import { BOTOES } from "./botoes.mjs";
 import * as gitConducao from "./git-conducao.mjs";
+import { andar as andarOsPassos, idDaSessao, VERBO_DO_PASSO, VARIAVEL_ANDAR_EM_USO } from "./andar.mjs";
 import { MOTIVOS_DE_INTEGRIDADE, MOTIVOS_QUE_NUNCA_REPETEM, conferirDecisaoDaMaestra, conferirSimDaTaskSensivel, definemAParadaDe, escreverCasosHerdados, leitorDoSim, lerConsentimentos, ORIGENS_HUMANAS, marcasQueCitamAPergunta, pecasDoConsentimento, perguntaRespondidaDoCiclo, prepararCasosHerdados } from "./consentimento.mjs";
 import * as logEventos from "./log-eventos.mjs";
+import * as tomadaDaTask from "./tomada.mjs";
+import * as entregaDaTask from "./entrega.mjs";
 import * as pergunta from "./pergunta.mjs";
 import * as tropeco from "./tropeco.mjs";
 import { preVoo, projetoComVerboDeArvore } from "./pre-voo.mjs";
@@ -309,7 +320,7 @@ import { pedidoDaEtapa } from "./etapa.mjs";
 import { criarRamo } from "./criar-ramo.mjs";
 import { existe as existeDeclaracao, posseDoProjeto, saidasGeradas } from "../vega/declaracao.mjs";
 import { ErroGitPrazo, PRAZO_REDE_MS, tentarGit } from "./git-exec.mjs";
-import { RE, decididasComSessaoDasMarcas, lerMarcas, marcasDoSatisfiesTrocadas, niveisDasMarcas, shasAlheios } from "./marcas.mjs";
+import { RE, TRAILER_HOST, TRAILER_MODELO, decididasComSessaoDasMarcas, lerMarcas, marcasDoSatisfiesTrocadas, niveisDasMarcas, shasAlheios } from "./marcas.mjs";
 import * as niveis from "./niveis.mjs";
 import {
   consertoDeProtocolo,
@@ -339,6 +350,8 @@ import {
   nomeDaCondutora,
   parDaCondutora,
   parDoDespacho,
+  coordenadasEscritas,
+  declaraFilhas,
   vagasDoTeto,
   TRAILER_DA_APOSENTADA,
   TEXTO_DA_CALIBRACAO,
@@ -361,6 +374,7 @@ import {
   rulingDoReplano,
   voltasDoRamo,
   motivoDaDispensaPeloPlano,
+  decidirMarca,
 } from "./verbos.mjs";
 import { reciboDoAgente } from "../pergunta/renderizar.mjs";
 import { sessaoDaArvore } from "../pergunta/chave-do-log.mjs";
@@ -373,9 +387,13 @@ import {
   publicaNaConducao,
   tasksQueMudaramDeClasse,
 } from "./ler-plano.mjs";
+import { gravarSaber, lerSaber } from "./saber-da-maestra.mjs";
 
 import { ORDEM_DE_PESO, conferirCoordenadas } from "../coordenadas/coordenadas.mjs";
 import { acharSincrono, completarSincrono } from "../despacho/linha.mjs";
+import { HOST_PADRAO, REGISTRO_DE_HOSTS, hostAtual, hostDaCondutora, hostDeDestino, tipoDaTask } from "./hosts/escolha.mjs";
+import { exigirAdaptador } from "./hosts/porta.mjs";
+import { PASTA_DAS_OPERARIAS } from "./hosts/orca.mjs";
 import { NIVEIS as NIVEIS_DE_ESFORCO, TIERS as TIERS_DO_DESPACHO } from "../despacho/regra.mjs";
 
 const { parsePhaseCommit } = createRequire(import.meta.url)("../../hooks/lib/phase-commit-regex.js");
@@ -727,7 +745,7 @@ export function semSaidasGeradasNaVaga(ctx, geradas) {
  * `consentimentos` são os casos do ciclo no git (`lerConsentimentos`); `modelo` é o id do modelo
  * da sessão que chama (`proximo --modelo`), que o recibo da decisão do agente nomeia.
  */
-export function contextoDoProximo({ ciclo, head, plano, planoBlob, planoHead, planoHeadBlob, diffPlano, autorizacoes, estado, entrada = {}, agora = null, reinicioEm = null, encerradas = new Set(), repo = null, replanos = null, anteriores = [], planoHeadTexto = null, planoTexto = null, reconhecer = parsePhaseCommit, autorizacaoDoCiclo = null, conferencia = [], temCi = true, geradas = [], tiers = {}, passagem = null, consentimentos = [], niveis: arranjo = 2, emEspera = new Set(), modelo = null, despacho = null, host = null, consertosDaFase = null, quemConduz = [] }, acao) {
+export function contextoDoProximo({ ciclo, head, plano, planoBlob, planoHead, planoHeadBlob, diffPlano, autorizacoes, estado, entrada = {}, agora = null, reinicioEm = null, encerradas = new Set(), repo = null, replanos = null, anteriores = [], planoHeadTexto = null, planoTexto = null, reconhecer = parsePhaseCommit, autorizacaoDoCiclo = null, conferencia = [], temCi = true, geradas = [], tiers = {}, passagem = null, consentimentos = [], niveis: arranjo = 2, emEspera = new Set(), modelo = null, despacho = null, host = null, consertosDaFase = null, quemConduz = [], hosts = null, hostDaCondutora: appDaCondutora = null, aberturas = null }, acao) {
   // Prazo estendido por andamento (conducao-prazo-com-progresso): a ação que decide depois da vigia
   // (esperar, abrir…) leva a extensão ao log; só aditivo, e a pergunta segue como a regra a fez.
   const comExtensao = (tipo, alvo, tentativa, campos) => {
@@ -735,7 +753,7 @@ export function contextoDoProximo({ ciclo, head, plano, planoBlob, planoHead, pl
     return ctx.estendidos?.length && a.acao !== "perguntar" && a.prazoEstendido === undefined ? { ...a, prazoEstendido: ctx.estendidos.map((e) => e.task).join("+") } : a;
   };
   const ctx = contextoDaDecisao(
-    { ciclo, head, plano, planoBlob, planoHead, planoHeadBlob, diffPlano, autorizacoes, estado, entrada, agora, reinicioEm, encerradas, repo, replanos, anteriores, planoHeadTexto, planoTexto, reconhecer, autorizacaoDoCiclo, conferencia, temCi, tiers, passagem, consentimentos, niveis: arranjo, emEspera, despacho, host, quemConduz },
+    { ciclo, head, plano, planoBlob, planoHead, planoHeadBlob, diffPlano, autorizacoes, estado, entrada, agora, reinicioEm, encerradas, repo, replanos, anteriores, planoHeadTexto, planoTexto, reconhecer, autorizacaoDoCiclo, conferencia, temCi, tiers, passagem, consentimentos, niveis: arranjo, emEspera, despacho, host, hosts, hostDaCondutora: appDaCondutora, quemConduz, aberturas },
     {
       acao: comExtensao,
       nonce,
@@ -871,6 +889,8 @@ export const PERGUNTAS_QUE_SEGURAM_SO_A_TASK = Object.freeze([
   "teto-de-falhas-ambiente",
   "prazo-vencido",
   "filha-esperando-clique",
+  "estado-ilegivel",
+  "abertura-sem-sessao",
   "trazida-sem-conferencia",
 ]);
 
@@ -1525,7 +1545,7 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
       tipo: "primeira",
       fase,
       nome: nomeDaCondutora(ciclo, fase),
-      ...parDaCondutora({ despacho: despachoDoRepo(repo) }, { legado: modelo }),
+      ...parDaCondutora({ despacho: despachoDoRepo(repo), ciclo, hosts: adaptador.lerAdaptador(repo).hosts, hostDaCondutora: hostDaCondutora() }, { legado: modelo }),
       texto: textoDaProximaSessao({
         ciclo,
         fase,
@@ -1552,7 +1572,8 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
   // As perguntas pelas quais esta maestra já compactou (só com pedido: a primeira condutora não corta).
   const compactadas = criar.primeira ? [] : gitConducao.lerCompactou({ repo, ciclo, sessao: String(sessao).trim() });
   // Ciclo sem ramo: como o ramo local ficou (nasceu, avançou, ou a busca falhou e ele ficou como estava) sai em toda saída.
-  const comRamo = (o) => (ramoDaConducao ? { ...o, ramoDaConducao } : o);
+  // Somar no lugar, nunca copiar: a cópia de uma pergunta perde a marca do construtor, e o log a recusa.
+  const comRamo = (o) => (ramoDaConducao ? Object.assign(o, { ramoDaConducao }) : o);
   if (lidos.niveis !== 3)
     return comRamo(pergunta.perguntar({
       acao: "perguntar",
@@ -1585,7 +1606,7 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
     autocompact: local?.autocompact ?? null,
     agora,
     // A herdeira da maestra nasce com o par da regra (D-VEGA40-6), nunca o session_context.model desta sessão.
-    parDaMaestra: parDoDespacho({ despacho: despachoDoRepo(repo) }, { papel: "maestra" }),
+    parDaMaestra: parDoDespacho({ despacho: despachoDoRepo(repo), ciclo, hosts: adaptador.lerAdaptador(repo).hosts, hostDaCondutora: hostDaCondutora() }, { papel: "maestra" }),
   }), contextoLido);
   // A reserva antes do create_session: só a maestra que a grava cria a condutora deste pedido.
   if (decidida.acao === "criar-condutora" && !criar.primeira) {
@@ -1606,10 +1627,10 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
   return comRamo(decidida);
 }
 
-/** Soma à decisão da maestra de onde veio o contexto que ela usou (o transcript ou o get_session). */
+/** Soma à decisão da maestra, no lugar (como `comRamo`), de onde veio o contexto que ela usou (o transcript ou o get_session). */
 function comContextoLido(decidida, contextoLido) {
   if (!contextoLido || !decidida || typeof decidida !== "object") return decidida;
-  return { ...decidida, contextoLido };
+  return Object.assign(decidida, { contextoLido });
 }
 
 /**
@@ -2244,7 +2265,7 @@ export function arvoreDoCiclo(ciclo, de = process.cwd()) {
 }
 
 /** Verbos que leem a árvore do ciclo: sem `--repo`, ela é achada pelo ramo. */
-const VERBOS_DA_ARVORE = new Set(["proximo", "conferir", "retomar"]);
+const VERBOS_DA_ARVORE = new Set(["proximo", "conferir", "retomar", "andar"]);
 
 // ── verbos ───────────────────────────────────────────────────────────────────
 
@@ -2483,6 +2504,110 @@ export function comVezDoAdaptador(repo, entrada) {
 }
 
 /**
+ * A entrada com as sessões que a condução abriu fora do host padrão (VEGA-43 T58): o `list_sessions` não as
+ * enxerga. Cada uma entra em `filhas` com o nonce do log, o aviso da referência de aviso e o estado que o
+ * adaptador lê sem esperar (`statusBucket: BLOCKED`; `leitura` = `morto` ou `ilegivel`); a encerrada no log
+ * entra como arquivada. Sem a lista `filhas` declarada, a entrada volta como está.
+ */
+export function comSessoesDeFora(repo, ciclo, entrada, { registro, hosts = REGISTRO_DE_HOSTS }) {
+  if (!declaraFilhas(entrada)) return entrada;
+  const deFora = registro.sessoesDeFora();
+  if (!deFora.length) return entrada;
+  const lidos = avisosDasOperarias(repo, ciclo);
+  if (lidos.erro) process.stderr.write(`conducao: aviso das sessões de outro host não lido (${lidos.erro})\n`);
+  const filhas = Array.isArray(entrada.filhas) ? [...entrada.filhas] : [];
+  // A pergunta já respondida pelo `responder-filha` não se relê (T49): casa pelo commit do aviso; o aviso novo é outro commit.
+  const respondidos = registro.avisosRespondidos?.() ?? [];
+  for (const s of deFora) {
+    const i = filhas.findIndex((f) => f?.sessao && idDaSessao(f.sessao) === s.sessao);
+    const doOrigin = lidos.avisos.find((a) => a.task === s.task && a.tentativa === s.tentativa);
+    const jaRespondido = respondidos.filter((r) => r.task === s.task && r.tentativa === s.tentativa);
+    const respondida = doOrigin?.linha
+      ? jaRespondido.some((r) => r.sha === doOrigin.sha)
+      : jaRespondido.some((r) => r.textoSha256 === hashDoAviso(filhas[i]?.aviso));
+    if (respondida && i >= 0) {
+      const { aviso: _respondido, ...resto } = filhas[i];
+      filhas[i] = resto;
+    }
+    const aviso = respondida ? undefined : (doOrigin?.linha ?? filhas[i]?.aviso);
+    const campos = { sessao: s.sessao, task: s.task, tentativa: s.tentativa, nonce: s.nonce, host: s.host, estado: s.encerrada ? "ARCHIVED" : "RUNNING", ...(aviso ? { aviso } : {}) };
+    // O `archived` que quem conduz declarou fica: é a saída quando o host já não tem o que encerrar.
+    if (i >= 0 && estadoDaFilha(filhas[i].estado) === "ARCHIVED") campos.estado = "ARCHIVED";
+    let leitura = s.encerrada === "morta" ? "morto" : null;
+    if (campos.estado !== "ARCHIVED" && !aviso) {
+      try {
+        const r = exigirAdaptador(hosts[s.host]).acompanhar({ id: s.sessao, semEspera: true });
+        leitura = r.leitura;
+        // O aviso que o host acabou de levar ao origin, depois da leitura dos avisos acima. O já respondido, com a rodada
+        // terminada de novo, é fim sem aviso.
+        if (r.aviso && jaRespondido.some((x) => x.sha === r.aviso.sha)) leitura = "ilegivel";
+        else if (r.aviso) campos.aviso = r.aviso.linha;
+        if (r.motivo) process.stderr.write(`conducao: sessão ${s.sessao} no host ${s.host}: ${String(r.motivo).split("\n")[0]}\n`);
+      } catch (e) {
+        process.stderr.write(`conducao: estado da sessão ${s.sessao} no host ${s.host} não lido (${String(e.message).split("\n")[0]})\n`);
+      }
+      if (!["vivo", "esperando", "morto"].includes(leitura)) leitura = "ilegivel";
+    }
+    if (leitura === "esperando") campos.statusBucket = "BLOCKED";
+    if (leitura === "morto" || leitura === "ilegivel") campos.leitura = leitura;
+    filhas[i < 0 ? filhas.length : i] = { ...(i < 0 ? {} : filhas[i]), ...campos };
+  }
+  return { ...entrada, filhas };
+}
+
+/** O hash da linha do aviso, a forma dele no log (valor de atributo é token, sem espaço). */
+function hashDoAviso(linha) {
+  return typeof linha === "string" ? createHash("sha256").update(linha.trim()).digest("hex") : null;
+}
+
+/**
+ * Responde à pergunta de uma operária aberta fora do host da lista (D-VEGA43-49): o `send_message` não a
+ * alcança, então a resposta sai pelo `avisar` do adaptador que a abertura gravou. Só depois de enviada a
+ * linha do aviso vai ao log como respondida; envio que falha não grava nada.
+ */
+export function responderAFilha({ repo, ciclo, task, tentativa, texto, registro, hosts = REGISTRO_DE_HOSTS }) {
+  if (typeof texto !== "string" || !texto.trim() || !Number.isInteger(tentativa)) throw new ErroPlano("uso", "responder-filha exige T<k> --tentativa <n> --texto <resposta do operador>");
+  const s = registro.sessoesDeFora().findLast((x) => x.task === task && x.tentativa === tentativa && !x.encerrada);
+  if (!s) throw new ErroPlano("sessao-de-fora-desconhecida", `o log não tem sessão de outro host de pé para ${task} tentativa ${tentativa}: sessão do host padrão se responde por send_message`);
+  const lidos = avisosDasOperarias(repo, ciclo);
+  const aviso = lidos.avisos.find((a) => a.task === task && a.tentativa === tentativa);
+  if (!aviso?.linha?.startsWith(`${task}-FALHA pergunta `))
+    throw new ErroPlano("sem-pergunta-aberta", `${task} tentativa ${tentativa} não tem pergunta no aviso do origin${lidos.erro ? ` (${lidos.erro})` : ""}`);
+  try {
+    if (!Object.hasOwn(hosts, s.host) || !hosts[s.host]) throw new Error("o host não tem adaptador no registro de hosts");
+    exigirAdaptador(hosts[s.host]).avisar({ acao: "pergunta-da-filha", nonce: s.nonce, id: s.sessao, mensagem: texto });
+  } catch (e) {
+    throw new ErroPlano("resposta-nao-enviada", `a resposta não saiu pelo host ${s.host}, e nada foi gravado: ${String(e?.message ?? e).split("\n")[0]}`);
+  }
+  registro.gravarRespondida({ task, tentativa, sessao: s.sessao, sha: aviso.sha, textoSha256: hashDoAviso(aviso.linha) });
+  return { acao: "filha-respondida", ciclo, task, tentativa, sessao: s.sessao, host: s.host, sha: aviso.sha };
+}
+
+/**
+ * O sim próprio provado noutro app (D-VEGA43-16): o item de `aprovacoes` da task cita a `pergunta`, e o
+ * registro diz que ela é a `task-sensivel` deste ciclo, de um item que nomeia a task, respondida por
+ * origem humana com uma opção que começa por "sim". Qualquer outra coisa não prova.
+ */
+export function simProvadoDaTask({ ciclo, task, aprovacoes, perguntas }) {
+  return (Array.isArray(aprovacoes) ? aprovacoes : []).some((a) => {
+    if (a?.task !== task || !/^p-[0-9a-f]{16}$/.test(a.pergunta ?? "")) return false;
+    try {
+      const r = perguntas?.perguntaDoAutorizar(a.pergunta);
+      const ab = r?.abertura;
+      if (!ORIGENS_HUMANAS.includes(r?.origem) || ab?.pergunta_id !== a.pergunta || ab.ciclo !== ciclo || !String(ab.ponteiro).startsWith("conducao:task-sensivel:")) return false;
+      const [item, ...outros] = ab.itens ?? [];
+      const [escolha, ...mais] = r.escolhas ?? [];
+      if (!item || outros.length || !escolha || mais.length || !new RegExp(`\\b${task}\\b`).test(JSON.stringify(item))) return false;
+      const opcao = (item.opcoes ?? []).find((o) => String(o?.letra).toLowerCase() === String(escolha.letra).toLowerCase());
+      return /^\s*sim\b/i.test(opcao?.texto ?? "");
+    } catch (e) {
+      process.stderr.write(`conducao: o sim da ${task} não se leu (${String(e?.message ?? e).split("\n")[0]}) — não conta\n`);
+      return false;
+    }
+  });
+}
+
+/**
  * A entrada com o teto da ponte medido pelo adaptador (HN-29 T24): sem
  * `tetoPonte` na entrada e com a declaração `capacidade: "codigo"`, o teto é
  * filhas vivas (a mesma conta de `vagasDoTeto`) + `filhasNovas` do
@@ -2506,7 +2631,7 @@ export function comTetoDoAdaptador(repo, entrada) {
  * `entrada.agora` fixa o relógio da vigia (testes, replay); sem ele vale o
  * relógio da máquina.
  */
-export function proximo({ repo, ciclo, entrada = {}, entradaErro = null, reinicio = null, nivel = null, historico = undefined, modelo = null, consertos = null, origemDaEntrada = "agente", decisoes = null }) {
+export function proximo({ repo, ciclo, entrada = {}, entradaErro = null, reinicio = null, nivel = null, historico = undefined, modelo = null, consertos = null, origemDaEntrada = "agente", decisoes = null, registroDeHosts = REGISTRO_DE_HOSTS }) {
   if (nivel !== null) throw new ErroPlano("uso", MOTIVO_SEM_NIVEL);
   voltasEmTodoProximo(repo, ciclo);
   const head = git(repo, ["rev-parse", "HEAD"]).trim();
@@ -2669,6 +2794,8 @@ export function proximo({ repo, ciclo, entrada = {}, entradaErro = null, reinici
   // Ciclo sem ramo (`semRamo`): sem proposta, sem CI da proposta — o fechamento da fase empurra o principal e segue.
   const modo = adaptador.modoDoCiclo(repo, ciclo);
   const temCi = modo.semRamo ? false : decl.ci;
+  // O que a condução abriu fora do host padrão (VEGA-43 T58): as sessões e o que o log sabe de cada abertura.
+  const registroDeFora = registroDoLog({ ciclo, decl });
   // Ciclo sem ramo: a task feita fora da condução, com o commit dela já no principal, sai como feita
   // antes de o laço a abrir — só com o plano do HEAD igual ao congelado (plano mudado pergunta antes).
   if (modo.semRamo && !diffPlano) {
@@ -2694,7 +2821,8 @@ export function proximo({ repo, ciclo, entrada = {}, entradaErro = null, reinici
     // A vez antes do teto: o teto medido conta as vivas, e a filha esperando a vez não é viva (T25).
     // Com o teto medido a vez é neutra (as vagas são `filhasNovas`, medido sobre a memória que já
     // inclui quem espera); só o `tetoPonte` fixado à mão a faz valer (ruling do operador 02/11/2026, 8a).
-    entrada: comTetoDoAdaptador(repo, comVezDoAdaptador(repo, entrada)),
+    entrada: comTetoDoAdaptador(repo, comVezDoAdaptador(repo, comSessoesDeFora(repo, ciclo, entrada, { registro: registroDeFora, hosts: registroDeHosts }))),
+    aberturas: registroDeFora.aberturas(),
     agora: entrada.agora !== undefined ? epoch(entrada.agora) : Math.floor(Date.now() / 1000),
     reinicioEm: reinicio ? epoch(reinicio.quando) : null,
     encerradas,
@@ -2721,6 +2849,10 @@ export function proximo({ repo, ciclo, entrada = {}, entradaErro = null, reinici
     // adaptador de despacho do projeto e o host da entrada (sem ele, o da condução).
     despacho: despachoDoRepo(repo),
     host: typeof entrada.host === "string" && entrada.host.trim() ? entrada.host.trim() : null,
+    // O host que o operador declarou por ciclo e por tipo de task (VEGA-43 T16): para onde a sessão abre.
+    hosts: decl.hosts ?? null,
+    // O app em que a condutora roda, quando a herdeira abre por ele: dá o modelo dela.
+    hostDaCondutora: hostDaCondutora(),
     // O leitor do sim que o operador anotou (VEGA-42 T6): só a `task-sensivel` o consulta.
     conferirSim: leitorDoSim(repo).conferirSim,
     instrucoes: decl.sessao?.instrucoes ?? null,
@@ -4000,6 +4132,9 @@ const VERBOS_GIT = new Set([
   "conferir-carimbo",
   "registrar-conferencia",
   "corrigir-sessao",
+  "marcar",
+  "tomar",
+  "entregar",
   "recusar-publicacao",
   "reverter-trazido",
   "registrar-falha",
@@ -4024,6 +4159,8 @@ const VERBOS_GIT = new Set([
   "resposta-da-maestra",
   "aposentar",
   "adotar-ciclo",
+  "saber",
+  "responder-filha",
 ]);
 
 function inteiro(v) {
@@ -4234,7 +4371,39 @@ function verboDeGit(verbo, resto, { repo, ciclo }) {
         coberta: flag(resto, "--coberta"),
         motivo: flag(resto, "--motivo") ?? null,
       });
-    case "trazer":
+    case "tomar":
+      return tomadaDaTask.tomar({ repo, decl: adaptador.lerAdaptador(repo), ciclo, task: exigirTask(), nonce: flag(resto, "--nonce"), tentativa: inteiro(flag(resto, "--tentativa")) });
+    case "entregar": {
+      // D-VEGA43-7: a entrega por verbo, uma vez, com o desfecho e o custo por host e modelo.
+      const n = (f) => (flag(resto, f) === undefined ? undefined : Number(flag(resto, f)));
+      const tokens = Object.fromEntries([["input", "--tokens-in"], ["output", "--tokens-out"], ["cacheRead", "--cache-read"], ["cacheWrite", "--cache-write"]].map(([k, f]) => [k, n(f)]).filter(([, v]) => v !== undefined));
+      // D-VEGA43-28: nonce ou tentativa que nunca abriu nem tomou a task não entrega (a forma errada é do próprio verbo).
+      const nonceDado = flag(resto, "--nonce");
+      if (/^[0-9a-f]{16}$/.test(nonceDado ?? ""))
+        tomadaDaTask.exigirSeletorGravado({ repo, decl: adaptador.lerAdaptador(repo), ciclo, task: exigirTask(), nonce: nonceDado, tentativa: inteiro(flag(resto, "--tentativa")) });
+      return entregaDaTask.entregar({
+        decl: adaptador.lerAdaptador(repo),
+        ciclo,
+        task: exigirTask(),
+        nonce: flag(resto, "--nonce"),
+        tentativa: inteiro(flag(resto, "--tentativa")),
+        desfecho: flag(resto, "--desfecho"),
+        motivo: flag(resto, "--motivo"),
+        sha: flag(resto, "--sha"),
+        host: flag(resto, "--host"),
+        modelo: flag(resto, "--modelo"),
+        tokens,
+        marcas: lerMarcas(repo, "HEAD", ciclo),
+        lerAviso,
+        custoDaTask: entregaDaTask.custoDoProjeto(repo),
+      });
+    }
+    case "trazer": {
+      // D-VEGA43-6: a entrega de tentativa cuja tomada venceu (ou foi retomada) é recusada pelo nonce.
+      // A referência local sobrescrita se refaz antes, para a abertura dela ser achada (D-VEGA42-2).
+      const tentativaDada = inteiro(flag(resto, "--tentativa"));
+      if (Number.isInteger(tentativaDada)) gitConducao.refazerMarcador({ repo, ciclo, task: exigirTask(), tentativa: tentativaDada });
+      tomadaDaTask.exigirTomadaViva({ repo, decl: adaptador.lerAdaptador(repo), ciclo, task: exigirTask(), tentativa: tentativaDada });
       return gitConducao.trazer({
         repo,
         ciclo,
@@ -4250,10 +4419,19 @@ function verboDeGit(verbo, resto, { repo, ciclo }) {
           return typeof c === "function" ? c() : c;
         })(),
       });
+    }
     case "regravar-consentimentos":
       return gitConducao.regravarConsentimentos({ repo, ciclo, task: exigirTask(), tentativa: inteiro(flag(resto, "--tentativa")) });
     case "arquivos-da-tentativa":
       return gitConducao.arquivosDaTentativa({ repo, ciclo, task: exigirTask(), tentativa: inteiro(flag(resto, "--tentativa")) });
+    case "saber": {
+      // D-VEGA43-13: o que a maestra sabe e o plano não guarda, num arquivo do ramo do ciclo.
+      if (resto[0] === "gravar") return gravarSaber({ repo, ciclo, texto: flag(resto, "--texto") });
+      if (resto[0] === "ler") return lerSaber({ repo, ciclo, ref: flag(resto, "--ref") ?? "HEAD" });
+      throw new ErroPlano("uso", "saber exige gravar --texto <texto> ou ler [--ref <ref>]");
+    }
+    case "responder-filha":
+      return responderAFilha({ repo, ciclo, task: exigirTask(), tentativa: inteiro(flag(resto, "--tentativa")), texto: flag(resto, "--texto"), registro: registroDoLog({ ciclo, decl: adaptador.lerAdaptador(repo) }) });
     case "conferir-carimbo":
       return gitConducao.conferirCarimbo({ repo, ciclo, task: exigirTask() });
     case "registrar-conferencia":
@@ -4286,6 +4464,19 @@ function verboDeGit(verbo, resto, { repo, ciclo }) {
       });
     case "corrigir-sessao":
       return gitConducao.corrigirSessao({ repo, ciclo, task: exigirTask(), de: flag(resto, "--de"), para: flag(resto, "--para") });
+    case "marcar": {
+      tomadaDaTask.exigirTomadaViva({ repo, decl: adaptador.lerAdaptador(repo), ciclo, task: exigirTask(), nonce: flag(resto, "--nonce") ?? undefined, tentativa: inteiro(flag(resto, "--tentativa")) });
+      const d = decidirMarca({ task: exigirTask(), host: flag(resto, "--host") ?? null, modelo: flag(resto, "--modelo") ?? null, env: process.env, marcas: lerMarcas(repo, "HEAD", ciclo) });
+      // A repetição empurra a cópia de novo: a marca gravada com o push falho não fica só na árvore.
+      if (!d.gravar) return gitConducao.comCopia(repo, ciclo, { acao: "ja-marcada", ciclo, task, host: d.host, modelo: d.modelo, sha: d.sha });
+      // A marca é o commit inteiro: índice sujo ou mescla presa entrariam nela. Depois, a cerca da posse, antes de gravar.
+      if (tentarGit(repo, ["diff", "--cached", "--quiet"]).status !== 0 || tentarGit(repo, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).status !== 1)
+        throw new ErroPlano("indice-sujo", "há mudança no índice ou mescla em aberto: o commit do marcar leva só a marca");
+      gitConducao.exigirPosse({ repo, ciclo });
+      const trailers = { "Conducao-Task": task, [TRAILER_HOST]: d.host, [TRAILER_MODELO]: d.modelo, ...gitConducao.trailerDoCiclo(repo, ciclo) };
+      git(repo, ["commit", "-q", "--allow-empty", "-m", `Conducao: ${task} marcada`, "-m", Object.entries(trailers).map(([k, v]) => `${k}: ${v}`).join("\n")]);
+      return gitConducao.comCopia(repo, ciclo, { acao: "marcada", ciclo, task, host: d.host, modelo: d.modelo, sha: git(repo, ["rev-parse", "HEAD"]).trim() });
+    }
     case "recusar-publicacao":
       return gitConducao.recusarPublicacao({ repo, ciclo, task: exigirTask(), motivo: flag(resto, "--motivo") });
     case "reverter-trazido":
@@ -4348,6 +4539,8 @@ function verboDeGit(verbo, resto, { repo, ciclo }) {
       }
       const entrada = lerEntrada(flag(resto, "--entrada"), "--entrada");
       if (entrada.erro) throw new ErroPlano("entrada-invalida", entrada.erro);
+      // A sessão aberta em outro host conta como filha (VEGA-43 T58).
+      entrada.valor = comSessoesDeFora(repo, ciclo, entrada.valor, { registro: registroDoLog({ ciclo, decl: adaptador.lerAdaptador(repo) }) });
       // Filha viva = a mesma conta do teto da ponte (`vagasDoTeto`): toda que não está arquivada.
       const filhas = Array.isArray(entrada.valor.filhas) ? entrada.valor.filhas : [];
       // Caixa normalizada como no `proximo` (`estadoDaFilha`): `archived` do get_session é arquivada.
@@ -4450,8 +4643,12 @@ function comPonteiro(saida) {
  * Grava a saída no log de eventos do ciclo, na pasta que o adaptador declara;
  * a pergunta vai para onde o adaptador diz que ela grava (D-VEGA29-4), e com
  * ela o evento `pergunta` da decisão tipada (T12, só tokens). O log nunca
- * derruba o verbo. A parada ganha aqui o `ponteiro` (`comPonteiro`).
+ * derruba o verbo, salvo nos de `SO_EXISTE_NO_LOG`, em que o evento é o único efeito. A parada ganha aqui o
+ * `ponteiro` (`comPonteiro`).
  */
+/** Saídas de `tomar` e `entregar`: sem o evento gravado nada aconteceu, e o verbo não pode sair com sucesso. */
+const SO_EXISTE_NO_LOG = new Set(["tomada", "ja-tomada", "entrega"]);
+
 function logar(saida, procedencia, quando, decl, opcoesDoTropeco = {}) {
   const ehPergunta = saida?.acao === "perguntar";
   comPonteiro(saida);
@@ -4459,6 +4656,7 @@ function logar(saida, procedencia, quando, decl, opcoesDoTropeco = {}) {
     logEventos.registrar(saida, { procedencia, quando, pasta: ehPergunta ? decl.pastaDaPergunta : decl.pastaDoLog });
     if (ehPergunta) pergunta.gravar(saida, decl, { quando });
   } catch (e) {
+    if (SO_EXISTE_NO_LOG.has(saida?.acao)) throw new ErroPlano("log-nao-gravado", `${saida.acao} da ${saida.task} não foi gravada no log da condução: ${e.message}`);
     process.stderr.write(`conducao: log de eventos nao gravado: ${e.message}\n`);
   }
   if (ehPergunta) tropecoViraDebito(saida, decl, opcoesDoTropeco);
@@ -4504,6 +4702,111 @@ export function tropecoViraDebito(saida, decl, { repo, executar, agora, phi } = 
     }
   }
   return r;
+}
+
+/**
+ * O `registro` do `andar` visto pelo log de eventos do ciclo, por nonce (D-VEGA43-23): `feito`, `emitido` e
+ * `falhou` são eventos `andar-feito`, `andar-emitido` e `andar-falhou` (procedência `observado`, esquema do log
+ * como está). Lê o log a cada pergunta, então a retomada depois de queda vê o que o processo anterior gravou.
+ */
+export function registroDoLog({ ciclo, decl }) {
+  const arquivo = logEventos.arquivoDoLog(ciclo, decl.pastaDoLog);
+  const eventos = (acao, nonce) =>
+    logEventos.lerLog(arquivo).filter((l) => l.linha === "evento" && l.procedencia === "observado" && l.acao === acao && l.atributos?.nonce === nonce);
+  const aberturas = (acao, task) =>
+    logEventos
+      .lerLog(arquivo)
+      .filter((l) => l.linha === "evento" && l.procedencia === "observado" && l.acao === acao && l.objetos?.some((o) => o.id === `task:${ciclo}/${task}`));
+  const tem = (l, idDoObjeto) => l.objetos.some((o) => o.id === idDoObjeto);
+  const daTentativa = (lista, task, tentativa) => lista.filter((l) => tem(l, `tentativa:${ciclo}/${task}/${tentativa}`));
+  const objetoDe = (l, tipo) => l.objetos.find((o) => o.tipo === tipo)?.id.slice(tipo.length + 1) ?? null;
+  const daAbertura = () => logEventos.lerLog(arquivo).filter((l) => l.linha === "evento" && l.procedencia === "observado" && l.acao?.startsWith("andar-"));
+  /** As sessões abertas fora do host padrão, com o motivo do encerramento de cada uma (`null`: de pé). */
+  const sessoesDeFora = () => {
+    const linhas = daAbertura();
+    const encerradas = new Map(linhas.filter((l) => l.acao === "andar-encerrada").map((l) => [objetoDe(l, "sessao"), l.atributos?.motivo ?? "arquivada"]));
+    return linhas
+      .filter((l) => l.acao === "andar-abertura")
+      .map((l) => {
+        const [, task, tentativa] = objetoDe(l, "tentativa")?.split("/") ?? [];
+        const sessao = objetoDe(l, "sessao");
+        return { task, tentativa: Number(tentativa), nonce: l.atributos?.nonce, host: l.atributos?.host, sessao, encerrada: encerradas.get(sessao) ?? null };
+      })
+      .filter((s) => s.task && s.sessao && s.host);
+  };
+  const vezesQueFalhou = (task, tentativa) => daTentativa(aberturas("andar-abertura-falhou", task), task, tentativa).length;
+  return {
+    sessoesDeFora,
+    /** Por `T<k>/<n>`, o que o log sabe da abertura: `sessao`, `falhou` ou só a `intencao`. */
+    aberturas: () => {
+      const mapa = new Map();
+      for (const l of daAbertura()) {
+        const estado = { "andar-intencao": "intencao", "andar-abertura": "sessao", "andar-abertura-falhou": "falhou" }[l.acao];
+        const tentativa = estado && objetoDe(l, "tentativa");
+        if (!tentativa) continue;
+        const chave = tentativa.slice(tentativa.indexOf("/") + 1);
+        if (mapa.get(chave)?.estado === "sessao") continue;
+        mapa.set(chave, { estado, host: l.atributos?.host ?? mapa.get(chave)?.host ?? null });
+      }
+      return mapa;
+    },
+    // `vezes` distingue a intenção que se repete depois de uma falha: o log deduplica o evento idêntico.
+    gravarIntencao: ({ task, tentativa, nonce, host }) =>
+      logEventos.registrar({ acao: "andar-intencao", ciclo, task, tentativa, nonce, host, vezes: vezesQueFalhou(task, tentativa) + 1 }, { procedencia: "observado", pasta: decl.pastaDoLog }),
+    sessaoAberta: ({ task, antesDe }) => sessoesDeFora().findLast((s) => s.task === task && s.tentativa < antesDe && !s.encerrada) ?? null,
+    avisosRespondidos: () =>
+      daAbertura()
+        .filter((l) => l.acao === "andar-respondida")
+        .map((l) => {
+          const [, task, tentativa] = objetoDe(l, "tentativa")?.split("/") ?? [];
+          return { task, tentativa: Number(tentativa), sha: l.atributos?.sha, textoSha256: l.atributos?.textoSha256 };
+        }),
+    gravarRespondida: ({ task, tentativa, sessao, sha, textoSha256 }) =>
+      logEventos.registrar({ acao: "andar-respondida", ciclo, task, tentativa, sessao, sha, textoSha256 }, { procedencia: "observado", pasta: decl.pastaDoLog }),
+    gravarEncerrada: ({ task, tentativa, host, sessao, motivo }) =>
+      logEventos.registrar({ acao: "andar-encerrada", ciclo, task, tentativa, host, sessao, motivo }, { procedencia: "observado", pasta: decl.pastaDoLog }),
+    // A abertura fora do host padrão (VEGA-43 T45): o host é o que ela gravou, por sessão; sem ela, por tentativa.
+    gravarAbertura: ({ task, tentativa, nonce, host, sessao }) =>
+      logEventos.registrar({ acao: "andar-abertura", ciclo, task, tentativa, nonce, host, sessao }, { procedencia: "observado", pasta: decl.pastaDoLog }),
+    hostDaAbertura: ({ task, tentativa, sessao }) => {
+      const todas = aberturas("andar-abertura", task);
+      const daSessao = todas.filter((l) => tem(l, `sessao:${sessao}`));
+      return (daSessao.length ? daSessao : daTentativa(todas, task, tentativa)).at(-1)?.atributos?.host ?? null;
+    },
+    // A abertura que falhou: `registrada` diz que a tentativa ganhou a marca de falha; `sem-registro`, que se reabre.
+    gravarAberturaFalha: ({ task, tentativa, nonce, motivo }) =>
+      logEventos.registrar({ acao: "andar-abertura-falhou", ciclo, task, tentativa, nonce, motivo }, { procedencia: "observado", pasta: decl.pastaDoLog }),
+    aberturaFalha: ({ task, tentativa }) =>
+      daTentativa(aberturas("andar-abertura", task), task, tentativa).length
+        ? null
+        : (daTentativa(aberturas("andar-abertura-falhou", task), task, tentativa).at(-1)?.atributos?.motivo ?? null),
+    feito: (nonce) => eventos("andar-feito", nonce).length > 0,
+    emitido: (nonce) => eventos("andar-emitido", nonce).length > 0,
+    falhas: (nonce) => eventos("andar-falhou", nonce).length,
+    gravar: (nonce, estado, detalhe = {}) => {
+      const saida = { acao: `andar-${estado}`, ciclo, nonce, modo: detalhe.acao };
+      // `vezes` distingue as falhas do mesmo nonce: o log deduplica o evento idêntico.
+      if (estado === "falhou") saida.vezes = eventos("andar-falhou", nonce).length + 1;
+      if (detalhe.lote) saida.textoSha256 = detalhe.lote;
+      if (detalhe.motivo) saida.motivo = detalhe.motivo;
+      logEventos.registrar(saida, { procedencia: "observado", pasta: decl.pastaDoLog });
+    },
+  };
+}
+
+/** Roda `calibrar` com `VEGA_ANDAR_EM_USO=1` no ambiente, que o filho da regravação herda; restaura depois. */
+export function calibrarComMarca(calibrar) {
+  if (typeof calibrar !== "function") return null;
+  return (...a) => {
+    const antes = process.env[VARIAVEL_ANDAR_EM_USO];
+    process.env[VARIAVEL_ANDAR_EM_USO] = "1";
+    try {
+      return calibrar(...a);
+    } finally {
+      if (antes === undefined) delete process.env[VARIAVEL_ANDAR_EM_USO];
+      else process.env[VARIAVEL_ANDAR_EM_USO] = antes;
+    }
+  };
 }
 
 /** `registrar-evento`: o que a maestra observou, procedência `observado`. */
@@ -4572,6 +4875,23 @@ export function pedidoDoNonce(linhas, nonce) {
 }
 
 /**
+ * O id `m` é o modelo que `nome` diz: `nome` contido nele, ou as mesmas palavras do rótulo do app em ordem
+ * (`Nome Médio` × `nome-4-médio`), com só número de versão a mais no id.
+ */
+function casaNome(m, nome) {
+  if (m.toLowerCase().includes(nome.toLowerCase())) return true;
+  if (!nome.includes(" ")) return false;
+  const palavras = (t) => t.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const doNome = palavras(nome);
+  let i = 0;
+  for (const p of palavras(m)) {
+    if (p === doNome[i]) i++;
+    else if (!/^\d+$/.test(p)) return false;
+  }
+  return doNome.length > 0 && i === doNome.length;
+}
+
+/**
  * O degrau de um modelo na escada do host (`{ mecanico: { model }, parecer, critico }`): o índice
  * do tier em `TIERS_DO_DESPACHO` cujo `model` é o id ou está contido nele (o apelido do tier
  * contido no id completo que o host reporta). Fora da escada, -1: não se compara, só se diz diferente.
@@ -4581,15 +4901,13 @@ export function degrauDoModelo(modelo, escada) {
   const m = modelo.toLowerCase();
   return TIERS_DO_DESPACHO.findIndex((t) => {
     const alias = typeof escada[t]?.model === "string" ? escada[t].model.toLowerCase() : "";
-    return alias && alias !== "inherit" && (m === alias || m.includes(alias));
+    return alias && alias !== "inherit" && casaNome(m, alias);
   });
 }
 
 function mesmoModelo(a, b, escada) {
   if (a === b) return true;
-  const x = a.toLowerCase();
-  const y = b.toLowerCase();
-  if (x.includes(y) || y.includes(x)) return true;
+  if (casaNome(a, b) || casaNome(b, a)) return true;
   const da = degrauDoModelo(a, escada);
   return da >= 0 && da === degrauDoModelo(b, escada);
 }
@@ -4678,7 +4996,12 @@ function registrarServido(resto, ciclo, decl, repo) {
   const despacho = despachoDoRepo(raiz.status === 0 && raiz.saida ? raiz.saida : repo);
   if (despacho?.hostDaConducao) {
     try {
-      escada = despacho.escadaDoHost(despacho.hostDaConducao);
+      // A escada do host de destino (VEGA-43 T16). O pedido não guarda o tipo da task: entre o host do ciclo e os
+      // declarados por tipo, vale a escada que conhece o modelo pedido.
+      const destino = (tipo) => despacho.escadaDoHost(hostDeDestino(ciclo, tipo, { hosts: decl.hosts, padrao: despacho.hostDaConducao }));
+      const doCiclo = destino(null);
+      // A da condutora não segue o host do ciclo: a escada do padrão entra na busca.
+      escada = [doCiclo, ...Object.keys(decl.hosts?.tipo ?? {}).map(destino), despacho.escadaDoHost(hostDaCondutora() ?? despacho.hostDaConducao)].find((e) => degrauDoModelo(pedido?.modelo, e) >= 0) ?? doCiclo;
     } catch (e) {
       process.stderr.write(`conducao: escada do host ilegível, o servido só se compara por igualdade — ${e.message}\n`);
     }
@@ -4887,6 +5210,36 @@ export function main(argv) {
       // Escrita parcial (T17): a marca está no ramo, a cópia não — sai 1 com o JSON, para a maestra rodar o remédio.
       return saida.acao === "perguntar" || saida.acao === gitConducao.DESFECHO_SEM_COPIA ? 1 : 0;
     }
+    if (verbo === "andar") {
+      // D-VEGA43-2: roda os passos do script e emenda o seguinte; devolve o julgamento ou o lote do host.
+      const { reinicio } = carregarReinicio(flag(resto, "--reinicio"), flag(resto, "--ponte-ativa-desde"), repo);
+      if (resto.includes("--nivel")) return sair(2, MOTIVO_SEM_NIVEL);
+      const entrada = lerEntrada(flag(resto, "--entrada"), "--entrada");
+      const chamarProximo = () =>
+        registrarIntencao(
+          proximo({
+            repo,
+            ciclo,
+            entrada: entrada.valor ?? {},
+            entradaErro: entrada.erro ?? null,
+            reinicio,
+            modelo: modeloDaFlag(resto),
+            consertos: consertosDoVerbo(resto, { repo, ciclo }),
+            decisoes: decisoesDoVerbo(resto, { repo, ciclo }),
+            origemDaEntrada: origemDaEntradaDoVerbo(resto),
+          }),
+          decl,
+        );
+      // O resultado entra no log antes do `proximo` seguinte (retoma pelo nonce).
+      const executarPasso = (a) => executarPassoDoAndar(a, { repo, ciclo, decl });
+      // D-VEGA43-3: o adaptador do projeto regrava a calibração, síncrona, antes de o `proximo` decidir.
+      const regravar = despachoDoRepo(repo)?.regravarCalibracao;
+      const registro = registroDoLog({ ciclo, decl });
+      const saida = andarOsPassos({ proximo: chamarProximo, executar: executarPasso, registro, calibrar: calibrarComMarca(regravar), ...destinoDoAndar({ repo, ciclo, decl, registro, aprovacoes: entrada.valor?.aprovacoes }) });
+      process.stdout.write(`${JSON.stringify(saida)}\n`);
+      if (saida.parou === "passo-falhou" || saida.parou === "sem-avanco" || saida.parou === "calibracao-falhou") return 1;
+      return 0;
+    }
     let saida;
     if (verbo === "proximo") {
       const { reinicio, confirmacao } = carregarReinicio(flag(resto, "--reinicio"), flag(resto, "--ponte-ativa-desde"), repo);
@@ -4952,7 +5305,7 @@ export function main(argv) {
         return 1;
       }
     } else
-      return sair(2, `verbo desconhecido: ${verbo ?? "(nenhum)"} — proximo | conferir | retomar | auditar | pre-voo | etapa | criar-ramo | registrar-evento | ${[...VERBOS_GIT].join(" | ")} | voltar-a-perguntar`);
+      return sair(2, `verbo desconhecido: ${verbo ?? "(nenhum)"} — proximo | andar | conferir | retomar | auditar | pre-voo | etapa | criar-ramo | registrar-evento | ${[...VERBOS_GIT].join(" | ")} | voltar-a-perguntar`);
     process.stdout.write(`${JSON.stringify(saida)}\n`);
     return 0;
   } catch (e) {
@@ -4973,3 +5326,139 @@ const direto = process.argv[1] && import.meta.url === pathToFileURL(path.resolve
 if (direto) process.exitCode = main(process.argv.slice(2));
 
 export const SCRIPT = fileURLToPath(import.meta.url);
+/** O `proximo` do `andar`: ponteiro e intenção no log; fora de `main` para o extrator de códigos ler só `return` com literal. */
+function registrarIntencao(p, decl) {
+  comPonteiro(p);
+  logar(p, "intencao", undefined, decl);
+  return p;
+}
+
+/**
+ * A pasta própria de uma tentativa aberta fora do host padrão: árvore solta no marcador, no cache do
+ * usuário. Nunca a árvore conduzida: a operária faz `checkout --detach` na pasta em que nasce.
+ * `criada` diz se este passo a criou: só essa ele pode remover.
+ */
+function pastaDaOperaria({ repo, ciclo, task, tentativa, marcador }) {
+  const cache = process.env.XDG_CACHE_HOME || path.join(homedir(), ".cache");
+  const pasta = path.join(cache, PASTA_DAS_OPERARIAS, `${ciclo}-${task}-${tentativa}-${marcador.slice(0, 8)}`);
+  if (existsSync(pasta)) return { pasta, criada: false };
+  const r = tentarGit(repo, ["worktree", "add", "--detach", pasta, marcador]);
+  if (r.status !== 0) throw new ErroPlano("pasta-da-operaria", `o git não criou ${pasta}: ${(r.erro || "sem saída").split("\n")[0]}`);
+  return { pasta, criada: true };
+}
+
+/** Os processos com o diretório de trabalho dentro de `pasta`. Só o Linux responde; no Windows o `git worktree remove` já recusa a pasta em uso. */
+export function processosNaPasta(pasta) {
+  if (!existsSync("/proc/self/cwd")) return [];
+  const alvo = realpathSync(pasta);
+  return readdirSync("/proc").filter((pid) => {
+    if (!/^\d+$/.test(pid)) return false;
+    try {
+      const cwd = readlinkSync(`/proc/${pid}/cwd`);
+      return cwd === alvo || cwd.startsWith(alvo + path.sep);
+    } catch {
+      // Saiu enquanto se lia, ou é de outro usuário.
+      return false;
+    }
+  });
+}
+
+/** Remove, sem `--force`, a árvore que o passo criou; devolve por que ela ficou, se ficou. */
+function soltarPasta(repo, pasta) {
+  // O `encerrar` do adaptador já pode ter removido a árvore limpa.
+  if (!existsSync(pasta)) return [];
+  const vivos = processosNaPasta(pasta);
+  if (vivos.length) return [`a pasta ${pasta} ficou de pé: há processo vivo nela (pid ${vivos.join(", ")})`];
+  const r = tentarGit(repo, ["worktree", "remove", pasta]);
+  return r.status === 0 ? [] : [`a pasta ${pasta} ficou de pé: ${(r.erro || "o git recusou").split("\n")[0]}`];
+}
+
+/**
+ * O destino de cada task no `andar` (VEGA-43 T42): o host é o `hostDeDestino` do tipo da task; fora do
+ * padrão, a tentativa se abre aqui (o mesmo `abrir` do verbo, sem o modo da maestra: o adaptador do
+ * destino prova o `auto` dele) e a partida vai como pedido. Tentativa que já estava aberta não se relança,
+ * salvo a que o log diz que não chegou a abrir sessão nem ganhou a marca de falha.
+ *
+ * O `desfazer` (T45) roda quando a sessão não abre: solta a pasta criada aqui e grava a falha da
+ * tentativa como de ambiente, para o `proximo` seguinte a reabrir.
+ */
+export function destinoDoAndar({ repo, ciclo, decl, registro, git = gitConducao, env = process.env, registroDeHosts = REGISTRO_DE_HOSTS, aprovacoes = [], perguntas = undefined }) {
+  const despacho = despachoDoRepo(repo);
+  const coordenadas = (task) => coordenadasDaTaskNoCommit(repo, "HEAD", ciclo, task);
+  // A condutora no app (T49) não tem a ferramenta de sessão do host padrão: a herdeira abre pelo adaptador.
+  const noApp = hostDaCondutora(env) !== null;
+  let plano = null;
+  return {
+    ...(noApp ? { condutora: registroDeHosts[hostAtual(env, { registro: registroDeHosts })], pastaDaCondutora: repo } : {}),
+    instanciaDaTask: (t) => {
+      plano ??= lerPlanoNoCommit(repo, "HEAD", ciclo).plano;
+      const task = plano.tasks.find((x) => x.id === t.task);
+      if (!task) throw new ErroPlano("task-fora-do-plano", `${t.task} não está no plano do HEAD`);
+      return { publicacao: task.publicacao, simProprio: task.simProprio };
+    },
+    simProvado: (t) => simProvadoDaTask({ ciclo, task: t.task, aprovacoes, perguntas: perguntas === undefined ? pecasDoConsentimento(repo).perguntas : perguntas }),
+    hostDaTarefa: (t) => {
+      const tipo = tipoDaTask(coordenadasEscritas(coordenadas(t.task)), despacho);
+      return hostDeDestino(ciclo, tipo, { hosts: decl.hosts, padrao: despacho?.hostDaConducao ?? HOST_PADRAO });
+    },
+    abrirNoDestino: (t, destino) => {
+      const f = t.falhaAnterior;
+      const { task, tentativa, nonce } = t;
+      const aberta = git.abrir({ repo, ciclo, task, tentativa, nonce, falhou: f ? { tentativa: f.tentativa, coberta: f.coberta, motivo: f.motivo ?? null } : null });
+      logar(aberta, aberta.acao === "perguntar" ? "intencao" : "registrado", undefined, decl);
+      for (const e of eventosDeConserto(aberta)) logar(e, "registrado", undefined, decl);
+      if (aberta.acao !== "aberta") throw new ErroPlano(aberta.motivo ?? "abrir-recusado", aberta.detalhe ?? "o abrir não abriu a tentativa");
+      let adotando = false;
+      if (aberta.jaAberta) {
+        const antes = registro.aberturaFalha({ task, tentativa });
+        if (antes === "registrada") throw new ErroPlano("tentativa-falhou", `${task} tentativa ${tentativa} já tem a falha gravada: o proximo seguinte abre a próxima`);
+        // O host que adota retoma a sessão da mesma tentativa pelo `abrir` dele, em vez de abrir outra (D-VEGA43-32).
+        adotando = antes === null && registroDeHosts[destino]?.adota === true;
+        if (antes !== "sem-registro" && !adotando) throw new ErroPlano("tentativa-ja-aberta", `${task} tentativa ${tentativa} já estava aberta: conferir a sessão antes de abrir outra`);
+      }
+      let criada = null;
+      const desfazer = (motivo) => {
+        // Adoção que não deu (PC fora, app fechado) não é falha da tentativa: ela pode estar rodando.
+        if (adotando) return [];
+        const notas = criada ? soltarPasta(repo, criada) : [];
+        let estado = "sem-registro";
+        try {
+          const r = git.registrarFalha({ repo, ciclo, task, tentativa, coberta: "ambiente", motivo: `a abertura no host ${destino} falhou: ${motivo.split("\n")[0].slice(0, 300)}` });
+          logar(r, r.acao === "perguntar" ? "intencao" : "registrado", undefined, decl);
+          if (r.acao === "perguntar") notas.push(`a falha da tentativa não foi gravada (${r.motivo}): a task se reabre na mesma tentativa`);
+          else {
+            estado = "registrada";
+            if (r.acao === gitConducao.DESFECHO_SEM_COPIA) notas.push("a marca de falha não chegou à cópia no origin: rodar empurrar-copia");
+          }
+        } catch (e) {
+          notas.push(`a falha da tentativa não foi gravada (${e.message}): a task se reabre na mesma tentativa`);
+        }
+        registro.gravarAberturaFalha({ task, tentativa, nonce, motivo: estado });
+        return notas;
+      };
+      try {
+        const pedido = partidaComCoordenadas(aberta, coordenadas(task)).partida;
+        const { pasta, criada: nova } = pastaDaOperaria({ repo, ciclo, task, tentativa, marcador: aberta.marcador });
+        if (nova) criada = pasta;
+        return { pedido, pasta, desfazer };
+      } catch (e) {
+        const notas = desfazer(e.message);
+        throw new Error([e.message, ...notas].join(" · "));
+      }
+    },
+  };
+}
+
+/** Um passo do script que o `andar` executa; erro de plano vira `{ erro }`, o resto sobe. */
+function executarPassoDoAndar(a, { repo, ciclo, decl }) {
+  const verboDoPasso = VERBO_DO_PASSO[a.acao](a);
+  try {
+    const r = verboDeGit(verboDoPasso[0], verboDoPasso.slice(1), { repo, ciclo });
+    logar(r, r.acao === "perguntar" ? "intencao" : "registrado", undefined, decl);
+    return r;
+  } catch (e) {
+    if (e instanceof ErroPlano) return { erro: `${e.codigo}: ${e.message}` };
+    throw e;
+  }
+}
+

@@ -27,6 +27,207 @@ import path from "node:path";
 /** Força das origens, da mais forte (D-VEGA19-27; a mesma ordem da lib da Sistoli). */
 export const FORCA_DAS_ORIGENS = Object.freeze(["digitado", "digitado-no-hub-conferido", "repasse-hub"]);
 
+/**
+ * Quem prova a resposta em cada host (D-VEGA43-16, VEGA-43 T13). A fábrica só acredita na resposta
+ * que o adaptador do app prova; o que o host não prova não conta como a primeira resposta.
+ * - `claude`: o transcript da sessão (`conferirProva`, abaixo);
+ * - `orca`: a marca `typedBy` do banco do Orca (D9a de 22/12; T23, `lerDigitadaNoOrca` abaixo, com o
+ *   limite escrito lá: programa que dirija a tela ainda passa por pessoa);
+ * - `antigravity`: sozinho não prova (o `agy` marca tudo `USER_EXPLICIT`, §2.2#18).
+ * Host que a tabela não nomeia não prova.
+ */
+export const PROVA_DO_HOST = Object.freeze({
+  claude: Object.freeze({ prova: true, por: "transcript" }),
+  orca: Object.freeze({ prova: true, por: "typedBy" }),
+  antigravity: Object.freeze({ prova: false, por: null }),
+});
+
+/** O host prova a resposta digitada nele? (host ausente = o Claude, o único que as linhas antigas conhecem.) */
+export function hostProva(host = "claude") {
+  return Object.hasOwn(PROVA_DO_HOST, host ?? "claude") && PROVA_DO_HOST[host ?? "claude"].prova === true;
+}
+
+/** Como o host prova (`transcript`, `typedBy`) ou `null` quando não há prova. */
+export function quemProva(host = "claude") {
+  return hostProva(host) ? PROVA_DO_HOST[host ?? "claude"].por : null;
+}
+
+/**
+ * O que a falta de prova faz com a task: a publicação e a task sensível (`classificar` de
+ * `ler-plano.mjs`: classe `sensivel`) param; a comum segue. Host que prova nunca para.
+ * @returns {"segue"|"para"}
+ */
+export function efeitoSemProva({ host = "claude", classe = "comum", publicacao = false } = {}) {
+  if (hostProva(host)) return "segue";
+  return publicacao === true || classe === "sensivel" ? "para" : "segue";
+}
+
+/**
+ * A prova do Orca (VEGA-43 T23, D-VEGA43-16). O Orca grava cada mensagem em
+ * `agent-session-domain.db` (`journal_items.payload_json`), e a marca `body.typedBy` diz por onde
+ * ela entrou (lido no pacote do Orca 1.4.319, `cma`): `host` = digitada na tela do próprio Orca;
+ * `agent` = mandada por comando (`orca agent send`); `device` = aparelho pareado. Só `host` prova.
+ *
+ * LIMITE (D9a de 22/12, aceito pelo operador): a marca é posta pelo próprio app. Programa que dirija
+ * a tela do Orca ganha `host` e passa por pessoa, e o banco é arquivo local gravável por quem tiver o
+ * mesmo usuário (o gancho `orca-banco-guard.mjs` recusa o agente; não recusa outro processo).
+ * Publicação e task sensível seguem exigindo app que prove; a prova forte é do VEGA-25.
+ */
+export const NOME_DO_BANCO_DO_ORCA = "agent-session-domain.db";
+
+/** A pasta de dados do Orca, a mesma regra do próprio Orca (`ORCA_USER_DATA_PATH` manda). */
+export function pastaDoOrca({ env = process.env, home = homedir(), plataforma = process.platform } = {}) {
+  if (env.ORCA_USER_DATA_PATH) return env.ORCA_USER_DATA_PATH;
+  if (plataforma === "darwin") return path.join(home, "Library", "Application Support", "orca");
+  if (plataforma === "win32") return path.join(env.APPDATA?.trim() || path.join(home, "AppData", "Roaming"), "orca");
+  return path.join(env.XDG_CONFIG_HOME?.trim() ? env.XDG_CONFIG_HOME : path.join(home, ".config"), "orca");
+}
+
+/**
+ * As pastas do Orca desta máquina: a do ambiente, a padrão do sistema e o perfil fixo do adaptador da
+ * fábrica (`conducao/hosts/orca.mjs`, que sobe o servidor com essa `ORCA_USER_DATA_PATH`). Quem lê a
+ * prova não herda o ambiente daquele servidor, por isso o perfil entra pelo caminho. O gancho
+ * `orca-banco-guard.mjs` repete a regra sem importar este arquivo, e o teste dele compara as duas.
+ * Quem escolhe o ambiente do processo leitor escolhe a primeira pasta: mesmo limite da marca.
+ */
+export function pastasDoOrca({ env = process.env, home = homedir(), plataforma = process.platform } = {}) {
+  const padrao = pastaDoOrca({ env: { ...env, ORCA_USER_DATA_PATH: undefined }, home, plataforma });
+  const perfil = path.join(env.HOME || env.USERPROFILE || home, ".local", "share", "sistoli", "orca-perfil");
+  return [...new Set([env.ORCA_USER_DATA_PATH, padrao, perfil].filter(Boolean))];
+}
+
+/** Os bancos do Orca que existem nesta máquina (um por pasta de `pastasDoOrca`). */
+export function acharBancosDoOrca(opcoes) {
+  return pastasDoOrca(opcoes)
+    .map((pasta) => path.join(pasta, NOME_DO_BANCO_DO_ORCA))
+    .filter((banco) => existsSync(banco));
+}
+
+/** O que a prova `typedBy:<banco>#<id>` chama de `<id>`: o `item_id` sem o prefixo `orca:`. */
+const PREFIXO_DO_ITEM = "orca:";
+
+/**
+ * A mensagem `item` do banco do Orca, só se foi digitada na tela: `{ sessoes, texto, quando }`, ou
+ * `null`. `sessoes` = os ids do app nativo (o do Claude) que a sessão do Orca já teve. Leitura só.
+ * Banco ilegível, esquema outro ou Node sem `node:sqlite` ⇒ `null` (fail-closed).
+ */
+export function lerDigitadaNoOrca(banco, item) {
+  const sqlite = process.getBuiltinModule?.("node:sqlite");
+  if (!sqlite) return null;
+  let db;
+  try {
+    db = new sqlite.DatabaseSync(banco, { readOnly: true, timeout: 2000 });
+    const linhas = db
+      .prepare(
+        "SELECT i.payload_json AS item, r.record_json AS sessao FROM journal_items i JOIN agent_session_records r ON r.session_id = i.session_id " +
+          "WHERE i.item_id IN (?, ?) AND i.kind = 'message' AND i.message_role = 'user' AND i.hidden = 0",
+      )
+      .all(`${PREFIXO_DO_ITEM}${item}`, item);
+    if (linhas.length !== 1) return null;
+    const payload = JSON.parse(linhas[0].item);
+    const corpo = payload?.body;
+    // A mesma regra do Orca para "mensagem de pessoa": sem remetente, origem, pedinte ou automação.
+    if (corpo?.kind !== "message" || corpo.role !== "user" || corpo.typedBy?.by !== "host") return null;
+    if (corpo.from || corpo.origin !== undefined || corpo.asker || corpo.memorySource || corpo.automationRun) return null;
+    const texto = (Array.isArray(corpo.blocks) ? corpo.blocks : [])
+      .filter((b) => b?.type === "text")
+      .map((b) => b.text ?? "")
+      .join("\n")
+      .replace(SEM_TAGS_DO_SISTEMA, "")
+      .trim();
+    if (!texto || !Number.isFinite(payload.observedAt)) return null;
+    const cadeia = JSON.parse(linhas[0].sessao)?.providerHandleChain;
+    const sessoes = (Array.isArray(cadeia) ? cadeia : []).map((l) => l?.handle?.nativeId ?? l?.handle?.sessionId ?? l?.handle?.threadId).filter((s) => typeof s === "string");
+    return { sessoes, texto, quando: payload.observedAt };
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+/** Os `item` (sem o prefixo) das mensagens digitadas na tela de `sessao`, neste banco. Leitura só; `null` = não li o banco. */
+function itensDigitadosDe(banco, sessao) {
+  const sqlite = process.getBuiltinModule?.("node:sqlite");
+  if (!sqlite) return null;
+  let db;
+  try {
+    db = new sqlite.DatabaseSync(banco, { readOnly: true, timeout: 2000 });
+    const itens = db.prepare(
+      "SELECT i.item_id AS id FROM journal_items i JOIN agent_session_records r ON r.session_id = i.session_id " +
+        "WHERE instr(r.record_json, ?) > 0 AND i.kind = 'message' AND i.message_role = 'user' AND i.hidden = 0",
+    );
+    return itens.all(sessao).map((l) => String(l.id).replace(PREFIXO_DO_ITEM, "")).filter((id) => ITEM_DA_PROVA.test(id));
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+const ITEM_DA_PROVA = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * A mensagem `m` do banco chegou a ESTA sessão? A conversa do Orca passa por várias sessões nativas
+ * (`/clear`, resume), e o que se digitou numa não responde a pergunta de outra: o transcript dela tem
+ * de trazer o mesmo texto, depois de digitado (folga de relógio a da leitura do resultado salvo).
+ */
+export function entregueNaSessao(entradas, sessao, m) {
+  return (entradas ?? []).some((e) => {
+    if (e?.sessionId !== sessao || !(Date.parse(e.timestamp ?? "") >= m.quando - FOLGA_DO_RESULTADO_SALVO_MS)) return false;
+    if (e.type === "user") return textoHumanoDe(e) === m.texto;
+    return e.type === "attachment" && e.attachment?.type === "queued_command" && textoDoAnexo(e.attachment).replace(SEM_TAGS_DO_SISTEMA, "").trim() === m.texto;
+  });
+}
+
+/** A sessão foi aberta pelo Orca? (o adaptador `conducao/hosts/orca.mjs` põe as duas no ambiente.) */
+export const ehSessaoDoOrca = (env = process.env) => env.SISTOLI_HOST === "orca" || env.SISTOLI_AGENTE === "orca";
+
+/**
+ * O transcript com o que o operador digitou na tela do Orca (VEGA-43 T44, D-VEGA43-29). O Orca
+ * entrega a mensagem ao Claude como `sdk`, sem a marca de pessoa: cada item do banco que passa por
+ * `lerDigitadaNoOrca` e é desta `sessao` entra como mensagem humana, na ordem do carimbo, com a
+ * prova em `provaDoOrca`. Fora de sessão do Orca, ou sem item, devolve `entradas` como veio.
+ * Só o pareador de autoria lê o resultado; quem reconfere é `conferirProva`, direto no banco.
+ */
+export function comDigitadasNoOrca(entradas, { sessao, env = process.env, avisar = () => {} } = {}) {
+  if (!ehSessaoDoOrca(env) || typeof sessao !== "string" || !ITEM_DA_PROVA.test(sessao)) return entradas;
+  const digitadas = [];
+  const bancos = acharBancosDoOrca({ env });
+  if (bancos.length === 0) avisar("banco do Orca nao achado");
+  for (const banco of bancos) {
+    const itens = itensDigitadosDe(banco, sessao);
+    if (itens === null) avisar("banco do Orca ilegivel (ocupado, esquema outro ou Node sem node:sqlite)");
+    for (const item of itens ?? []) {
+      const m = lerDigitadaNoOrca(banco, item);
+      if (m?.sessoes.includes(sessao) && entregueNaSessao(entradas, sessao, m)) digitadas.push({ ...m, item, banco });
+    }
+  }
+  if (digitadas.length === 0) return entradas;
+  digitadas.sort((a, b) => a.quando - b.quando);
+  const out = [];
+  let k = 0;
+  let onde = {};
+  const virtual = (d) => ({
+    type: "user",
+    uuid: d.item,
+    sessionId: sessao,
+    timestamp: new Date(d.quando).toISOString(),
+    origin: { kind: "human" },
+    message: { content: d.texto },
+    provaDoOrca: `typedBy:${d.banco}#${d.item}`,
+    ...onde,
+  });
+  for (const e of entradas) {
+    const t = Date.parse(e?.timestamp ?? "");
+    while (k < digitadas.length && digitadas[k].quando < t) out.push(virtual(digitadas[k++]));
+    if (e?.cwd || e?.gitBranch) onde = { cwd: e.cwd, gitBranch: e.gitBranch };
+    out.push(e);
+  }
+  while (k < digitadas.length) out.push(virtual(digitadas[k++]));
+  return out;
+}
+
 const CROSS_SESSION = /^\s*<cross-session-message from-session="([^"]+)">\s*([\s\S]*?)\s*(?:<\/cross-session-message>\s*)?$/;
 const RECIBO = /^\s*(?:[-*•>]\s*)?Recibo:\s*([A-Za-z0-9_-]{1,128})\s+([A-Za-z0-9_-]{1,128})\s*$/m;
 const SEM_TAGS_DO_SISTEMA = /<(system-reminder|command-[a-z]+|local-command-[a-z]+|pasted_content)\b[^>]*>[\s\S]*?<\/\1>/g;
@@ -494,7 +695,8 @@ export function escolhasDaResposta(resposta) {
   return n && resposta.escolha ? [{ numero: Number(n[1]), letra: String(resposta.escolha).toLowerCase() }] : [];
 }
 
-const PROVA_LIDA = /^(transcript|get_event|entre-sessoes):([^\s#]{1,400})#([A-Za-z0-9_-]{1,128})$/;
+// Só o caminho do banco do Orca leva espaço (`Application Support`, nome de usuário do Windows).
+const PROVA_LIDA = /^(transcript|get_event|entre-sessoes|typedBy):((?<=^typedBy:)[^#\r\n]{1,400}|[^\s#]{1,400})#([A-Za-z0-9_-]{1,128})$/;
 
 /**
  * O id de sessao da nuvem — `session_…` da sessao remota, `cse_…` da ponte do app. Nunca e o nome
@@ -628,7 +830,10 @@ export function consertoDaOrigem({ abertura, motivo }) {
  *     confere (`eventoDoHubConfere`);
  *   - `entre-sessoes:<sessao de origem>#<uuid>` — no transcript da sessao da abertura, a entrada
  *     `uuid` e mensagem entre sessoes daquela origem, de remetente aceito (a do recibo ou hub
- *     declarado), posterior a abertura e com as escolhas no texto.
+ *     declarado), posterior a abertura e com as escolhas no texto;
+ *   - `typedBy:<banco do Orca>#<item>` — o item de um banco do Orca desta maquina e mensagem digitada
+ *     na tela (`typedBy.by: host`), de uma sessao do Orca que carrega a sessao da abertura,
+ *     posterior a ela e com as escolhas no texto (`lerDigitadaNoOrca`).
  */
 export function conferirProva(autoria, { abertura, escolhas, livre = null, lerEntradas = lerTranscript, achar = acharTranscript, sessoesDeHub = [] }) {
   const m = PROVA_LIDA.exec(String(autoria?.prova ?? ""));
@@ -651,6 +856,22 @@ function conferirNaAncora(ancora, { autoria, abertura, escolhas, livre, lerEntra
   const abertaEm = Date.parse(abertura.carimbo);
   const itemUnico = Array.isArray(abertura.itens) && abertura.itens.length === 1;
   const depois = (e) => Date.parse(e?.timestamp ?? "") > abertaEm;
+  const semEscolha = !Array.isArray(escolhas) || escolhas.length === 0;
+  if (forma === "typedBy") {
+    // Só os bancos que o Orca desta máquina usa: arquivo fabricado em outro lugar não prova.
+    const banco = acharBancosDoOrca().find((b) => path.resolve(onde) === path.resolve(b));
+    if (!banco) return "prova-nao-resolve";
+    const m = lerDigitadaNoOrca(banco, uuid);
+    if (!m || !m.sessoes.includes(ancora.sessao) || !(m.quando > abertaEm)) return "prova-nao-resolve";
+    const transcript = achar(ancora.sessao);
+    const vistas = transcript ? lerEntradas(transcript) : null;
+    if (!entregueNaSessao(vistas, ancora.sessao, m)) return "prova-nao-resolve";
+    if (ancora.daAutoria) {
+      if (!blocoMostradoAntes(vistas, { sessao: ancora.sessao, pergunta_id: abertura.pergunta_id, ate: m.quando })) return "prova-nao-resolve";
+    }
+    if (semEscolha && livre !== null) return textoLivreCasa(m.texto, livre) ? null : "prova-nao-resolve";
+    return textoCasaEscolhas(m.texto, escolhas, { itemUnico }) ? null : "prova-nao-resolve";
+  }
   const arquivo = achar(ancora.sessao);
   if (!arquivo || (forma === "transcript" && path.resolve(onde) !== path.resolve(arquivo))) return "prova-nao-resolve";
   const entradas = lerEntradas(arquivo);
@@ -658,7 +879,6 @@ function conferirNaAncora(ancora, { autoria, abertura, escolhas, livre, lerEntra
   const e = entradas.find((x) => x?.uuid === uuid);
   if (!e || e.sessionId !== ancora.sessao) return "prova-nao-resolve";
   if (ancora.daAutoria && !blocoMostradoAntes(entradas, { sessao: ancora.sessao, pergunta_id: abertura.pergunta_id, ate: Date.parse(e.timestamp ?? "") })) return "prova-nao-resolve";
-  const semEscolha = !Array.isArray(escolhas) || escolhas.length === 0;
   if (forma === "transcript") {
     if (semEscolha && livre !== null) return ehMensagemHumana(e) && depois(e) && textoLivreCasa(textoHumanoDe(e), livre) ? null : "prova-nao-resolve";
     return ehMensagemHumana(e) && depois(e) && textoCasaEscolhas(textoHumanoDe(e), escolhas, { itemUnico }) ? null : "prova-nao-resolve";

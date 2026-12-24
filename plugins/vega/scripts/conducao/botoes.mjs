@@ -195,6 +195,17 @@ export const BOTOES = Object.freeze({
   tetoAvisosPerguntaPorDia: 8,
 
   /**
+   * Avisos que uma mesma pergunta aberta manda ao todo: o primeiro e um
+   * lembrete. Depois ela segue na caixa de perguntas, sem tocar o celular.
+   * Origem: avisos de dezembro no log da condução (23/12/2026, hotfix
+   * vega-aviso-so-verdadeiro): 221 perguntas avisadas, 187 resolvidas no 1º
+   * aviso e 26 no 2º; das 8 que passaram do 2º, uma levou 8 avisos em 20 dias
+   * sem andar. Pedido do operador no mesmo dia: só o verdadeiro e relevante.
+   * Muda quando: uma pergunta viva ficar esquecida depois do lembrete.
+   */
+  tetoAvisosPorPergunta: 2,
+
+  /**
    * Carência do primeiro aviso de pergunta aberta (D-VEGA42-9): a pergunta que
    * segue aberta depois deste tempo avisa; a que o operador responde antes
    * não precisava do aviso. Só o primeiro aviso espera; o lembrete segue o

@@ -1652,15 +1652,18 @@ export function anexarAoBrief(brief, { pagina = null, nao = null, empurraNoMeio 
       "- Reaplique os seus próprios commits (`git fetch` da referência acima, `git cherry-pick` da faixa dela) sobre o marcador novo e resolva o conflito ali; depois siga o contrato como sempre.",
       "",
     );
-  if (passada)
+  if (passada) {
+    const vizinho = Boolean(passada.conserto?.includes("@"));
     secoes.push(
       "## a passada de máquina da tentativa anterior",
-      `> A tentativa anterior foi uma passada de máquina que consertou (conserto \`${passada.conserto ?? "?"}\`, carimbo \`${passada.carimbo ?? "?"}\`) e fechou sem approval, como manda o rito do gate (_Máquina primeiro_). Os consertos já estão no seu ponto de partida.`,
+      `> A tentativa anterior foi uma passada de máquina que consertou (conserto \`${passada.conserto ?? "?"}\`, carimbo \`${passada.carimbo ?? "?"}\`) e fechou sem approval, como manda o rito do gate (_Máquina primeiro_). ${vizinho ? "O conserto mora em outro repositório, não no seu ponto de partida: confira que a árvore de lá contém esse commit antes de começar." : "Os consertos já estão no seu ponto de partida."}`,
       "- Esta tentativa começa por **outra passada de máquina**, sobre a clínica com os consertos, antes de chamar o operador.",
       `- Achou e consertou de novo: commit do conserto, carimbo, push, e o aviso do passo 6 na forma \`${passada.task ?? "<TASK>"}-PASSADA <sha8> <nonce>\` — rodada de máquina, não falha. Nada de approval.`,
+      ...(vizinho ? ["- Conserto de novo fora deste repositório: a ponte da task e o carimbo da mesma entrega nomeiam o novo `<repositório>@<sha completo>`."] : []),
       "- Não achou nada mecânico para consertar: siga o rito do gate até o operador, como numa rodada normal.",
       "",
     );
+  }
   if (empurraNoMeio)
     secoes.push(
       "## empurrar ao principal no meio da task",
@@ -3714,7 +3717,7 @@ function caminhoDoApproval(repo, ciclo, arquivo) {
 
 /**
  * Marcas `Conducao: T<k> tentativa <n> rodada` da task no HEAD (pelo subject),
- * da mais nova à mais velha: `{ sha, replanoB, rodadaDoApproval }` (`replanoB` = valor do
+ * da mais nova à mais velha: `{ sha, replanoB, rodadaDoApproval, conserto }` (`conserto` = o da passada de máquina, ou null; `replanoB` = valor do
  * trailer da B por re-plano das marcas antigas, ou null; `rodadaDoApproval` = o
  * `Conducao-Rodada-Approval`, ou null na marca por pergunta). Contar: `verbos.rodadasDasMarcas`.
  */
@@ -3728,7 +3731,8 @@ function marcasDeRodada(repo, task, ciclo = null) {
     .filter(([sha, subject, , tr]) => sha && RE.rodada.exec(subject ?? "")?.[1] === task && !deOutroCiclo(tr, ciclo) && !alheios.has(sha))
     .map(([sha, , replanoB = "", tr = ""]) => {
       const n = /^Conducao-Rodada-Approval:\s*(\d+)\s*$/m.exec(tr)?.[1];
-      return { sha, replanoB: replanoB.trim() || null, rodadaDoApproval: n === undefined ? null : Number(n) };
+      const conserto = new RegExp(`^${verbos.TRAILER_PASSADA_CONSERTO}:[ \\t]*(\\S+)`, "m").exec(tr)?.[1] ?? null;
+      return { sha, replanoB: replanoB.trim() || null, rodadaDoApproval: n === undefined ? null : Number(n), conserto };
     });
 }
 
@@ -3791,7 +3795,7 @@ function registrarRodadaPorPergunta({ repo, ciclo, task, r, sessao, rodada, oper
  * `Conducao-Rodada: maquina` e o conserto e o carimbo nos trailers: encerra a
  * tentativa sem ser feita nem falha, fora do teto, e o brief da n+1 começa por
  * outra passada (`passadaAnterior`). O conserto é o último commit de código da
- * faixa trazida; o carimbo que o cobre é o do sha dele no HEAD ou, trazido por
+ * faixa trazida (faixa só de prosa: o do repositório vizinho, `consertoVizinhoDaFaixa`); o carimbo que o cobre é o do sha dele no HEAD ou, trazido por
  * cherry-pick, o do sha da filha que o `cherry picked from` cita. A política
  * (approval intocado, conserto, carimbo que aprova) é `verbos.exigirPassadaDeMaquina`.
  */
@@ -3806,8 +3810,9 @@ function registrarPassadaDeMaquina({ repo, ciclo, task, r, sessao, approval, a }
   verbos.exigir(!a || Number.isInteger(a.rodada), "approval-rodada-invalida", `${approval} tem \`rodada:\` que não é inteiro positivo`);
   const carimbo = carimboDo(repo);
   const mudancas = verbos.mudancasDoLog(rodar(repo, [...SEM_ASPAS, "log", "--format=", "--name-status", "--no-renames", `${r.base}..${r.ate}`]));
+  verbos.exigirFaixaSemApproval({ task, tentativa: r.tentativa, approval, mudancas });
   const faixa = rodar(repo, ["rev-list", "--reverse", `${r.base}..${r.ate}`]).split("\n").filter(Boolean);
-  const conserto = ultimoCommitDeCodigo(repo, faixa);
+  let conserto = ultimoCommitDeCodigo(repo, faixa);
   const arquivosDoHead = rodar(repo, ["ls-tree", "-r", "--name-only", "HEAD"]).split("\n").filter(Boolean);
   const lerArquivo = (p) => rodar(repo, ["show", `HEAD:${p}`]);
   const acharDe = (sha) => (sha ? carimbo.achar({ sha, arquivosDoHead, lerArquivo }) : null);
@@ -3815,9 +3820,13 @@ function registrarPassadaDeMaquina({ repo, ciclo, task, r, sessao, approval, a }
   if (conserto) {
     achado = acharDe(conserto);
     if (!achado) achado = acharDe(verbos.shaDoCherryPick(rodar(repo, ["log", "-1", "--format=%B", conserto])));
+  } else if (faixa.every((c) => classeDoCommit(repo, arquivosDoCommit(repo, c)) === "prosa")) {
+    const vizinho = consertoVizinhoDaFaixa({ repo, ciclo, task, mudancas, arquivosDoHead, lerArquivo });
+    // O conserto que outra passada da task já registrou não é conserto desta.
+    if (vizinho && !marcasDeRodada(repo, task, ciclo).some((m) => m.conserto === vizinho.conserto)) ({ conserto, carimbo: achado } = vizinho);
   }
   const veredito = achado ? verbos.vereditoDoCarimbo(lerArquivo(achado)) : "";
-  verbos.exigirPassadaDeMaquina({ task, tentativa: r.tentativa, approval, mudancas, conserto, carimbo: achado, veredito });
+  verbos.exigirPassadaDeMaquina({ task, tentativa: r.tentativa, conserto, carimbo: achado, veredito });
   // Approval de rodada anterior, intocado: a marca guarda o número dele, e o rito não deixa recuar.
   const rodadaDoApproval = a && Number.isInteger(a.rodada) ? a.rodada : undefined;
   const marcas = marcasDeRodada(repo, task, ciclo);
@@ -3833,6 +3842,29 @@ function registrarPassadaDeMaquina({ repo, ciclo, task, r, sessao, approval, a }
   });
   rodar(repo, ["update-ref", "-d", r.ref]);
   return comCopia(repo, ciclo, { acao: "rodada-registrada", ...base, rodada: "maquina", conserto, carimbo: achado, veredito, sha });
+}
+
+/**
+ * O conserto em repositório vizinho que a faixa só de prosa nomeia (`verbos.consertoVizinho`):
+ * lê do HEAD a ponte da task e os carimbos que a própria faixa escreveu. Adaptador sem
+ * `repositoriosVizinhos`, ou faixa que não nomeia nenhum ⇒ null.
+ */
+function consertoVizinhoDaFaixa({ repo, ciclo, task, mudancas, arquivosDoHead, lerArquivo }) {
+  const codigo = codigoDoAdaptador(repo);
+  if (!codigo.repositoriosVizinhos) return null;
+  const { nomes, ponte: caminhoDaPonte } = codigo.repositoriosVizinhos;
+  const pasta = path.posix.dirname(caminhoDoCanonico(repo, "HEAD", ciclo, codigo));
+  const ponte = caminhoDaPonte(pasta, task);
+  const notas = codigo.carimbo.notas(pasta);
+  const noHead = new Set(arquivosDoHead);
+  const daFaixa = [...new Set(mudancas.map((m) => m.caminho))].filter((p) => noHead.has(p));
+  return verbos.consertoVizinho({
+    task,
+    nomes,
+    ponte: { caminho: ponte, texto: daFaixa.includes(ponte) ? lerArquivo(ponte) : null },
+    carimbos: daFaixa.filter((p) => codigo.carimbo.ehCarimbo(p, notas)).map((caminho) => ({ caminho, texto: lerArquivo(caminho) })),
+    achar: (sha, candidatos, lerTexto) => codigo.carimbo.achar({ sha, arquivosDoHead: candidatos, lerArquivo: lerTexto }),
+  });
 }
 
 /**

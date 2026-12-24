@@ -245,8 +245,8 @@ export const ORIGENS_RESPOSTA = Object.freeze(["digitado", "digitado-no-hub-conf
 const PERGUNTA_ID = /^p-[0-9a-f]{16}$/;
 const SESSAO = /^[A-Za-z0-9_-]{1,128}$/;
 const PONTEIRO = /^[A-Za-z0-9_.:/@#-]{1,400}$/;
-/** Prova da autoria: ponteiro de estacao, nunca texto (`transcript:` · `get_event:` · `entre-sessoes:`). */
-const PROVA = /^(?:transcript|get_event|entre-sessoes):[^\s#]{1,400}#[A-Za-z0-9_-]{1,128}$/;
+/** Prova da autoria: ponteiro de estacao, nunca texto (`transcript:` · `get_event:` · `entre-sessoes:` · `typedBy:`). */
+const PROVA = /^(?:(?:transcript|get_event|entre-sessoes):[^\s#]{1,400}|typedBy:[^#\r\n]{1,400})#[A-Za-z0-9_-]{1,128}$/;
 const CHAVE = /^[0-9a-f]{64}$/;
 const PREFIXO_SESSAO = "sessao-";
 /**
@@ -338,7 +338,7 @@ function conferirEvento(ev) {
     throw new ErroDestino("evento.recibo: obrigatorio com digitado-no-hub-conferido");
   if (ev.evento === "autoria") {
     if (!ev.origem_resposta) throw new ErroDestino("evento.origem_resposta: obrigatorio na autoria");
-    if (typeof ev.prova !== "string" || !PROVA.test(ev.prova)) throw new ErroDestino("evento.prova: esperado transcript:|get_event:|entre-sessoes:<onde>#<uuid>");
+    if (typeof ev.prova !== "string" || !PROVA.test(ev.prova)) throw new ErroDestino("evento.prova: esperado transcript:|get_event:|entre-sessoes:|typedBy:<onde>#<uuid>");
   } else if (ev.prova !== undefined) throw new ErroDestino("evento.prova: so na autoria");
   if (ev.evento === "destino" && !ev.ponteiro) throw new ErroDestino("evento.ponteiro: obrigatorio no destino");
   if (ev.evento === "previsao" && !(typeof ev.modelo === "string" && ev.modelo.trim())) throw new ErroDestino("evento.modelo: obrigatorio na previsao");

@@ -114,6 +114,9 @@ export const ATRIBUTOS = Object.freeze([
   "modeloDoTurno",
   "esforcoServido",
   "divergencia",
+  // Entrega por verbo (VEGA-43 T38): o host e o custo (número em US$, ou `sem-preco:<motivo>`).
+  "host",
+  "custo",
 ]);
 
 /** Id de modelo como token do log: o que o token não aceita (`[1m]`) vira `_`. */
@@ -229,6 +232,8 @@ export function filtrarAtributos(saida) {
     // `copia` dos verbos de git é `{ copia, anterior, empurrada }`: vale o sha.
     if (k === "copia" && v && typeof v === "object") v = v.copia;
     if (ignorar.has(k) || v === null || v === undefined) continue;
+    // `custo` da entrega é objeto: vale o número, ou o motivo de não ter preço.
+    if (k === "custo" && typeof v === "object") v = v.semPreco ? `sem-preco:${v.motivo}` : v.custoUsd;
     if (["modelo", "esforco", "modeloServido", "modeloDoTurno", "esforcoServido"].includes(k)) v = comoToken(v);
     if (ATRIBUTOS.includes(k) && token(v)) atributos[k] = v;
     else descartados.push(k);
@@ -418,6 +423,8 @@ export function registrar(saida, { procedencia, quando, pasta = pastaDoLog() } =
   mkdirSync(path.dirname(arquivo), { recursive: true });
   const ja = new Set(gravadas.map((l) => l.chave).filter(Boolean));
   const novas = linhas.filter((l) => !ja.has(l.chave));
-  if (novas.length) appendFileSync(arquivo, novas.map((l) => `${JSON.stringify(l)}\n`).join(""));
+  // Linha truncada por queda fica sozinha: sem a quebra, o evento novo colaria nela e sumiria na leitura.
+  const truncada = existsSync(arquivo) && /[^\n]$/.test(readFileSync(arquivo, "utf8"));
+  if (novas.length) appendFileSync(arquivo, (truncada ? "\n" : "") + novas.map((l) => `${JSON.stringify(l)}\n`).join(""));
   return { arquivo, chave, novo: !ja.has(chave), linhas: novas.length, descartados };
 }

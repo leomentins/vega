@@ -21,6 +21,7 @@
  *   e os campos próprios de cada regra, no comentário dela.
  */
 
+import { HOST_PADRAO, hostDeDestino, tipoDaTask } from "./hosts/escolha.mjs";
 import { BOTOES } from "./botoes.mjs";
 import { CASOS, RESTRICAO_PERGUNTA, linhaDeConsentimentos, pedidoDeCaso, sensivelAditivaNaOrdem, simDaPublicacaoDoCiclo } from "./consentimento.mjs";
 import { casaAlgum, publicaNaConducao } from "./ler-plano.mjs";
@@ -65,7 +66,8 @@ function intersecta(a, b) {
  * que a entrada traz como `ARCHIVED`. Vale para as fases não encerradas: a
  * condutora não encerra a fase com filha conferida viva, e o `passar` confere
  * a fase que passa pelo próprio git (`filhasVivasDoGit`). A herdeira não herda
- * a conta: as operárias da anterior não são dela nem estão na lista dela.
+ * a conta: as operárias da anterior não são dela nem estão na lista dela. O mesmo
+ * vale para quem entra pelo `assumir`: a decidida antes dele só conta se a entrada a traz.
  *
  * Lê: `filhas` (com `estado` já normalizado), `decididos` (Set de nonces),
  * `decididasComSessao`, `plano` e `encerradas` (o alcance por fase).
@@ -115,13 +117,16 @@ export function decididasNoAlcance({ decididasComSessao = [], plano = null, ence
 
 /**
  * As decididas no alcance que a entrada não traz como `ARCHIVED` (estado já
- * normalizado). A ausente só conta com `declaradas` (a entrada declara a lista).
+ * normalizado). A ausente só conta com `declaradas` (a entrada declara a lista) e se foi
+ * decidida depois da última troca (`antesDaTroca`, `marcas.mjs`): a de antes pode ser de outra
+ * conta, onde nem o `get_session` a acha. Troca com a mesma conta: quem conduz a alcança e a
+ * põe na entrada, e aí ela conta como sempre.
  */
 export function filhasVivasDoGit({ filhas = [], declaradas = true, quemConduz = new Set(), ...alcance }) {
   return decididasNoAlcance(alcance).filter((d) => {
     if (quemConduz.has(d.sessao)) return false;
     const f = filhas.find((x) => x.sessao === d.sessao);
-    return f ? f.estado !== "ARCHIVED" : declaradas;
+    return f ? f.estado !== "ARCHIVED" : declaradas && !d.antesDaTroca;
   });
 }
 
@@ -312,14 +317,55 @@ export function faseFalhou(plano, estado, faseId) {
 export function parDoDespacho(ctx, { papel, coordenadas = null, tentativa = 1, faseFalhou: falhou = false, legado = null }) {
   const despacho = ctx?.despacho;
   if (!despacho || typeof despacho.escadaDoHost !== "function") return { modelo: legado, esforco: null, semRegra: "o projeto não declara despachoDoProjeto" };
-  // O host que serve a sessão criada: o que o adaptador declara para a condução (o núcleo não nomeia host); a entrada só quando ele não declara.
-  const host = despacho.hostDaConducao ?? ctx.host ?? null;
+  // Para onde a task abre (VEGA-43 T16): o que o operador declarou para o tipo de trabalho dela ou para o ciclo;
+  // sem declaração, o que o adaptador diz servir a condução, e a entrada só quando ele não diz. Nunca o ambiente.
+  const padrao = despacho.hostDaConducao ?? ctx.host ?? null;
+  const tipo = papel === "executor" ? tipoDaTask(coordenadas, despacho) : null;
+  // `conducao.hosts` diz onde a TASK abre. Quem conduz abre no app em que a condutora já roda (`ctx.hostDaCondutora`) ou no
+  // padrão: com o modelo do host da task, o `create_session` receberia um modelo que não é dele.
+  const host = papel === "executor" ? hostDeDestino(ctx.ciclo, tipo, { hosts: ctx.hosts, padrao }) : (ctx.hostDaCondutora ?? padrao);
   if (!host) return { modelo: legado, esforco: null, semRegra: "nem a entrada nem o adaptador dizem o host da condução" };
   const ehTarefa = papel === "executor";
   if (ehTarefa && !coordenadas) return { modelo: legado, esforco: null, semRegra: "a task não declara Coordenadas" };
   const r = regraDoDespacho({ papel, coordenadas: ehTarefa ? coordenadas : undefined, tentativa, host, adaptador: despacho, faseFalhou: falhou });
   // A pergunta da troca de modelo (calibração no topo, D-VEGA40-14) segue com o par: quem despacha a abre.
-  return { modelo: r.modelo, esforco: r.esforco, tierDoDespacho: r.tier, motivoDoDespacho: r.motivo, ...(r.pergunta ? { perguntaDeModelo: r.pergunta } : {}) };
+  return { ...(host === padrao ? {} : { host }), modelo: r.modelo, esforco: r.esforco, tierDoDespacho: r.tier, motivoDoDespacho: r.motivo, ...(r.pergunta ? { perguntaDeModelo: r.pergunta } : {}) };
+}
+
+/** O verbo que abre a pergunta da troca de modelo no registro (VEGA-43 T13, D-VEGA43-5): o `comando.mjs abrir` do corpo da fábrica (caminho dentro dele), não texto solto. */
+export const VERBO_DA_PERGUNTA_DE_MODELO = "pergunta/comando.mjs abrir --arquivo - --origem maestra";
+
+/**
+ * A pergunta da troca de modelo na forma que o `comando.mjs abrir` lê. Falta só o `numero` (o D
+ * corrido da sessão que abre, que quem despacha conhece e a regra não) e a `sessao`, que o verbo
+ * resolve. `has_patient_data` é falso: a pergunta leva classe, host, modelo e contagem.
+ */
+export function abrirDaTrocaDeModelo(p) {
+  const umaLinha = (t) => String(t).replace(/\s+/g, " ").trim();
+  return {
+    verbo: VERBO_DA_PERGUNTA_DE_MODELO,
+    falta: ["pergunta.numero"],
+    entrada: {
+      pergunta: {
+        assunto: "troca-de-modelo",
+        papel: "operador",
+        has_patient_data: false,
+        itens: [
+          {
+            titulo: umaLinha(`Trocar o modelo da classe ${p.classe} no host ${p.host}?`),
+            contexto: umaLinha(p.texto),
+            opcoes: [
+              { texto: "trocar o modelo da classe", pro: "tira a classe do topo que falhou", contra: "o modelo novo não tem medida na classe" },
+              { texto: "manter o modelo", pro: "segue a medida que já existe", contra: "a classe pode falhar de novo no topo" },
+            ],
+            recomendada: "a",
+            motivo: umaLinha(`falhou na primeira no topo do esforço com ${p.modelo}`),
+            coordenadas: p.coordenadas,
+          },
+        ],
+      },
+    },
+  };
 }
 
 /**
@@ -375,6 +421,7 @@ export function regraAbrir(ctx) {
       task: t.id,
       tentativa,
       nonce: nonce(ciclo, t.id, tentativa, head),
+      ...(par.host ? { host: par.host } : {}),
       modelo: par.modelo,
       esforco: par.esforco,
       ...(par.tierDoDespacho ? { tierDoDespacho: par.tierDoDespacho, motivoDoDespacho: par.motivoDoDespacho } : {}),
@@ -392,7 +439,7 @@ export function regraAbrir(ctx) {
   for (const x of tarefas) {
     const p = x.perguntaDeModelo;
     if (p && !perguntasDeModelo.some((q) => q.classe === p.classe && q.host === p.host && q.modelo === p.modelo))
-      perguntasDeModelo.push({ tipo: "troca-de-modelo", task: x.task, ...p });
+      perguntasDeModelo.push({ tipo: "troca-de-modelo", task: x.task, ...p, abrirPor: abrirDaTrocaDeModelo(p) });
   }
   const avisoOperador = tarefas
     .filter((x) => x.falhaAnterior?.coberta === "sim")
@@ -1610,8 +1657,19 @@ export function pausaDaTentativa(perguntasAbertas, task, r, agora, epoch) {
  * `feita`, `tetoFalhasAmbiente`, `silencioFilhaCaidaMin`, `epoch`. Escreve: `reabrir`.
  */
 export function regraVigia(ctx) {
-  const { acao, lerAviso, fase, tasks, voo, filhas, estado, agora, reinicioEm, feita, reabrir, tetoFalhasAmbiente, silencioFilhaCaidaMin, epoch, entrada = {}, emEspera = new Set() } = ctx;
+  const { acao, lerAviso, fase, tasks, voo, filhas, estado, agora, reinicioEm, feita, reabrir, tetoFalhasAmbiente, silencioFilhaCaidaMin, epoch, entrada = {}, emEspera = new Set(), aberturas = null } = ctx;
   if (!emCurso(ctx)) return null;
+  // Abertura fora do host padrão sem sessão conhecida (VEGA-43 T58): o `list_sessions` não a enxerga,
+  // então reentregar abriria uma segunda operária. `null` quando o log nada acusa.
+  const aberturaSemSessao = (t, r) => {
+    if (!aberturas) return null;
+    const registro = aberturas.get(`${t.id}/${r.tentativa}`);
+    // `sessao` sem filha na entrada é a lista `filhas` omitida: o `list_sessions` não a mostraria.
+    if (registro) return registro.estado === "falhou" ? null : { host: registro.host, registro: registro.estado };
+    const tipo = tipoDaTask(coordenadasEscritas((ctx.planoHead?.porId?.get(t.id) ?? t).coordenadas), ctx.despacho);
+    const host = hostDeDestino(ctx.ciclo, tipo, { hosts: ctx.hosts, padrao: ctx.despacho?.hostDaConducao ?? HOST_PADRAO });
+    return host === HOST_PADRAO ? null : { host, registro: "nenhum" };
+  };
   const falhasDe = (t) => estado.falhas.get(t) ?? 0;
   const cobertaPorReinicio = (r) => reinicioEm !== null && r.abertaEm != null && r.abertaEm <= reinicioEm;
   const perguntasDaVigia = [];
@@ -1682,6 +1740,22 @@ export function regraVigia(ctx) {
     if (avisos.some(({ a }) => a.tipo === "FALHA" || (a.tipo === "PASSADA" && !temCasoPorArquivo(ctx, t)))) {
       if (falhasDe(t.id) >= DEGRAUS_DA_ESCADA - 1) perguntasDaVigia.push(["terceira-falha", t, r, registrar(t, r)]);
       else reabrir.set(t.id, { tentativa: r.tentativa, coberta: "nao", motivo: "falha-avisada" });
+      continue;
+    }
+    // Sessão de outro host (T58): a morta reabre (o `andar` a encerra antes), a ilegível vai ao operador sem falha a gravar.
+    const morta = delas.find((f) => f.leitura === "morto");
+    if (morta) {
+      reabrir.set(t.id, { tentativa: r.tentativa, coberta: "ambiente", motivo: "filha-morta" });
+      continue;
+    }
+    const ilegivel = delas.find((f) => f.leitura === "ilegivel" && f.estado !== "ARCHIVED");
+    if (ilegivel) {
+      perguntasDaVigia.push(["estado-ilegivel", t, r, { host: ilegivel.host, sessao: ilegivel.sessao, nonceTentativa: r.nonce }]);
+      continue;
+    }
+    const semSessao = delas.length ? null : aberturaSemSessao(t, r);
+    if (semSessao) {
+      perguntasDaVigia.push(["abertura-sem-sessao", t, r, { ...semSessao, nonceTentativa: r.nonce }]);
       continue;
     }
     if (!delas.length || delas.every((f) => f.estado === "ARCHIVED")) {

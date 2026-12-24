@@ -67,6 +67,22 @@ describe("o ciclo da abertura", () => {
       await assert.rejects(abrirLendo(entradaDe(64, {}, { ponteiro }), { ramo: "worktree-bridge-cse_x" }), /pergunta-sem-ciclo/, ponteiro);
   });
 
+  // ATLAS-5, p-dc74933fffa87eb2 (23/12/2026): o autorizar com mais de um item abria, e só o
+  // `autorizar-ciclo` recusava, depois da resposta.
+  test("o autorizar com mais de um item recusa na abertura e não grava", async () => {
+    const registro = registroGit({ arquivo: "decisoes/decisoes.jsonl", pecas: pecasDuble().pecas });
+    const entrada = entradaDe(66, { ciclo: C }, { ponteiro: "autorizar-ciclo:F3", itens: [ITEM(66), ITEM(67)] });
+    await assert.rejects(abrir(entrada, { registro, destinatarios: tabelaPadrao(), carimbo: T0 }), /autorizar-com-varios-itens: .*sozinho numa pergunta/);
+    assert.deepEqual((await registro.ler({ sessao: entrada.sessao })).eventos, []);
+  });
+
+  test("o autorizar de um item e a parada de vários itens abrem como antes", async () => {
+    const um = await abrirLendo(entradaDe(68, { ciclo: C }, { ponteiro: "autorizar-ciclo:F3" }));
+    assert.equal(um.ab.itens.length, 1);
+    const parada = await abrirLendo(entradaDe(69, { ciclo: C }, { ponteiro: "conducao:ci-vermelho:F3", itens: [ITEM(69), ITEM(70)] }));
+    assert.equal(parada.ab.itens.length, 2);
+  });
+
   test("cicloDaAbertura: a entrada, a chave, a posição vazia e a forma", () => {
     assert.equal(cicloDaAbertura(null, { ciclo: C, fase: "F3" }), C);
     assert.equal(cicloDaAbertura(C, null), C);

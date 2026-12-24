@@ -32,7 +32,7 @@ import {
   opcoesDaHerdeira,
   PONTEIRO_DA_HERDEIRA,
 } from "../niveis.mjs";
-import { perguntar } from "../pergunta.mjs";
+import { foiConstruida, perguntar } from "../pergunta.mjs";
 import { regraPassagem } from "../regras.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
@@ -588,4 +588,35 @@ test("maestra: numa janela menor que o teto do autocompact, o teto cai à janela
   const r = maestraCom({ linhagem: { depth: 2, limit: 8 }, contexto: { usados: 200_000, max: 200_000 }, autocompact: EXPERIMENTO, agora: ANTES_DO_PASSE });
   assert.equal(r.motivo, "herdeira-da-maestra");
   assert.equal(maestraCom({ linhagem: { depth: 2, limit: 8 }, contexto: { usados: 150_000, max: 200_000 }, autocompact: EXPERIMENTO, agora: ANTES_DO_PASSE }).acao, "criar-condutora");
+});
+
+// Hotfix vega-autocompact-sem-prazo (23/12/2026, D33e do ATRM-71): o prazo venceu e a pergunta voltou.
+// Sem `valeAte` (ausente ou nulo) o registro vale sem prazo.
+test("maestra: autocompact sem prazo segura a pergunta em qualquer data; no teto ela volta", () => {
+  const MUITO_DEPOIS = Date.parse("2030-01-01T00:00:00Z");
+  const base = { linhagem: { depth: 2, limit: 8 }, agora: MUITO_DEPOIS };
+  for (const autocompact of [{ teto: 500_000 }, { teto: 500_000, valeAte: null }]) {
+    const r = maestraCom({ ...base, contexto: { usados: 499_999, max: 1_000_000 }, autocompact });
+    assert.equal(r.acao, "criar-condutora");
+    assert.equal(r.aviso, undefined);
+    assert.equal(r.experimentoAutocompact.valeAte, null);
+    // Contraprova: no teto a compactação não resolveu, e a pergunta volta recomendando a herdeira.
+    const noTeto = maestraCom({ ...base, contexto: { usados: 500_000, max: 1_000_000 }, autocompact });
+    assert.equal(noTeto.motivo, "herdeira-da-maestra");
+    assert.equal(noTeto.recomendada, "c");
+  }
+  // Prazo escrito e ilegível não vira "sem prazo".
+  assert.equal(maestraCom({ ...base, contexto: { usados: 420_000, max: 1_000_000 }, autocompact: { teto: 500_000, valeAte: "x" } }).motivo, "herdeira-da-maestra");
+});
+
+test("o verbo maestra: a pergunta com o contexto lido segue construída (o log de eventos a grava)", (t) => {
+  const { repo, g } = novoRepo(t);
+  g("branch", "-m", `ciclo-${CICLO}`);
+  registrarNiveis({ repo, ciclo: CICLO, niveis: 3, sim: "três" });
+  const n = "8".repeat(16);
+  gravarPedido({ repo, ciclo: CICLO, nonce: n, pedido: PEDIDO });
+  const r = maestra({ repo, ciclo: CICLO, sessao: "session_maestra", linhagem: "2/8", contexto: "466610/500000", nonce: n, lerContextoLocal: () => null });
+  assert.equal(r.motivo, "herdeira-da-maestra");
+  assert.ok(r.contextoLido);
+  assert.ok(foiConstruida(r));
 });

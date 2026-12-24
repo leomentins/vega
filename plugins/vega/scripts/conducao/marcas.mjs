@@ -10,6 +10,7 @@
  * Uma leitura só: `lerMarcas` (ordem cronológica, `--reverse --topo-order`);
  * a autorização vigente é a última `autorizada` dessa lista.
  */
+import { createHash } from "node:crypto";
 import { git } from "./git-exec.mjs";
 
 export const RE = {
@@ -29,7 +30,12 @@ export const RE = {
   aposentada: /^Conducao: (T\d{1,3}) aposentada ([a-z0-9][a-z0-9-]{0,63})$/,
   alheia: /^Conducao: (T\d{1,3}) tentativa (\d+) ponta alheia$/,
   corrigida: /^Conducao: (T\d{1,3}) sessao corrigida$/,
+  marcada: /^Conducao: (T\d{1,3}) marcada$/,
 };
+
+/** Os trailers da marca `marcada` (VEGA-43 T10, D-VEGA43-4): o host e o modelo que fizeram a task, cada um no seu. */
+export const TRAILER_HOST = "Conducao-Host";
+export const TRAILER_MODELO = "Conducao-Modelo";
 
 /** Nonce de ação da maestra: 16 hex, a saída de `nonce()` em `conducao.mjs`. Global: use com `matchAll`. */
 export const NONCE_RE = /\b[0-9a-f]{16}\b/g;
@@ -162,6 +168,9 @@ export function marcasDoLog(bruto, ciclo = null) {
       tr["Conducao-Sessao-De"] !== tr["Conducao-Sessao-Para"]
     )
       marcas.push({ tipo: "corrigida", sha, task: m[1], de: tr["Conducao-Sessao-De"], para: tr["Conducao-Sessao-Para"], corrige: tr["Conducao-Corrige"] ?? null, trailers: tr });
+    // Marca por verbo (VEGA-43 T10): só vale com `Conducao-Task` igual à task do subject e host e modelo gravados.
+    else if ((m = RE.marcada.exec(subject)) && tr["Conducao-Task"] === m[1] && tr["Conducao-Host"] && tr["Conducao-Modelo"])
+      marcas.push({ tipo: "marcada", sha, task: m[1], host: tr["Conducao-Host"], modelo: tr["Conducao-Modelo"] });
   }
   return marcas;
 }
@@ -173,6 +182,7 @@ export function marcasDoLog(bruto, ciclo = null) {
  */
 export function lerMarcas(repo, ref = "HEAD", ciclo = null) {
   const alheios = shasAlheios(repo, ref);
+  const antes = marcasAntesDaTroca(repo, ciclo);
   return marcasDoLog(
     git(repo, [
       "log",
@@ -184,7 +194,35 @@ export function lerMarcas(repo, ref = "HEAD", ciclo = null) {
       ref,
     ]),
     ciclo,
-  ).filter((m) => !alheios.has(m.sha));
+  )
+    .filter((m) => !alheios.has(m.sha))
+    .map((m) => (antes.has(m.sha) ? { ...m, antesDaTroca: true } : m));
+}
+
+/**
+ * O marco da troca de condutora (hotfix vega-troca-de-conta-operarias): uma ref local por posse
+ * assumida, no HEAD do `assumir`. A marca ancestral de um marco foi gravada pela condutora de antes
+ * (`antesDaTroca`), talvez de outra conta, onde a operária dela não é alcançável. Ref local, e não
+ * marca no ramo: o `assumir` não escreve no ramo, e o espelho não a leva.
+ */
+const prefixoDaTroca = (ciclo) => `refs/estacao-local/${ciclo}/troca/`;
+
+/**
+ * Grava o marco no HEAD de `repo`: `true`, ou `false` quando a posse já tem o dela. Só cria, nunca
+ * anda: o `assumir` repetido pela mesma dona esconderia as operárias que ela mesma abriu. A `posse`
+ * (o `lock_id`) entra só pelo hash, porque é o nonce da cerca.
+ */
+export function gravarTroca(repo, ciclo, posse) {
+  const ref = `${prefixoDaTroca(ciclo)}${createHash("sha256").update(String(posse)).digest("hex").slice(0, 16)}`;
+  if (git(repo, ["for-each-ref", "--format=%(refname)", ref])) return false;
+  git(repo, ["update-ref", "-m", "assumir: marco da troca", ref, "HEAD", ""]);
+  return true;
+}
+
+/** Os shas das marcas da condução alcançadas por algum marco da troca do ciclo (`Set`; vazio sem marco). */
+function marcasAntesDaTroca(repo, ciclo) {
+  if (!ciclo) return new Set();
+  return new Set(git(repo, ["rev-list", "--extended-regexp", "--grep=^Conducao: ", `--glob=${prefixoDaTroca(ciclo)}*`]).split("\n").filter(Boolean));
 }
 
 /**
@@ -272,8 +310,10 @@ export function decididasComSessaoDasMarcas(marcas) {
     const sessao = m.trailers?.["Conducao-Sessao-Filha"];
     const n = m.trailers?.["Conducao-Nonce"];
     if (!sessao || sessao === "-" || !n) continue;
+    // Sessão com marca de antes da troca é da condutora de antes, mesmo conferida depois.
+    const antesDaTroca = m.antesDaTroca || porSessao.get(sessao)?.antesDaTroca;
     porSessao.delete(sessao);
-    porSessao.set(sessao, { sessao, task: m.task, tentativa: m.tentativa ?? null, nonce: n, marca: m.tipo, sha: m.sha, ponta: m.trailers?.["Conducao-Sha-Filha"] ?? null });
+    porSessao.set(sessao, { sessao, task: m.task, tentativa: m.tentativa ?? null, nonce: n, marca: m.tipo, sha: m.sha, ponta: m.trailers?.["Conducao-Sha-Filha"] ?? null, ...(antesDaTroca ? { antesDaTroca: true } : {}) });
   }
   return [...porSessao.values()];
 }

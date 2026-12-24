@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { ErroAdaptador, caminhoDeCodigo, caminhoDeEscrita, caminhoDoEmbutido, codigoDoAdaptador, codigoDoNucleo, embutidos, lerAdaptador, validar } from "../adaptador.mjs";
+import { ErroAdaptador, caminhoDeCodigo, caminhoDeEscrita, caminhoDoEmbutido, codigoDoAdaptador, codigoDoNucleo, contextoDaSessaoDoProjeto, embutidos, lerAdaptador, validar } from "../adaptador.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
@@ -220,6 +220,18 @@ describe("codigo: arquivo em .altair/, nome embutido ou ausente (D-VEGA29-34)", 
     const repo = repoCom({ ...DECLARACAO, codigo: "proprio.mjs" });
     writeFileSync(path.join(repo, ".altair", "proprio.mjs"), MINIMO);
     assert.equal(codigoDoAdaptador(repo).plano.raiz, "proprio");
+  });
+
+  // Hotfix vega-autocompact-sem-prazo (23/12/2026): `valeAte` ausente ou nulo é registro sem prazo.
+  test("contextoDaSessao: o autocompact sem prazo passa com valeAte nulo; prazo ilegível descarta", () => {
+    const ler = (autocompact) => {
+      const repo = repoCom({ ...DECLARACAO, codigo: "proprio.mjs" });
+      writeFileSync(path.join(repo, ".altair", "proprio.mjs"), MINIMO.replace("carimbo: null,", `carimbo: null, contextoDaSessao: () => ({ usados: 10, autocompact: ${JSON.stringify(autocompact)} }),`));
+      return contextoDaSessaoDoProjeto(repo);
+    };
+    for (const a of [{ teto: 500_000 }, { teto: 500_000, valeAte: null }]) assert.deepEqual(ler(a).autocompact, { teto: 500_000, valeAte: null });
+    assert.equal(ler({ teto: 500_000, valeAte: "2026-12-22T21:03:00Z" }).autocompact.valeAte, "2026-12-22T21:03:00Z");
+    for (const a of [{ teto: 500_000, valeAte: "x" }, { teto: 0 }]) assert.equal(ler(a).autocompact, undefined);
   });
 
   test("ausente: o código da árvore do núcleo, como antes", () => {

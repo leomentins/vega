@@ -10,8 +10,8 @@
 ## 1. Instalar o plugin
 
 ```bash
-claude plugin marketplace add <endereço do repositório do altair>
-claude plugin install altair@altair
+claude plugin marketplace add leomentins/vega
+claude plugin install vega@vega --scope project
 ```
 
 A skill fica em `/vega:conducao`. Os verbos rodam por `node <raiz do plugin>/scripts/conducao/conducao.mjs`.

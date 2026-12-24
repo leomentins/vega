@@ -24,7 +24,7 @@
  *     registrado na espera, senão a
  *     chave do evento que abriu a espera; a mesma pergunta lembra depois de
  *     `lembretePerguntaMin`, e cada lembrete seguinte espera o anterior vezes
- *     `dobraDoAviso`. Teto próprio e por ciclo (`tetoAvisosPerguntaPorDia`),
+ *     `dobraDoAviso`, até `tetoAvisosPorPergunta` avisos. Teto próprio e por ciclo (`tetoAvisosPerguntaPorDia`),
  *     fora do teto das quedas: queda que gastou o dia não cala a pergunta;
  *   - `vivo` — dentro do prazo do estado;
  *   - `queda` — o prazo do estado venceu sem `vida` novo. O primeiro aviso sai
@@ -292,6 +292,7 @@ function decidirPergunta({ base, linhas, t, agora, todasAsLinhas = linhas }, bot
     const avisarEm = new Date(ms(p.desde) + botoes.carenciaPerguntaMin * 60_000).toISOString();
     return { ...pergunta, avisar: false, motivo: "carencia-da-pergunta", carenciaMin: botoes.carenciaPerguntaMin, proximoAvisoEm: avisarEm };
   }
+  if (vezes >= botoes.tetoAvisosPorPergunta) return { ...pergunta, avisar: false, motivo: "pergunta-ja-lembrada", teto: botoes.tetoAvisosPorPergunta };
   if (vezes) {
     const intervaloMin = botoes.lembretePerguntaMin * botoes.dobraDoAviso ** (vezes - 1);
     const proximoEm = new Date(ms(p.avisos[vezes - 1].quando) + intervaloMin * 60_000).toISOString();

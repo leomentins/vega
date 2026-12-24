@@ -334,7 +334,7 @@ function executar(raw, env = process.env) {
   if (!linha) return 0;
   const gravou = gravar(pasta, { modo, sessao: path.basename(raiz), ...linha });
   if (linha.resultado !== "divergencia") return 0;
-  const msg = `CONDUCAO-NONCE [${modo}] ${linha.ferramenta}: ${linha.motivo} — ação de sessão sem o nonce da última ação emitida por conducao.mjs proximo${gravou ? "" : " (falha ao gravar o log)"}\n`;
+  const msg = `CONDUCAO-NONCE [${modo}] ${linha.ferramenta}: ${linha.motivo} — ação de sessão sem o nonce da última ação emitida por conducao.mjs andar (ou proximo)${gravou ? "" : " (falha ao gravar o log)"}\n`;
   process.stderr.write(msg);
   return modo === "hard" && linha.motivo !== "sem-acao-emitida" ? 2 : 0;
 }

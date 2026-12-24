@@ -240,3 +240,23 @@ test("declaracao invalida: a linha adaptador-invalido grava o projeto de origem"
   assert.equal(l.motivo, "adaptador-invalido");
   assert.equal(l.projeto, path.basename(a.projeto));
 });
+
+// VEGA-43 T14: o `andar` grava o lote numa `intencao` só, com os nonces unidos por "+".
+test("o lote do andar passa no guard do nonce", (t) => {
+  const a = ambiente(t);
+  a.emitir({ acao: "abrir", fase: "F2", tarefas: [{ task: "T4", tentativa: 1, nonce: N1 }, { task: "T5", tentativa: 1, nonce: N2 }] });
+  for (const n of [N1, N2]) {
+    const r = a.rodar(CRIAR, { prompt: `nonce \`${n}\`` });
+    assert.equal(r.stderr, "", `o nonce ${n} do lote passa calado`);
+  }
+  assert.deepEqual(a.linhas().map((l) => l.resultado), ["ok", "ok"]);
+});
+
+test("o nonce do lote anterior é recusado", (t) => {
+  const a = ambiente(t);
+  a.emitir({ acao: "abrir", fase: "F2", tarefas: [{ task: "T4", tentativa: 1, nonce: N1 }] });
+  a.emitir({ acao: "cutucar", fase: "F2", nonce: N2, sessao: "session_x", mensagem: "m" });
+  const r = a.rodar(CRIAR, { prompt: `nonce \`${N1}\`` });
+  assert.match(r.stderr, /nonce-diferente/);
+  assert.match(r.stderr, /conducao\.mjs andar/);
+});

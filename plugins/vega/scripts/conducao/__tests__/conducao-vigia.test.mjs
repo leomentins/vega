@@ -1031,7 +1031,7 @@ test("pergunta registrada avisa uma vez, com ciclo e fase no molde, e a repetiç
   assert.equal(r1.ciclos[0].situacao, "esperando-operador");
   assert.equal(r1.ciclos[0].enviado, true);
   assert.match(c.enviados[0].titulo, /^Pergunta aberta: TESTE-1-vigia F2$/);
-  assert.match(c.enviados[0].corpo, /^TESTE-1-vigia F2 espera o operador há 5 min\. Aviso 1\.$/);
+  assert.match(c.enviados[0].corpo, /^Espera a sua resposta há 5 min\.$/);
   assert.ok(!JSON.stringify(c.enviados).includes(DEC_A), "o id opaco da decisão não sai");
   // as checagens seguintes não repetem
   for (const min of [15, 20, 60, 120]) await passar(min);
@@ -1066,11 +1066,13 @@ test("pergunta que segue aberta lembra depois do intervalo e dobra, sem sinal de
   assert.equal(c.enviados.length, 1);
   await passar(5 + L);
   assert.equal(c.enviados.length, 2, "lembrete no intervalo");
-  assert.match(c.enviados[1].corpo, /Aviso 2\.$/);
+  assert.match(c.enviados[1].corpo, /^Espera a sua resposta há 4 h\. Lembrete\.$/);
   await passar(5 + L + L * BOTOES.dobraDoAviso - 1);
   assert.equal(c.enviados.length, 2);
   await passar(5 + L + L * BOTOES.dobraDoAviso);
-  assert.equal(c.enviados.length, 3, "o lembrete seguinte dobra");
+  assert.equal(c.enviados.length, 2, "depois do lembrete a pergunta para de tocar o celular");
+  const semTeto = await checarTodos({ pastaDoLog: pasta, agora: em(5 + L + L * BOTOES.dobraDoAviso), ...c, repo: null }, { ...SEM_CARENCIA, tetoAvisosPorPergunta: 9 });
+  assert.equal(semTeto.ciclos[0].enviado, true, "o lembrete seguinte dobra, quando o teto deixa");
   // respondida: sinal de vida trabalhando fecha a pergunta, e nada mais sai
   gravar(pasta, vigia.sinalDeVida({ ciclo: CV, estado: "operaria", intervaloMin: 65, agora: em(5000) }), 5000);
   await passar(5010);

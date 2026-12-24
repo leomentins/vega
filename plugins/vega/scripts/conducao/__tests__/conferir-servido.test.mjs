@@ -145,3 +145,15 @@ test("a conferência é pura: o pior dos dois modelos vale, fora da escada é di
   assert.deepEqual(conferirServido({ pedido, servido: { modelo: "sonnet" }, escada: ESCADA }).divergencia, ["esforco-sem-leitura"]);
   assert.deepEqual(conferirServido({ pedido: { modelo: null, esforco: null }, servido: { modelo: "haiku" }, escada: ESCADA }).divergencia, []);
 });
+
+test("o rótulo do app do Antigravity casa com o id do transcrito, com ou sem versão, e outro modelo não", () => {
+  const escada = { mecanico: { model: "Gemini Hydrogen Medium" }, parecer: { model: "Gemini Helium High" }, critico: { model: "Gemini Helium High" } };
+  const div = (pedido, servido) => conferirServido({ pedido: { modelo: pedido }, servido: { modelo: servido }, escada }).divergencia;
+  assert.deepEqual(div("Gemini Helium High", "gemini-helium-high"), []);
+  assert.deepEqual(div("Gemini Hydrogen Medium", "gemini-4-hydrogen-medium"), []);
+  assert.deepEqual(div("Gemini Helium High", "gemini-4-hydrogen-medium"), ["modelo-abaixo"]);
+  assert.deepEqual(div("Gemini Helium High", "gemini-helium-medium"), ["modelo-diferente"]);
+  assert.deepEqual(div("sonnet", "claude-opus-5-6"), ["modelo-diferente"]);
+  // Id contra id não é rótulo: a versão conta.
+  assert.deepEqual(div("claude-fable-5", "claude-fable-4-5"), ["modelo-diferente"]);
+});
