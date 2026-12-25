@@ -7,8 +7,8 @@
  * não existe, como na estação Windows).
  *
  * O QUE ENTRA. `montarLinha` aceita só as chaves de `CHAVES` (lista fechada): `prompt`, `description`
- * e qualquer outra chave de fora somem. As coordenadas passam por `conferirCoordenadas` (vocabulário
- * fechado) ou viram `null`. A linha guarda modelo, esforço, coordenadas, tokens e desfecho, nunca
+ * e qualquer outra chave de fora somem. As coordenadas passam pelo vocabulário fechado, campo a campo
+ * (`coordenadasDaLinha`). A linha guarda modelo, esforço, coordenadas, tokens e desfecho, nunca
  * texto de pedido (PHI não atravessa a fronteira).
  *
  * O CONTRATO DO DESTINO (no `despachoDoProjeto` do adaptador, ambos opcionais):
@@ -25,7 +25,7 @@ import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { conferirCoordenadas } from "../coordenadas/coordenadas.mjs";
+import { aproveitarCoordenada } from "../coordenadas/coordenadas.mjs";
 
 const ESTE = fileURLToPath(import.meta.url);
 export const TIMEOUT_DO_DESTINO_MS = 1500;
@@ -69,18 +69,19 @@ const JEITOS_DA_ESTACAO = Object.freeze(["orquestrado", "a_mao"]);
 const TIPOS = new Set(["pedido", "servido"]);
 
 /**
- * Coordenadas conferidas pelo vocabulário fechado, ou `null`; nunca texto livre. `especies`: as do
- * projeto (`despachoDoProjeto.especies`); sem elas, uma classe do projeto (`harness/C5`) zera as quatro.
+ * As coordenadas que se aproveitam, campo a campo, pelo vocabulário fechado; nunca texto livre, e `null` se
+ * nenhuma vale. Um campo errado não apaga os outros, e espécie desconhecida vale pelo gênero. `especies`: as
+ * do projeto (`despachoDoProjeto.especies`).
  */
 export function coordenadasDaLinha(escritas, { especies } = {}) {
   if (!escritas || typeof escritas !== "object" || Array.isArray(escritas)) return null;
   const so = {};
-  for (const c of NIVEIS_DE_COORDENADA) if (Object.hasOwn(escritas, c)) so[c] = escritas[c];
-  try {
-    return conferirCoordenadas(so, especies ? { especies } : {}).ok ? so : null;
-  } catch {
-    return null;
+  for (const c of NIVEIS_DE_COORDENADA) {
+    if (!Object.hasOwn(escritas, c)) continue;
+    const r = aproveitarCoordenada(c, escritas[c], { especies });
+    if (r.ok) so[c] = r.valor;
   }
+  return Object.keys(so).length ? so : null;
 }
 
 const escalar = (v) => (typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? v : null);

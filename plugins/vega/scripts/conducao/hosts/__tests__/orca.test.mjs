@@ -26,6 +26,13 @@ const DECLARACAO = path.join(REPO, ".vega", "declaracao.json");
 /** A lista que o projeto declararia; o plugin não nomeia as variáveis de projeto nenhum. */
 const PROJETO = Object.freeze({ marcaSemCofre: "MARCA_SEM_COFRE", variaveisDeProducao: ["BANCO_TOKEN", "BANCO_URL", "BANCO_CHAVE", "DEPLOY_TOKEN"] });
 const verificacao = () => PROJETO;
+/**
+ * Prazo do servidor falso. Sozinho ele sobe em menos de 1 s, mas com a máquina do CI cheia passou de 4 s
+ * e reprovou a main (rodada 51797684192, 25/12/2026). Folga só custa tempo quando ele não sobe.
+ */
+const PRAZO_DO_FALSO_MS = 60_000;
+/** Só para a sessão que não diz o modo: a recusa dela gasta o prazo inteiro. */
+const PRAZO_DA_RECUSA_MS = 15_000;
 const fora = process.platform !== "linux" && "o falso usa shebang e /proc";
 
 /** O corpo do `orca-ide` falso (CommonJS: o arquivo não tem extensão). */
@@ -98,7 +105,7 @@ after(() => {
 });
 
 /** Casa, `orca-ide` falso e árvore de trabalho próprios de um teste. */
-function cena({ cfg = {}, env = {}, preparar = true, config = '{"a":1}\n', sondas } = {}) {
+function cena({ cfg = {}, env = {}, preparar = true, config = '{"a":1}\n', sondas, prazo = PRAZO_DO_FALSO_MS } = {}) {
   const casa = pastaTemporaria("orca-casa-");
   const dir = pastaTemporaria("orca-falso-");
   const bin = path.join(dir, "orca-ide");
@@ -112,7 +119,8 @@ function cena({ cfg = {}, env = {}, preparar = true, config = '{"a":1}\n', sonda
   writeFileSync(settings, config);
   const pasta = pastaTemporaria("orca-arvore-");
   const ambiente = { HOME: casa, PATH: process.env.PATH, SISTOLI_ORCA_BIN: bin, ...env };
-  const host = criarHostOrca({ env: ambiente, prazoDeArranqueMs: 4000, verificacao, ...(sondas ? { sondas } : {}) });
+  const criar = (prazoDeArranqueMs) => criarHostOrca({ env: ambiente, prazoDeArranqueMs, verificacao, ...(sondas ? { sondas } : {}) });
+  const host = criar(prazo);
   const perfil = path.join(casa, ".local", "share", "sistoli", "orca-perfil");
   const c = {
     casa,
@@ -129,7 +137,7 @@ function cena({ cfg = {}, env = {}, preparar = true, config = '{"a":1}\n', sonda
     vivos: (sessao) => processosDoSistema().filter((p) => p.env?.ORCA_USER_DATA_PATH === perfil && (sessao === undefined || p.env.ORCA_AGENT_SESSION_ID === sessao)),
   };
   abertos.push(c);
-  if (preparar) host.preparar();
+  if (preparar) criar(PRAZO_DO_FALSO_MS).preparar();
   ajustarCfg(cfg);
   return c;
 }
@@ -159,7 +167,7 @@ test("o adaptador do Orca recusa abrir sem auto, com escuta fora de 127.0.0.1 ou
   assert.ok(!torto.chamadas().some((x) => x.argv[1] === "launch"), "nada se abre");
 
   for (const permissionMode of ["default", "bypassPermissions", null]) {
-    const c = cena({ cfg: { permissionMode } });
+    const c = cena({ cfg: { permissionMode }, prazo: permissionMode === null ? PRAZO_DA_RECUSA_MS : PRAZO_DO_FALSO_MS });
     assert.throws(() => c.abrir(), { codigo: "sem-auto" }, String(permissionMode));
     assert.equal(c.vivos().filter((p) => p.env.ORCA_AGENT_SESSION_ID).length, 0, "nenhuma conversa fica viva");
   }
@@ -340,7 +348,7 @@ test("a lista de credencial vem da declaração do projeto da pasta, e sem lê-l
   const c = cena();
   const [primeira] = verificacaoDoProjeto(REPO).variaveisDeProducao;
   assert.ok(primeira, "a declaração da fonte lista variáveis de produção");
-  const host = criarHostOrca({ env: c.ambiente, prazoDeArranqueMs: 4000, verificacao: () => verificacaoDoProjeto(REPO) });
+  const host = criarHostOrca({ env: c.ambiente, prazoDeArranqueMs: PRAZO_DO_FALSO_MS, verificacao: () => verificacaoDoProjeto(REPO) });
   ajustarPerfil(c, { agentDefaultEnv: { claude: { [primeira]: "x" } } });
   assert.throws(() => host.abrir({ pedido: "p", pasta: c.pasta, modelo: "opus" }), { codigo: "credencial-de-producao" });
   const quebrado = criarHostOrca({
@@ -406,7 +414,7 @@ test("o adaptador do Orca abre no PC com o Orca desktop, em porta livre, e recus
 
   const livre = desktop();
   const antes = marcas(livre);
-  const hostLivre = criarHostOrca({ env: livre.ambiente, porta: preferida, prazoDeArranqueMs: 4000, verificacao });
+  const hostLivre = criarHostOrca({ env: livre.ambiente, porta: preferida, prazoDeArranqueMs: PRAZO_DO_FALSO_MS, verificacao });
   assert.equal(hostLivre.abrir({ pedido: "p", pasta: livre.pasta, modelo: "opus" }).ferramenta, "orca-ide agent launch");
   assert.deepEqual([portaDoServe(livre), anotada(livre)], [preferida, preferida]);
   assert.deepEqual(marcas(livre), antes, "a configuração fica como estava");
@@ -414,7 +422,7 @@ test("o adaptador do Orca abre no PC com o Orca desktop, em porta livre, e recus
   const ocupante = await escutar(preferida);
   try {
     const c = desktop();
-    const host = criarHostOrca({ env: c.ambiente, porta: preferida, prazoDeArranqueMs: 4000, verificacao });
+    const host = criarHostOrca({ env: c.ambiente, porta: preferida, prazoDeArranqueMs: PRAZO_DO_FALSO_MS, verificacao });
     host.abrir({ pedido: "p", pasta: c.pasta, modelo: "opus" });
     assert.notEqual(portaDoServe(c), preferida);
     assert.ok(portaDoServe(c) > 0);

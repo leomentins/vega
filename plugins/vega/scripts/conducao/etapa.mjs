@@ -58,8 +58,9 @@ export function coordenadasDaEtapa(comando) {
  * mapa) e o `contrato` estruturado. Etapa desconhecida, `--rodada` em etapa
  * sem rodadas, ou rodada fora de 1..teto ⇒ `ErroPlano`.
  */
-export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo, despacho = undefined }) {
+export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo, contexto = undefined, despacho = undefined }) {
   if (!ciclo) throw new ErroPlano("uso", "etapa exige --ciclo <id>");
+  if (contexto !== undefined && !String(contexto).trim()) throw new ErroPlano("contexto-vazio", "o arquivo de --contexto-arquivo está vazio: escreva o contexto ou tire a flag");
   if (!arvore || !path.isAbsolute(arvore)) throw new ErroPlano("uso", "etapa exige a árvore do ciclo (caminho absoluto)");
   // Ciclo declarado sem ramo (`semRamo`): a árvore é a do ramo local da condução, e ciclo-<id> não conta.
   const modo = adaptador.modoDoCiclo(repo, ciclo);
@@ -117,7 +118,9 @@ export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo, despac
       ? [`Antes de empurrar, carimbe o último commit que não seja só prosa do ramo, pela regra do projeto (destino: ${carimbo.destinos}; gravado pelo comando de carimbo do projeto, nunca à mão): sem o carimbo o CI da proposta reprova o gate de revisão. O carimbo é um commit seu, depois do último de código, e vai no mesmo push.`]
       : []),
   ].join("\n");
-  const pedidoCompleto = `${pedido}\n\n${arvoreLinhas}`;
+  // Depois do contrato e da árvore: o porteiro reconhece a etapa pela abertura, e texto antes dela a faria passar por avulsa.
+  const contextoLinhas = contexto === undefined ? "" : `\n\nContexto de quem te criou (não muda o contrato acima):\n${String(contexto).trim()}`;
+  const pedidoCompleto = `${pedido}\n\n${arvoreLinhas}${contextoLinhas}`;
   // O `create_session` recusa pedido que abre com `/`; a forma acima nunca abre, e a guarda prova.
   if (/^\s*\//.test(pedidoCompleto)) throw new ErroPlano("pedido-com-barra", "o pedido da etapa abriria com /");
   return {

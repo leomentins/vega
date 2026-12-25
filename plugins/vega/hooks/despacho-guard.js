@@ -1,33 +1,30 @@
 "use strict";
-// despacho-guard — PreToolUse do corpo da fábrica (VEGA-40 T4, AC-VEGA40-1, AC-VEGA40-7). Recusa o
-// despacho sem modelo ou sem esforço escritos, e a recusa diz o par que a regra do corpo daria
-// (`../scripts/despacho/regra.mjs`, `regraDoDespacho`). Ferramentas: `Agent` (e o nome antigo
+// despacho-guard — PreToolUse do corpo da fábrica. Recusa DUAS coisas (despacho sem modelo e modelo
+// abaixo do piso do perfil) e avisa TRÊS (gênero de coordenada fora da lista, sessão avulsa sem a linha
+// das coordenadas, sessão avulsa sem caminho de volta à mãe). Ferramentas: `Agent` (e o nome antigo
 // `Task`) e `mcp__claude-code-remote__create_session`.
 // nasceu: VEGA-40 T4 — a decisão do `despacho-tier-guard` da Sistoli (decisões 15a/16a/17a/18a do
-// operador, 13/11/2026) sobe ao corpo e ganha o esforço (D-VEGA40-4).
-// sai quando: o host recusar sozinho o despacho sem `model` e sem `effort`.
+// operador, 13/11/2026) sobe ao corpo.
+// mudou: 25/12/2026, D1 = 1a do operador (hotfix `vega-despachos-h2`) — a cobrança de esforço e o modo
+// dela saem; esforço só se escreve quando se quer diferente do que a filha herda. Muda D-VEGA40-4, -8 e -10.
+// sai quando: o host recusar sozinho o despacho sem `model` e o modelo abaixo do piso do perfil.
 //
-// MODELO (a regra de hoje, sem mudança). O modelo sai da CLASSE DA TAREFA, nunca de quem despacha:
-//   - `model` explícito passa sempre, em qualquer direção;
+// MODELO. O modelo sai da CLASSE DA TAREFA, nunca de quem despacha:
+//   - perfil com `model:` no `critico` é piso: `model` menor escrito na chamada recusa (operador, 04/09/2026);
+//   - fora isso, `model` explícito passa em qualquer direção;
 //   - tipo de agente com `model:` próprio no perfil (`<raiz>/.claude/agents/`) passa;
 //   - tipo SEM perfil que herda (general-purpose, Explore, Plan, claude) e `create_session` sem
 //     `model` recusam em qualquer sessão;
 //   - perfil com `model: inherit` e `fork` passam com quem despacha no `critico` ou abaixo, e
 //     recusam acima dele.
 //
-// ESFORÇO (novo). `create_session` e `Agent` sem `effort` recusam com motivo `sem-esforco`; o
-// `fork` fica fora (roda no esforço de quem despacha e ignora `effort`). No host cujo
-// `modelo_por_host.<host>.<tier>.effort` é `null` para o modelo pedido (o nível vai no slug do
-// modelo), o guard cobra só `model`. O host vem de `SISTOLI_HOST` (padrão `claude`),
-// pela `hostAtual` de `conducao/hosts/escolha.mjs`; fora do registro dela, recusa em hard.
+// REPASSE (D-VEGA40-10). `create_session` avulsa cujo prompt não cita `@parent` recebe aviso. O texto da
+// condução (operária, condutora, fechamento, maestra, etapa) é isento, pela marca medida de cada um
+// (`MARCAS_DA_CONDUCAO`). `Agent` fica fora: o subagente devolve ao chamador no mesmo turno.
 //
-// REPASSE (VEGA-40 T19, D-VEGA40-10). `create_session` cujo prompt não traz a cláusula de repasse
-// (`CLAUSULA_DE_REPASSE`: a filha manda à mãe, por `send_message` para `@parent`, toda decisão ou
-// pergunta ao operador que subir, além de pô-la no `result`) sai com motivo `sem-repasse`, no MESMO
-// modo do `sem-esforco`; o aviso traz a cláusula a colar e lembra a mãe de ler o `result` da filha
-// (`list_events`, `kinds: ["result"]`) antes de responder. Isento: o texto da condução (operária,
-// condutora, fechamento, maestra, etapa), pela marca medida de cada um (`MARCAS_DA_CONDUCAO`), que já
-// leva o contrato de aviso. `Agent` fica fora: o subagente devolve ao chamador no mesmo turno.
+// COORDENADAS. Sessão avulsa leva a linha com dois campos, `estrago` e `o_que_toca`; valor de gênero fora da
+// lista avisa com os válidos, e espécie desconhecida vale pelo gênero. Agente com perfil e texto da condução
+// ficam fora.
 //
 // A ENTRADA NÃO SE REESCREVE (hotfix `despacho-sem-updatedinput`, 19/12/2026). O guard nunca devolve
 // `updatedInput`: o modelo em que o despachado nasce e o `despacho_id` vão a quem despacha, por
@@ -43,14 +40,12 @@
 // pasta do modo (`guardas.pastaDoModo`) e a pasta do log; o código do adaptador dá
 // `despachoDoProjeto` (escada por host e tipo por classe). Declaração própria ausente ou
 // ilegível = `adaptador-ausente`: o modelo usa o modo que a casca passou ou, sem casca, o de
-// `lib/modo-do-guarda.js` (`shadow`); o esforço fica em `advisory`; a linha vai ao log.
+// `lib/modo-do-guarda.js` (`shadow`); a linha vai ao log.
 //
-// MODOS. Do modelo: `hard` recusa (exit 2) · `off` cala · outro valor (`soft`, `shadow`) loga
-// `recusaria` e sai 0. Do esforço (vale para `sem-esforco` e `sem-repasse`): `hard` recusa · `off`
-// cala · `advisory` (padrão) avisa por `additionalContext` e sai 0; com os dois motivos, o aviso
-// traz os dois. O `off` do MODELO desliga o hook inteiro, esforço e repasse inclusive (o desligar
-// da casca, `INSTALL-despacho-tier-guard.md`). Das coordenadas: `off` cala · outro valor avisa. A casca da
-// Sistoli (`.claude/hooks/despacho-tier-guard.js`) passa os três e o arquivo do log.
+// MODOS. Do modelo: `hard` recusa (exit 2) · `off` desliga o hook inteiro · outro valor (`soft`, `shadow`)
+// loga `recusaria` e sai 0. Das coordenadas: `off` cala · outro valor avisa. Repasse e troca de modelo só
+// avisam, sem modo. A casca da Sistoli (`.claude/hooks/despacho-tier-guard.js`, só no Cursor) passa os
+// dois e o arquivo do log.
 //
 // FALHA ABERTA só em erro interno, stdin ilegível, tipo desconhecido e modelo de quem despacha
 // ilegível nos casos que dependem dele. Nunca crash. Este módulo é CJS e a regra é ESM: a regra
@@ -144,6 +139,13 @@ function decidir({
       : { acao: "recusa", motivo: "fork-acima-do-critico" };
   }
 
+  // perfil no critico é piso: o modelo menor escrito na chamada não desce
+  if (
+    explicito &&
+    familia(frontmatterModelo) === fc &&
+    ESCADA[familia(inp.model)] < ESCADA[fc]
+  )
+    return { acao: "recusa", motivo: "abaixo-do-piso" };
   if (explicito) return { acao: "passa", motivo: "model-explicito" };
   if (ferramenta === FERRAMENTA_SESSAO)
     return { acao: "recusa", motivo: "sessao-sem-model" };
@@ -163,71 +165,6 @@ function decidir({
     ? { acao: "passa", motivo: "perfil-inherit-ate-critico" }
     : { acao: "recusa", motivo: "perfil-inherit-acima-do-critico" };
 }
-
-/**
- * O nível de esforço da célula está escrito no próprio slug do modelo (`cursor-grok-4.6-medium`,
- * `…-xhigh-fast`)? Aí o modelo já o fixa e o host não tem onde declarar outro: não se cobra.
- */
-function esforcoNoSlug(c) {
-  if (!texto(c.model) || !texto(c.effort)) return false;
-  const nivel = c.effort.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|-)${nivel}(-|$)`).test(c.model.trim());
-}
-
-/** A célula pede `effort` no despacho: tem esforço e ele não vem fixo no slug. */
-function celulaCobraEsforco(c) {
-  return c.effort !== null && c.effort !== undefined && !esforcoNoSlug(c);
-}
-
-/**
- * O host cobra `effort` para este despacho? `false` quando a célula do modelo pedido no mapa do
- * host tem `effort: null` ou traz o nível no slug; sem modelo pedido, ou modelo fora do mapa,
- * cobra se alguma célula real do host pede esforço. Sem mapa (adaptador ausente), cobra.
- */
-function hostCobraEsforco(mapa, modelo) {
-  if (!mapa || typeof mapa !== "object") return true;
-  const celulas = TIERS_REAIS.map((t) => mapa[t]).filter(
-    (c) => c && typeof c === "object",
-  );
-  if (!celulas.length) return true;
-  if (texto(modelo) && !ehInherit(modelo)) {
-    const m = modelo.trim();
-    const fm = familia(m);
-    const casa = celulas.find(
-      (c) =>
-        c.model === m || (fm !== null && familia(c.model) === fm),
-    );
-    if (casa) return celulaCobraEsforco(casa);
-  }
-  return celulas.some(celulaCobraEsforco);
-}
-
-/**
- * Decisão pura do ESFORÇO. Saída: `{ acao: "passa"|"recusa", motivo }`. `fork` fica fora: roda no
- * esforço de quem despacha e ignora `effort`.
- */
-function decidirEsforco({ ferramenta: bruta, input, mapa }) {
-  const ferramenta = normalizar(bruta);
-  if (ferramenta !== FERRAMENTA_AGENT && ferramenta !== FERRAMENTA_SESSAO)
-    return { acao: "passa", motivo: "fora-do-escopo" };
-  const inp = input && typeof input === "object" ? input : {};
-  if (ferramenta === FERRAMENTA_AGENT && inp.subagent_type === "fork")
-    return { acao: "passa", motivo: "fork-sem-esforco-proprio" };
-  if (texto(inp.effort)) return { acao: "passa", motivo: "effort-explicito" };
-  if (!hostCobraEsforco(mapa, inp.model))
-    return { acao: "passa", motivo: "host-sem-esforco-no-modelo" };
-  return { acao: "recusa", motivo: "sem-esforco" };
-}
-
-/**
- * REPASSE (VEGA-40 T19, D-VEGA40-10). A cláusula que a sessão filha de uma sessão avulsa leva no
- * prompt: sem ela, a filha sobe a decisão só no próprio `result`, e a mãe responde ao operador sem
- * a ler. O guard a cobra só no `create_session` (o `Agent` devolve ao chamador no mesmo turno).
- */
-const CLAUSULA_DE_REPASSE =
-  "[repasse] Toda decisão ou pergunta ao operador que subir nesta sessão vai também à sessão que te criou: " +
-  '`send_message` com `session_id` = `"@parent"` e o bloco verbatim, além de ficar no teu `result`; ' +
-  "depois de mandar, pare e espere a resposta por mensagem.";
 
 /**
  * As marcas dos textos com que a condução cria sessão, medidas no `conducao.mjs` e nos módulos
@@ -251,8 +188,6 @@ const MARCAS_DA_CONDUCAO = Object.freeze([
   { papel: "etapa", re: /^Rode o \S+ do \S+(?:, rodada \d+ de \d+)?\.\n\nContrato de retorno \(a sessão que te criou é @parent; fale com ela por send_message\):\n/ },
 ]);
 
-const semEspacos = (s) => s.replace(/\s+/g, " ").trim();
-
 /** O papel da condução cujo texto o prompt é, ou `null`. */
 function papelDaConducao(prompt) {
   if (typeof prompt !== "string") return null;
@@ -262,33 +197,22 @@ function papelDaConducao(prompt) {
 }
 
 /**
- * Decisão pura do REPASSE. Saída: `{ acao: "passa"|"recusa", motivo }`. Só `create_session`:
- * prompt com a cláusula (espaços normalizados) ou com a marca de um texto da condução passa.
+ * Decisão pura do REPASSE. Saída: `{ acao: "passa"|"avisa", motivo }`. Só `create_session`: passa o
+ * prompt com a marca de um texto da condução ou que cita `@parent`.
  */
 function decidirRepasse({ ferramenta: bruta, input }) {
-  const ferramenta = normalizar(bruta);
-  if (ferramenta !== FERRAMENTA_SESSAO)
+  if (normalizar(bruta) !== FERRAMENTA_SESSAO)
     return { acao: "passa", motivo: "fora-do-escopo" };
-  const inp = input && typeof input === "object" ? input : {};
-  const p = typeof inp.prompt === "string" ? inp.prompt : "";
-  if (semEspacos(p).includes(semEspacos(CLAUSULA_DE_REPASSE)))
-    return { acao: "passa", motivo: "clausula-no-prompt" };
+  const p = input && typeof input.prompt === "string" ? input.prompt : "";
   const papel = papelDaConducao(p);
   if (papel) return { acao: "passa", motivo: `texto-da-conducao:${papel}` };
-  return { acao: "recusa", motivo: "sem-repasse" };
+  if (p.includes("@parent")) return { acao: "passa", motivo: "volta-a-mae" };
+  return { acao: "avisa", motivo: "sem-repasse" };
 }
 
-/** Texto do repasse que falta: recusa (`hard`) ou aviso (`advisory`). */
-function mensagemDeRepasse({ recusa }) {
-  return (
-    `DESPACHO-REPASSE ${recusa ? "recusa" : "aviso (não recusa nesta rodada)"} — sem-repasse: o prompt da sessão nova ` +
-    "não traz a cláusula de repasse (AC-VEGA40-1, D-VEGA40-10). Sem ela, a filha sobe a decisão só no próprio `result` " +
-    "e ninguém avisa o operador. Cole no prompt, verbatim:\n" +
-    `  ${CLAUSULA_DE_REPASSE}\n` +
-    "E você, a mãe: antes de responder ao operador sobre o que a filha fez, leia o `result` dela " +
-    '(`list_events` com `kinds: ["result"]`) e traga a ele toda decisão que ela subiu.'
-  );
-}
+const AVISO_DE_REPASSE =
+  "DESPACHO-REPASSE aviso — o pedido não diz como a filha te responde. Mande a ela: " +
+  "`send_message` a `@parent` com o resultado e toda decisão ou pergunta ao operador.";
 
 /** Tier de despacho do modelo no host claude: mecanico · parecer · critico · acima do critico. */
 function tierDoModelo(modelo, tiers = TIERS_PADRAO) {
@@ -314,7 +238,7 @@ function resumoDeTier(tiers = TIERS_PADRAO) {
     (f) => ESCADA[f] > ESCADA[familia(tiers.critico) || TIERS_PADRAO.critico],
   );
   return [
-    `  mecanico = ${tiers.mecanico}: retorno é enum ou formato fixo; não julga estado externo`,
+    `  mecanico = ${tiers.mecanico}: só retorno enum ou formato fixo; não julga nem escreve`,
     `  parecer  = ${tiers.parecer}: lê e devolve, e escreve o que é mecânico (código pequeno, lote, texto não normativo)`,
     `  critico  = ${tiers.critico}: os 4 gatilhos (DROP/RLS, auth, PHI/repasse, prosa normativa), julgamento sobre estado externo, decisão`,
     `  acima do critico (${acima.join(", ") || "nenhum"}): só declarado, com o motivo dito na mensagem do disparo`,
@@ -351,6 +275,8 @@ function mensagem(d, { ferramenta, sessaoModelo, tipo, tiers, par }) {
       ? "a sessão nova"
       : `o subagente (${tipo || "general-purpose"})`;
   const herdaria = sessaoModelo || "o modelo de quem despacha";
+  if (d.motivo === "abaixo-do-piso")
+    return `DESPACHO-TIER-GUARD recusa — ${alvo} tem piso ${tiers.critico} no perfil. Refaça sem \`model\`.`;
   let porque;
   if (d.motivo === "fork-ignora-model")
     porque = `${alvo} é fork: ignora \`model\` e roda sempre em ${herdaria}. Para outro modelo, use um tipo de agente com \`model\`; para ficar neste, declare \`model\` igual ao da sessão.`;
@@ -366,21 +292,7 @@ function mensagem(d, { ferramenta, sessaoModelo, tipo, tiers, par }) {
     `Classe → tier → modelo no host claude (régua única: tiers.regua em .claude/state/host-parity-baseline.json · /matriz-canonica §Eixo de tier):\n` +
     resumoDeTier(tiers) +
     "\nEscrever não sobe a critico sozinho; trabalho misto com parte mecânica maior se divide (D19a)." +
-    "\nSubir ou descer declarado vale sempre; o que não vale é modelo por omissão." +
-    linhaDoPar(par)
-  );
-}
-
-/** Texto do esforço que falta: recusa (`hard`) ou aviso (`advisory`). */
-function mensagemDeEsforco({ ferramenta, tipo, par, recusa }) {
-  const alvo =
-    ferramenta === FERRAMENTA_SESSAO
-      ? "a sessão nova"
-      : `o subagente (${tipo || "general-purpose"})`;
-  return (
-    `DESPACHO-ESFORCO ${recusa ? "recusa" : "aviso (não recusa nesta rodada)"} — ${alvo} ` +
-    "nasceria sem `effort` declarado (herdaria o esforço de quem despacha). Declare `effort` junto de `model`, " +
-    "pelo papel, pelas coordenadas e pela tentativa (AC-VEGA40-1)." +
+    "\nSubir declarado vale sempre; descer, só até o piso do perfil." +
     linhaDoPar(par)
   );
 }
@@ -453,7 +365,7 @@ function coordenadasDoPrompt(input) {
   const m = COORDENADAS_RE.exec(p);
   if (!m) return null;
   const saida = {};
-  for (const parte of m[1].split("·")) {
+  for (const parte of m[1].split(/[·,]/)) {
     const kv = /^\s*([a-z_]+)\s*=\s*(\S+)\s*$/.exec(parte.replace(/`/g, ""));
     if (kv) saida[kv[1]] = kv[2];
   }
@@ -467,20 +379,51 @@ function tentativaDoPrompt(input) {
   return m ? Number(m[1]) : 1;
 }
 
-/** Aviso do despacho sem a linha das coordenadas; `null` fora do escopo ou com a linha. */
-function avisoDeCoordenadas({ ferramenta: bruta, input }) {
+/** As duas coordenadas que a régua lê no despacho à mão. */
+const COORDENADAS_DA_REGUA = ["estrago", "o_que_toca"];
+
+/** As coordenadas da régua, campo a campo: espécie desconhecida vale pelo gênero; gênero ruim vira motivo. */
+async function lerCoordenadasDaMao(escritas, especies) {
+  const { aproveitarCoordenada } = await import(
+    path.join(PASTA_DO_NUCLEO, "coordenadas", "coordenadas.mjs")
+  );
+  const coordenadas = {};
+  const motivos = [];
+  for (const c of COORDENADAS_DA_REGUA) {
+    const r = aproveitarCoordenada(c, escritas[c], { especies });
+    if (r.ok) coordenadas[c] = r.valor;
+    else motivos.push(r.motivo);
+  }
+  return { coordenadas, motivos };
+}
+
+/**
+ * Aviso das coordenadas do despacho à mão: sessão sem a linha, ou gênero fora da lista (o motivo traz os
+ * válidos). `null` para agente com perfil, texto da condução e subagente sem a linha.
+ */
+async function avisoDeCoordenadas({ ferramenta: bruta, input, temPerfil, especies }) {
   const ferramenta = normalizar(bruta);
   if (ferramenta !== FERRAMENTA_AGENT && ferramenta !== FERRAMENTA_SESSAO)
     return null;
-  if (temCoordenadas(input)) return null;
-  const alvo =
-    ferramenta === FERRAMENTA_SESSAO ? "a sessão nova" : "o subagente";
-  return (
-    `DESPACHO-COORDENADAS aviso (não recusa) — o prompt para ${alvo} não traz a linha \`Coordenadas:\` ` +
-    "(AC-VEGA39-2). O despacho passou. No próximo, escreva no prompt: " +
-    "`Coordenadas: estrago=<gênero/espécie> · etapa=<…> · quem_decide=<…> · o_que_toca=<…>` " +
-    "(níveis em `.claude/skills/vega/scripts/coordenadas/coordenadas.mjs`; numa task de plano, as do bullet `**Coordenadas:**` dela)."
+  if (temPerfil || papelDaConducao(input && input.prompt)) return null;
+  if (!temCoordenadas(input))
+    return ferramenta === FERRAMENTA_SESSAO
+      ? {
+          motivo: "sem-coordenadas",
+          texto:
+            "DESPACHO-COORDENADAS aviso — falta a linha `Coordenadas: estrago=<gênero> · o_que_toca=<gênero>`.",
+        }
+      : null;
+  const { motivos } = await lerCoordenadasDaMao(
+    coordenadasDoPrompt(input) || {},
+    especies,
   );
+  return motivos.length
+    ? {
+        motivo: "coordenada-invalida",
+        texto: `DESPACHO-COORDENADAS aviso — ${motivos.join("; ")}.`,
+      }
+    : null;
 }
 
 // ── leitura (impura) ──────────────────────────────────────────────────────────────────────────
@@ -617,22 +560,25 @@ const PASTA_DO_NUCLEO = path.join(__dirname, "..", "scripts");
  * núcleo (o repo não tem a sua) conta como ausente: a página e a escada dela são de outro projeto.
  */
 async function lerProjeto(raiz, env) {
+  // código do adaptador quebrado não apaga o modo: ele sai da declaração, que se leu
+  let declarado = false;
   try {
     const ad = await import(
       path.join(PASTA_DO_NUCLEO, "conducao", "adaptador.mjs")
     );
     const decl = ad.lerAdaptador(raiz, { env });
     if (decl.origem !== "repo")
-      return { ok: false, erro: "o repositório não tem declaração própria" };
+      return { ok: false, declarado, erro: "o repositório não tem declaração própria" };
+    declarado = true;
     let despacho = null;
     if (typeof decl.codigo === "string" && decl.codigo.endsWith(".mjs")) {
       const arq = path.join(raiz, ad.pastaDoAdaptador(raiz), decl.codigo);
       const mod = await import(arq);
       despacho = mod.despachoDoProjeto || null;
     }
-    return { ok: true, pastaDoLog: decl.pastaDoLog, despacho, erro: null };
+    return { ok: true, declarado, projeto: decl.projeto, pastaDoLog: decl.pastaDoLog, despacho, erro: null };
   } catch (e) {
-    return { ok: false, erro: String((e && e.message) || e).slice(0, 300) };
+    return { ok: false, declarado, erro: String((e && e.message) || e).slice(0, 300) };
   }
 }
 
@@ -640,13 +586,18 @@ async function lerProjeto(raiz, env) {
 async function parDaRegra({ ferramenta, input, host, despacho }) {
   if (!despacho || typeof despacho.escadaDoHost !== "function")
     return { erro: "sem o adaptador do projeto (despachoDoProjeto)" };
-  const coordenadas = coordenadasDoPrompt(input);
-  if (!coordenadas || !coordenadas.estrago)
+  const escritas = coordenadasDoPrompt(input);
+  if (!escritas || !escritas.estrago)
     return {
       erro: "o prompt não traz a linha `Coordenadas:` com o estrago",
     };
   const papel = ferramenta === FERRAMENTA_SESSAO ? "executor" : "subagente";
   try {
+    const { coordenadas, motivos } = await lerCoordenadasDaMao(
+      escritas,
+      despacho.especies,
+    );
+    if (!coordenadas.estrago) return { erro: motivos.join("; ") };
     const { regraDoDespacho } = await import(
       path.join(PASTA_DO_NUCLEO, "despacho", "regra.mjs")
     );
@@ -675,28 +626,22 @@ function modoDoAdaptador(nome, raiz, env) {
   }
 }
 
-/** Os três modos: os que a casca passou, senão os do adaptador, senão os padrões. */
-function resolverModos(recebidos, raiz, env, adaptadorOk) {
+/** Os dois modos: os que a casca passou, senão os do adaptador, senão os padrões. */
+function resolverModos(recebidos, raiz, env, declarado) {
   const r = recebidos || {};
   const lido = (nome) =>
-    adaptadorOk ? modoDoAdaptador(nome, raiz, env) : null;
+    declarado ? modoDoAdaptador(nome, raiz, env) : null;
   let modelo = r.modelo;
   if (!modelo) {
     const m = lido("despacho-tier-guard");
     modelo = (m && m.valor) || "shadow";
   }
-  let esforco = r.esforco;
-  if (!esforco) {
-    const m = lido("despacho-esforco");
-    esforco = m && m.lido !== "sem-campo" && m.lido !== "ausente" ? m.valor : "advisory";
-  }
-  esforco = esforco === "hard" || esforco === "off" ? esforco : "advisory";
   let coordenadas = r.coordenadas;
   if (!coordenadas) {
     const m = lido("despacho-coordenadas");
     coordenadas = m && m.valor === "off" ? "off" : "advisory";
   }
-  return { modelo, esforco, coordenadas };
+  return { modelo, coordenadas };
 }
 
 function gravar(arquivo, evento) {
@@ -714,7 +659,7 @@ function gravar(arquivo, evento) {
 /**
  * Corre o guard sobre o payload cru. Devolve `{ code, stdout, stderr }`.
  * opcoes: `env` · `raiz` (do projeto; padrão `CLAUDE_PROJECT_DIR` ou cwd) · `modos`
- * (`{ modelo, esforco, coordenadas }`, da casca) · `arquivoDoLog` · `tiers` (da casca).
+ * (`{ modelo, coordenadas }`, da casca) · `arquivoDoLog` · `tiers` (da casca).
  */
 async function executar(bruto, opcoes = {}) {
   const env = opcoes.env || process.env;
@@ -749,7 +694,7 @@ async function executar(bruto, opcoes = {}) {
       raiz: path.basename(raiz),
       erro: projeto.erro,
     });
-  const modos = resolverModos(opcoes.modos, raiz, env, projeto.ok);
+  const modos = resolverModos(opcoes.modos, raiz, env, projeto.declarado);
   if (modos.modelo === "off") return saida;
 
   // Onde este processo roda (VEGA-43 T16): só escolhe a escada de modelo; para onde a task abre é da declaração.
@@ -806,13 +751,10 @@ async function executar(bruto, opcoes = {}) {
     frontmatterModelo,
     criticoModelo: tiers.critico,
   });
-  const e = decidirEsforco({ ferramenta, input, mapa });
   const recusaModelo = d.acao === "recusa";
-  const recusaEsforco = e.acao === "recusa" && modos.esforco !== "off";
-  const par =
-    recusaModelo || recusaEsforco
-      ? await parDaRegra({ ferramenta, input, host, despacho: projeto.despacho })
-      : null;
+  const par = recusaModelo
+    ? await parDaRegra({ ferramenta, input, host, despacho: projeto.despacho })
+    : null;
 
   const registro = {
     acao: d.acao,
@@ -828,61 +770,23 @@ async function executar(bruto, opcoes = {}) {
     ...(tiersOk ? {} : { tiers_fonte: "padrao" }),
   };
   const r = { ferramenta, sessaoModelo, tipo, tiers, par };
-  const erros = [];
   if (recusaModelo) {
     const bloqueia = modos.modelo === "hard";
     log({ ...registro, acao: bloqueia ? "recusou" : "recusaria" });
-    if (bloqueia) erros.push(mensagem(d, r));
+    if (bloqueia) {
+      saida.code = 2;
+      saida.stderr = mensagem(d, r) + "\n";
+      return saida;
+    }
   } else if (d.acao === "indeterminado" || !tiersOk) log(registro);
 
-  let avisoEsforco = null;
-  if (recusaEsforco) {
-    const bloqueia = modos.esforco === "hard";
-    log({
-      acao: bloqueia ? "recusou" : "avisou",
-      motivo: e.motivo,
-      modo: modos.esforco,
-      ferramenta,
-      tipo,
-      host,
-      ...(par && !par.erro
-        ? { par_modelo: par.modelo, par_esforco: par.esforco }
-        : {}),
-    });
-    const msg = mensagemDeEsforco({
-      ferramenta,
-      tipo,
-      par: recusaModelo && erros.length ? null : par,
-      recusa: bloqueia,
-    });
-    if (bloqueia) erros.push(msg);
-    else avisoEsforco = msg;
-  }
-
-  // o repasse divide o modo do esforço (D-VEGA40-10): mesmo `advisory`, mesmo `hard`, mesmo `off`
   const rp = decidirRepasse({ ferramenta, input });
-  let avisoRepasse = null;
+  const avisoRepasse = rp.acao === "avisa" ? AVISO_DE_REPASSE : null;
+  if (avisoRepasse)
+    log({ acao: "avisou", motivo: rp.motivo, ferramenta, host });
   // a isenção pela marca vai ao log: é o denominador que mostra marca que isenta demais
-  if (rp.motivo.startsWith("texto-da-conducao:") && modos.esforco !== "off")
-    log({ acao: "isentou", motivo: rp.motivo, modo: modos.esforco, ferramenta, host });
-  if (rp.acao === "recusa" && modos.esforco !== "off") {
-    const bloqueia = modos.esforco === "hard";
-    log({
-      acao: bloqueia ? "recusou" : "avisou",
-      motivo: rp.motivo,
-      modo: modos.esforco,
-      ferramenta,
-      host,
-    });
-    const msg = mensagemDeRepasse({ recusa: bloqueia });
-    if (bloqueia) erros.push(msg);
-    else avisoRepasse = msg;
-  }
-  if (erros.length) {
-    saida.code = 2;
-    saida.stderr = erros.join("\n\n") + "\n";
-    return saida;
-  }
+  else if (rp.motivo.startsWith("texto-da-conducao:"))
+    log({ acao: "isentou", motivo: rp.motivo, ferramenta, host });
 
   // passou: quem despacha lê, no próprio contexto, o modelo em que o despachado nasce e o id do
   // despacho; a entrada segue intocada (sem `updatedInput`, ver `linhaDeNascimento`)
@@ -893,15 +797,30 @@ async function executar(bruto, opcoes = {}) {
     frontmatterModelo,
   });
   const despachoId = crypto.randomUUID();
-  const notaDeNascimento = linhaDeNascimento(nasce, tiers, despachoId);
+  // o modelo escrito já diz onde a filha nasce; a nota só serve à omissão e ao `inherit`
+  const notaDeNascimento =
+    texto(input.model) && !ehInherit(input.model)
+      ? null
+      : linhaDeNascimento(nasce, tiers, despachoId);
   const avisoCoord =
     modos.coordenadas === "off"
       ? null
-      : avisoDeCoordenadas({ ferramenta, input });
+      : await avisoDeCoordenadas({
+          ferramenta,
+          input,
+          temPerfil:
+            ferramenta === FERRAMENTA_AGENT &&
+            frontmatterModelo !== SEM_PERFIL,
+          especies: projeto.despacho && projeto.despacho.especies,
+        }).catch((e) => {
+          // aviso que não se calcula não pode virar recusa por erro interno
+          log({ acao: "coordenadas-ilegiveis", erro: String((e && e.message) || e).slice(0, 300) });
+          return null;
+        });
   if (avisoCoord)
     log({
       acao: "avisou",
-      motivo: "sem-coordenadas",
+      motivo: avisoCoord.motivo,
       modo: "advisory",
       ferramenta,
       tipo,
@@ -909,28 +828,25 @@ async function executar(bruto, opcoes = {}) {
   // A pergunta da troca de modelo (calibração no topo do esforço, D-VEGA40-14) não se perde no despacho:
   // o guard a avisa a quem despacha, que a abre pelo `pergunta/comando.mjs abrir`. Só avisa; nunca recusa.
   let avisoModelo = null;
-  if (modos.esforco !== "off") {
-    const doPar =
-      par ??
-      (projeto.ok && projeto.despacho
-        ? await parDaRegra({ ferramenta, input, host, despacho: projeto.despacho })
-        : null);
-    if (doPar && doPar.pergunta) {
-      avisoModelo = avisoDaPerguntaDeModelo(doPar.pergunta);
-      log({
-        acao: "avisou",
-        motivo: "pergunta-de-troca-de-modelo",
-        modo: "advisory",
-        ferramenta,
-        tipo,
-        host,
-      });
-    }
+  const doPar =
+    par ??
+    (projeto.ok && projeto.despacho
+      ? await parDaRegra({ ferramenta, input, host, despacho: projeto.despacho })
+      : null);
+  if (doPar && doPar.pergunta) {
+    avisoModelo = avisoDaPerguntaDeModelo(doPar.pergunta);
+    log({
+      acao: "avisou",
+      motivo: "pergunta-de-troca-de-modelo",
+      modo: "advisory",
+      ferramenta,
+      tipo,
+      host,
+    });
   }
   const contexto = [
-    avisoEsforco,
     avisoRepasse,
-    avisoCoord,
+    avisoCoord && avisoCoord.texto,
     avisoModelo,
     notaDeNascimento,
   ]
@@ -962,6 +878,8 @@ async function executar(bruto, opcoes = {}) {
       ferramenta === FERRAMENTA_SESSAO ? tentativaDoPrompt(input) : null,
   };
   saida.raiz = raiz;
+  saida.projeto = projeto.projeto || path.basename(raiz);
+  saida.especies = projeto.despacho && projeto.despacho.especies;
   saida.arquivoDoLog = arquivoDoLog;
   return saida;
 }
@@ -1003,7 +921,7 @@ const PRAZO_DO_DESTINO_MS = 1500;
 /**
  * Grava a linha pelo `linha.mjs --stdin`, síncrono e com prazo: o hook sai logo depois, e um
  * `import()` morreria no `exit`. Falha ou demora do destino vira `linha-perdida` no log (só o
- * `despacho_id` e o motivo, nunca o stderr nem a linha) e nunca muda o código de saída.
+ * `despacho_id` e o motivo, nunca o stderr nem a linha) e nunca muda o código de saída. Devolve se gravou.
  */
 function gravarLinhaDoDespacho(linha, raiz, env, arquivoDoLog) {
   try {
@@ -1014,6 +932,7 @@ function gravarLinhaDoDespacho(linha, raiz, env, arquivoDoLog) {
       env,
       stdio: ["pipe", "ignore", "ignore"],
     });
+    return true;
   } catch (e) {
     const motivo =
       e && e.code === "ETIMEDOUT"
@@ -1026,6 +945,23 @@ function gravarLinhaDoDespacho(linha, raiz, env, arquivoDoLog) {
       despacho_id: linha.despacho_id,
       motivo,
     });
+    return false;
+  }
+}
+
+/**
+ * A linha que o destino perdeu fica no arquivo local do corpo (`arquivoPadrao`), montada pela lista fechada.
+ * Medido em 25/12/2026: a perda vem de rajada com a máquina cheia, não do registro em dobro. É evidência
+ * para conferência: nada a reenvia ao destino, e quem a lê é o `custo-por-entrega.mjs --linhas <arquivo>`.
+ */
+async function guardarLinhaPerdida({ linha, projeto, especies, arquivoDoLog }, env) {
+  try {
+    const { destinoPadrao, jeitoDaEstacao, montarLinha } = await import(LINHA_DO_DESPACHO);
+    destinoPadrao({ projeto, env }).gravar(
+      montarLinha({ ...linha, jeito: jeitoDaEstacao() }, { especies }),
+    );
+  } catch (e) {
+    gravar(arquivoDoLog, { acao: "linha-nao-guardada", despacho_id: linha.despacho_id, erro: String((e && e.message) || e).slice(0, 300) });
   }
 }
 
@@ -1049,18 +985,14 @@ function rodarComoHook(opcoes = {}) {
   process.stdin.on("error", () => process.exit(0));
   process.stdin.on("end", () => {
     executar(bruto, opcoes)
-      .then((s) => {
+      .then(async (s) => {
         if (s.stderr) process.stderr.write(s.stderr);
         // writeSync: no Windows o pipe do stdout é assíncrono e o exit cortaria o JSON
         if (s.stdout) fs.writeSync(1, s.stdout);
         if (s.linha) {
           const env = opcoes.env || process.env;
-          gravarLinhaDoDespacho(
-            s.linha,
-            s.raiz,
-            env,
-            s.arquivoDoLog,
-          );
+          if (!gravarLinhaDoDespacho(s.linha, s.raiz, env, s.arquivoDoLog))
+            await guardarLinhaPerdida(s, env);
         }
         process.exit(s.code);
       })
@@ -1082,13 +1014,9 @@ function rodarComoHook(opcoes = {}) {
 module.exports = {
   decidir,
   nonceDoInput,
-  decidirEsforco,
   decidirRepasse,
   papelDaConducao,
-  mensagemDeRepasse,
-  CLAUSULA_DE_REPASSE,
   MARCAS_DA_CONDUCAO,
-  hostCobraEsforco,
   familia,
   tierDoModelo,
   executorDoModelo,
@@ -1100,7 +1028,6 @@ module.exports = {
   ultimoModelo,
   modeloDeQuemDespacha,
   mensagem,
-  mensagemDeEsforco,
   temCoordenadas,
   coordenadasDoPrompt,
   tentativaDoPrompt,

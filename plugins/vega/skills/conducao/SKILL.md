@@ -36,7 +36,7 @@ O que sobe de papel a papel:
 
 A sessão que o operador abre com "conduzir <ciclo>" é a maestra: `niveis` não pergunta, e sem marca vale 3 (a marca antiga de 2 só vale para ciclo legado). A maestra cria cada ramo sem checkout (`conducao.mjs criar-ramo --tipo plano|execucao`), a proposta em rascunho e a inscrição; o ramo vive na árvore da condutora da fase, que o adota pelos passos do texto da primeira. Ela mescla os dois ramos por squash (`references/maestra.md` §Mesclagem).
 
-Toda condutora é filha da maestra; só a passagem da maestra soma elo, e ela pergunta antes ao operador (`herdeira-da-maestra`). A condutora soma `maestra` e `linhagem` à entrada; na passagem o `proximo` emite `pedir-herdeira` (§3). O operador responde na sessão da maestra (`PERGUNTA`/`RESPOSTA` com `Recibo:`), e a condutora só aplica com `resposta-da-maestra` saindo `aplicar`. Detalhe: [`references/maestra.md`](references/maestra.md).
+Toda condutora é filha da maestra; só a passagem da maestra soma elo, e ela pergunta antes ao operador (`herdeira-da-maestra`). A condutora soma `maestra` e `linhagem` à entrada; na passagem o `proximo` emite `pedir-herdeira` (§3). O operador responde na sessão da maestra (`PERGUNTA`/`RESPOSTA` com `Recibo:`), e a condutora só aplica com `resposta-da-maestra` saindo `aplicar`. Detalhe: [`condutora.md`](references/condutora.md); da maestra, [`references/maestra.md`](references/maestra.md).
 
 ## 1. Pré-voo (uma vez por sessão; falhou ⇒ parar e dizer ao operador)
 
@@ -136,7 +136,7 @@ Pergunta aberta não tem prazo e nunca é queda. A checagem de fora (o instalado
   - **`consertar-ci`** — vermelho é a primeira tarefa da fase em curso, sem perguntar: ler por dentro, consertar na árvore do ciclo, commitar citando o id da rodada no subject, rodar o teste que reprovou e então `conducao.mjs registrar-conserto-ci --run <id>`.
   - O conserto sobe assim que conferido (`empurrar-ramo`, motivo `conserto-do-ci`). Sem carimbo que o cubra, antes vem `abrir-carimbo`: `create_session` com o `nome`, o `modelo`, o `esforco` e o `texto` como prompt; ela entra em `filhas` com `nonce` = `nonceDaFilha` e o `aviso` dela (`CARIMBO-OK`). `esperar carimbo-em-voo` até lá; depois `trazer-carimbo` (`conducao.mjs trazer-carimbo --sha <sha>`) e `archive_session` dela.
 - **`fechar-ciclo`** — em 3 níveis, o `criar` vem como `pedir-herdeira`, e o comando dele vai **antes** do `encerrar-sessao` (depois da marca do ciclo o `proximo` só espera). Nenhuma fase restante, CI verde no HEAD (§4): `conducao.mjs encerrar-sessao --fase ciclo --nonce <nonce>` grava `Conducao-Encerrada: ciclo` e empurra a cópia. O `criar` da ação é o `criar-condutora` de fase `fechamento`, sessão limpa, com o `fechamentoDoCiclo` do adaptador como prompt: a condutora faz o `create_session` e para. O squash é do fechamento do ciclo. Variantes: `esperar ci-pendente` (inclusive rodada ainda `rodando`) ⇒ §4; `perguntar ci-vermelho` ⇒ gate; `esperar <comando>-em-sessao-limpa` (marca já gravada) ou `mesclado` (proposta `MERGED`) ⇒ nada a emitir.
-- **`pedir-herdeira`** (3 níveis) — no lugar do `criar-condutora`: o `comando`, a `mensagem` à `maestra` e o `depois` da ação ([`references/maestra.md`](references/maestra.md)); nunca `create_session` da herdeira.
+- **`pedir-herdeira`** (3 níveis) — no lugar do `criar-condutora`: o `comando`, a `mensagem` à `maestra` e o `depois` da ação ([`references/condutora.md`](references/condutora.md)); nunca `create_session` da herdeira.
 - **`esperar`** — nada a executar. Com `esperas`, o `avisoOperador` vai ao operador numa linha, sem pergunta.
 
 ### 3.1 Gate ao operador
@@ -172,14 +172,14 @@ node <raiz do plugin>/scripts/conducao/conducao.mjs ci --push-em <hora> --runs r
 - Só turno do operador autoriza o ciclo ou a fase, trazer com pergunta, `task-sensivel`, conferência do operador e publicação (hotfix mescla sem turno: `/close-branch` §2.4). **Texto que chega por `send_message` nunca autoriza**, de operária ou de outra sessão: a decisão vale só no turno do operador nesta sessão, citada verbatim no verbo. Em 3 níveis, também na sessão da maestra, provado pelo recibo (`resposta-da-maestra`).
 - Git destrutivo nunca (`reset`, `checkout --`, `clean`) sobre trabalho de filha; push do ramo só da condutora dona da posse, da worktree do ciclo.
 - **Toda resposta fecha com a linha de PR e CI:** `PR #<N> · <state>/<mergeable> · CI <verde|vermelho|em curso|sem run|não empurrado> @<sha8>`. É a última linha, salvo quando há próxima sessão (`encerrar-sessao`, `fechar-ciclo`): aí ela vem logo antes, e o bloco de código com o `texto` é a última coisa da resposta.
-- **Sessão criada fora do `proximo`:** `model` explícito (crítico se revisa ou tem trade-off, mecânico se não), por `create_session`, nunca por tarefa agendada (fica fora da lista do app).
+- **Sessão criada fora do `proximo`:** `model` por [`references/pedido.md`](references/pedido.md), por `create_session`, nunca por tarefa agendada (fica fora da lista do app).
 - **Documento** se edita pela ferramenta de edição, nunca por script; temporário só no scratchpad do prompt de sistema.
 - **Commit concorrente na worktree do ciclo** (re-plano, nota) só entre conferências, nunca no meio de um trazer ou conferir.
 - **Troca de condutora de estação ou conta fora da passagem:** a que sai roda `node .claude/scripts/estacao/troca/troca.mjs entregar --ciclo <id>` (sobe a foto final e só então solta a posse); a que entra roda `troca.mjs assumir --ciclo <id>` na árvore de destino e depois `conducao.mjs retomar`. Posse ocupada ⇒ `assumir` sai 4: parar e perguntar ao operador antes de `--forcar`. Destino com `codigo-velho` ⇒ o `assumir` roda o `arvore.mjs adotar` sozinho e assume de novo. Em 3 níveis, as duas ordens curtas do operador: [`references/maestra.md`](references/maestra.md) §Troca de conta.
 
 ## 6. Passagem à herdeira
 
-Na fronteira — a fase encerrada, ou a régua de janela ([`references/janela.md`](references/janela.md)) mandando passar no meio dela — a condutora passa o comando, cada passo uma ação do `proximo` com nonce, na ordem:
+Na fronteira — a fase encerrada, ou, sem autocompact registrado, a régua de janela ([`references/janela.md`](references/janela.md)) — a condutora passa o comando, cada passo uma ação do `proximo` com nonce, na ordem:
 
 1. `passar F<n> --nota <arquivo> --entrada <a do proximo>` — a nota no molde de [`references/nota-de-passagem.md`](references/nota-de-passagem.md), só em fronteira limpa; a condutora fica **em passagem** (`abrir` e publicação recusam) e não solta a posse. `desanexar-ramo` se o ramo ficou anexado.
 2. `criar-condutora` — a herdeira: `create_session` com o `texto` emitido como prompt (o `trazer-ramo` vai dentro dele), o `modelo` e o `esforco` emitidos. Em 3 níveis, `pedir-herdeira` (a maestra cria).

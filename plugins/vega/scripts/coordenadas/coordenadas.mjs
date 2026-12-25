@@ -98,6 +98,19 @@ export function conferirCoordenada(coordenada, escrita, opcoes = {}) {
 }
 
 /**
+ * O que se aproveita de uma coordenada escrita à mão: ela inteira, ou só o gênero quando a espécie não
+ * existe. Gênero fora da lista não se aproveita, e o motivo traz os válidos. A task de plano não passa por
+ * aqui: lá a espécie desconhecida segue recusada (`conferirCoordenada`).
+ * @returns {{ ok: true, valor: string } | { ok: false, motivo: string }}
+ */
+export function aproveitarCoordenada(coordenada, escrita, opcoes = {}) {
+  if (conferirCoordenada(coordenada, escrita, opcoes).ok) return { ok: true, valor: escrita };
+  const genero = typeof escrita === "string" ? escrita.split(SEPARADOR)[0] : escrita;
+  const r = conferirCoordenada(coordenada, genero, opcoes);
+  return r.ok ? { ok: true, valor: genero } : { ok: false, motivo: r.motivo };
+}
+
+/**
  * Confere as quatro coordenadas de uma vez: as quatro presentes, nenhuma a mais, cada uma
  * conferida por prefixo. Devolve os caminhos na ordem de peso.
  * @returns {{ ok: true, caminhos: Record<string, string[]> } | { ok: false, motivos: string[] }}

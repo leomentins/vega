@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +39,8 @@ const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
 function repoDeTeste() {
   const raiz = pastaTemporaria("linha-repo-");
   cpSync(PROJETO_DE_TESTE, raiz, { recursive: true });
+  mkdirSync(path.join(raiz, ".claude", "agents"), { recursive: true });
+  writeFileSync(path.join(raiz, ".claude", "agents", "code-reviewer.md"), "---\nname: code-reviewer\nmodel: sonnet\n---\n");
   appendFileSync(
     path.join(raiz, ".altair", "canonico.mjs"),
     `
@@ -72,6 +74,9 @@ process.on("exit", () => rmSync(RAIZ, { recursive: true, force: true }));
 const lerLinhas = (arq) =>
   existsSync(arq) ? readFileSync(arq, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
 
+/** As linhas que o destino perdeu e o guard guardou no arquivo local. */
+const lerGuardadas = (pasta) => (existsSync(pasta) ? readdirSync(pasta).flatMap((f) => lerLinhas(path.join(pasta, f))) : []);
+
 /** O guard como hook, num processo, com o destino do adaptador de teste no modo dado. */
 function rodarGuard(toolInput, modo) {
   const dir = pastaTemporaria("linha-g-");
@@ -80,10 +85,10 @@ function rodarGuard(toolInput, modo) {
   const r = spawnSync(process.execPath, [GUARD], {
     input: JSON.stringify({ tool_name: "Agent", tool_input: toolInput }),
     encoding: "utf8",
-    env: { ...process.env, CLAUDE_PROJECT_DIR: RAIZ, ALTAIR_CONDUCAO_LOG_DIR: dir, LINHA_ARQ: arq, LINHA_MODO: modo ?? "", SISTOLI_HOST: "claude", ...(modo === "lento" ? { VEGA_LINHA_PRAZO_MS: "" } : {}) },
+    env: { ...process.env, CLAUDE_PROJECT_DIR: RAIZ, ALTAIR_CONDUCAO_LOG_DIR: dir, XDG_STATE_HOME: path.join(dir, "xdg"), LINHA_ARQ: arq, LINHA_MODO: modo ?? "", SISTOLI_HOST: "claude", ...(modo === "lento" ? { VEGA_LINHA_PRAZO_MS: "" } : {}) },
   });
   const log = path.join(dir, "despacho-guard.log");
-  return { r, arq, dir, ms: Date.now() - t0, log: lerLinhas(log), linhas: lerLinhas(arq) };
+  return { r, arq, dir, ms: Date.now() - t0, log: lerLinhas(log), linhas: lerLinhas(arq), guardadas: lerGuardadas(path.join(dir, "xdg", "vega", "despachos")) };
 }
 
 const PEDIDO = {
@@ -114,6 +119,9 @@ test("forma da linha: só as chaves da lista, sem prompt nem description, coorde
   assert.equal(linha.coordenadas.estrago, "desfaz_no_git/ramo_do_ciclo");
   const ruim = montarLinha({ coordenadas: { estrago: SENTINELA, etapa: "x", quem_decide: "y", o_que_toca: "z" }, nonce: SENTINELA, despacho_id: SENTINELA });
   assert.equal(ruim.coordenadas, null);
+  // campo a campo: o errado sai sozinho, e a espécie desconhecida vale pelo gênero
+  const parcial = montarLinha({ coordenadas: { estrago: "desfaz_no_git/ramo_hotfix", etapa: SENTINELA, o_que_toca: "harness" } });
+  assert.deepEqual(parcial.coordenadas, { estrago: "desfaz_no_git", o_que_toca: "harness" });
   assert.equal(ruim.nonce, null);
   assert.equal(ruim.despacho_id, null);
   assert.equal(JSON.stringify(ruim).includes(SENTINELA), false);
@@ -166,6 +174,7 @@ test("guard: destino que lança ou demora sai com a mesma decisão; a linha-perd
     assert.deepEqual(decisao(lento.r), decisao(normal.r));
     const perdida = (x) => x.log.filter((e) => e.acao === "linha-perdida");
     assert.equal(perdida(normal).length, 0);
+    assert.equal(normal.guardadas.length, 0, "linha gravada não se duplica no arquivo local");
     assert.equal(perdida(lanca).length, 1);
     assert.equal(perdida(lanca)[0].motivo, "exit");
     assert.equal(perdida(lento).length, 1);
@@ -173,6 +182,12 @@ test("guard: destino que lança ou demora sai com a mesma decisão; a linha-perd
     for (const x of [lanca, lento]) {
       assert.deepEqual(Object.keys(perdida(x)[0]).sort(), ["acao", "despacho_id", "motivo", "ts"]);
       assert.equal(JSON.stringify(x.log).includes(SENTINELA), false);
+      // a linha perdida fica no arquivo local, inteira e sem o texto do pedido
+      assert.equal(x.guardadas.length, 1);
+      assert.equal(x.guardadas[0].despacho_id, perdida(x)[0].despacho_id);
+      assert.equal(x.guardadas[0].nonce, "aaaa1111aaaa1111");
+      assert.equal(x.guardadas[0].coordenadas.o_que_toca, "harness");
+      assert.equal(JSON.stringify(x.guardadas).includes(SENTINELA), false);
     }
     // O destino dorme 60 s: a folga até 30 s é da máquina carregada, nunca da espera.
     assert.ok(lento.ms < 30000, `o guard esperou o destino lento: ${lento.ms} ms`);
@@ -189,7 +204,8 @@ test("o prazo do destino no guard cabe com folga no timeout de 5 s do hook, e é
 
 test("guard: prompt com uma linha [modelo] antiga não é reescrito; o despacho_id novo vai a quem despacha", () => {
   const velho = "11111111-1111-4111-8111-111111111111";
-  const x = rodarGuard({ ...PEDIDO, prompt: `${PEDIDO.prompt}\n\n---\n[modelo] Você nasce em \`opus\` — tier antigo. Despacho \`${velho}\`.` }, "");
+  const { model: _m, ...semModelo } = PEDIDO; // a nota com o id só sai quando o modelo não foi escrito
+  const x = rodarGuard({ ...semModelo, subagent_type: "code-reviewer", prompt: `${PEDIDO.prompt}\n\n---\n[modelo] Você nasce em \`opus\` — tier antigo. Despacho \`${velho}\`.` }, "");
   try {
     assert.equal(x.r.status, 0, x.r.stderr);
     const o = JSON.parse(x.r.stdout).hookSpecificOutput;
@@ -228,10 +244,10 @@ test("servido com o nonce de uma ação acha a linha dela e a completa; sem linh
   }
 });
 
-test("a classe do projeto (`harness/C5`) passa com as espécies do adaptador; sem elas a linha não guarda coordenada", () => {
+test("a classe do projeto (`harness/C5`) passa com as espécies do adaptador; sem elas a linha guarda o gênero", () => {
   const coordenadas = { estrago: "desfaz_no_git/ramo_do_ciclo", etapa: "execucao/task", quem_decide: "engenharia/operador_da_sessao", o_que_toca: "harness/C5" };
   const especies = { o_que_toca: { harness: ["C5"] } };
-  assert.equal(montarLinha({ coordenadas }).coordenadas, null);
+  assert.deepEqual(montarLinha({ coordenadas }).coordenadas, { ...coordenadas, o_que_toca: "harness" });
   assert.deepEqual(montarLinha({ coordenadas }, { especies }).coordenadas, coordenadas);
 });
 

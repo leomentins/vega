@@ -422,5 +422,8 @@ test("a maestra de 3 níveis tem a seção na skill e o corpo na referência", (
   assert.match(corpo, /^## Três níveis$/m);
   assert.match(corpo, /references\/maestra\.md/);
   const maestra = readFileSync(new URL("references/maestra.md", skill), "utf8");
-  for (const termo of ["PASSAR <fase> <nonce>", "PARADA <motivo>", "PERGUNTA <p-…>", "RESPOSTA <p-…>", "Recibo:", "resposta-da-maestra", "passar-maestra", "HERDEIRA", "--linhagem"]) assert.ok(maestra.includes(termo), `maestra.md sem ${termo}`);
+  for (const termo of ["PASSAR <fase> <nonce>", "PARADA <motivo>", "PERGUNTA <p-…>", "AVISO <assunto>", "RESPOSTA <p-…>", "Recibo:", "passar-maestra", "HERDEIRA", "--linhagem"]) assert.ok(maestra.includes(termo), `maestra.md sem ${termo}`);
+  const condutora = readFileSync(new URL("references/condutora.md", skill), "utf8");
+  for (const termo of ["PASSAR <fase> <nonce>", "PARADA <motivo>", "AVISO <assunto>", "PERGUNTA <p-…>", "RESPOSTA <p-…>", "Recibo:", "resposta-da-maestra", "HERDEIRA", "pedir-herdeira"]) assert.ok(condutora.includes(termo), `condutora.md sem ${termo}`);
+  assert.match(corpo, /references\/condutora\.md/);
 });

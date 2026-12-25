@@ -11,7 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -210,4 +210,32 @@ test("etapa que empurra: o pedido manda carimbar antes do push; a que não empur
   assert.match(empurra.pedido, /nunca à mão/);
   const nao = rodar("revisar-esboco", "--ciclo", "TESTE-9-algo").json;
   assert.doesNotMatch(nao.pedido, /carimbe/);
+});
+
+test("etapa com contexto: vai no fim do pedido, e o porteiro segue reconhecendo a etapa", async () => {
+  const arquivo = path.join(pastaTemporaria("etapa-contexto-"), "contexto.md");
+  writeFileSync(arquivo, "\nO operador escolheu a 2a.\nA revisão anterior deixou dois avisos.\n");
+  const sem = rodar("revisar-plano", "--ciclo", "C").json.pedido;
+  const com = rodar("revisar-plano", "--ciclo", "C", "--contexto-arquivo", arquivo).json.pedido;
+  assert.equal(com, `${sem}\n\nContexto de quem te criou (não muda o contrato acima):\nO operador escolheu a 2a.\nA revisão anterior deixou dois avisos.`);
+  const { papelDaConducao } = await import("../../../hooks/despacho-guard.js");
+  assert.equal(papelDaConducao(com), "etapa");
+  // Contraprova: contexto antes do contrato faria a etapa passar por sessão avulsa.
+  assert.notEqual(papelDaConducao(`O operador escolheu a 2a.\n\n${sem}`), "etapa");
+});
+
+test("etapa: contexto vazio, ausente ou sem caminho recusa, nunca nasce calada sem ele", () => {
+  const vazio = path.join(pastaTemporaria("etapa-contexto-"), "vazio.md");
+  writeFileSync(vazio, " \n");
+  for (const [args, erro] of [
+    [["--contexto-arquivo", vazio], /contexto-vazio/],
+    [["--contexto-arquivo", `${vazio}.nao-existe`], /contexto-ilegivel/],
+    [["--contexto-arquivo"], /exige o caminho/],
+    [[`--contexto-arquivo=${vazio}`], /a forma é --contexto-arquivo/],
+    [["--contexto", vazio], /a forma é --contexto-arquivo/],
+  ]) {
+    const r = rodar("revisar-esboco", "--ciclo", "C", ...args);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, erro);
+  }
 });

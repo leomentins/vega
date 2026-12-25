@@ -1,11 +1,11 @@
 // despacho-guard — o guard de despacho do corpo da fábrica (VEGA-40 T4, AC-VEGA40-1, AC-VEGA40-7).
 // Rodar: node --test .claude/skills/vega/hooks/__tests__/despacho-guard.test.mjs
 //
-// Contraprova em PAR: o mesmo despacho, mudando SÓ a presença de `model` ou de `effort`, recusa
-// sem e passa com. Sem o par, "exit 2" não distingue guard que funciona de guard que recusa tudo.
+// Um caso por linha da tabela do porteiro (hotfix `vega-despachos-h2`, 25/12/2026): recusa duas coisas, avisa
+// três e cala o resto. Contraprova em PAR: o mesmo despacho, mudando SÓ o campo julgado, muda a saída.
 // A decisão roda contra um adaptador de teste (o projeto de teste do corpo com um
 // `despachoDoProjeto` de mentira, numa pasta temporária) e, sem adaptador, contra uma pasta vazia:
-// ali o modelo cai no `shadow` do corpo e o esforço no `advisory`. A prova contra o adaptador real
+// ali o modelo cai no `shadow` do corpo. A prova contra o adaptador real
 // da Sistoli mora fora do corpo, na suíte da Sistoli do repositório (D-VEGA40-13).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -58,6 +58,7 @@ function repoDeTeste(modoDoModelo, despachoProprio = null) {
   );
   mkdirSync(path.join(raiz, ".claude", "agents"), { recursive: true });
   writeFileSync(path.join(raiz, ".claude", "agents", "code-reviewer.md"), "---\nname: code-reviewer\nmodel: sonnet\n---\n\nPerfil de teste.\n");
+  writeFileSync(path.join(raiz, ".claude", "agents", "revisor-inline.md"), "---\nname: revisor-inline\nmodel: opus\n---\n\nPerfil com piso.\n");
   if (modoDoModelo) {
     mkdirSync(path.join(raiz, ".claude", "state"), { recursive: true });
     writeFileSync(path.join(raiz, ".claude", "state", "despacho-tier-guard-mode"), `${modoDoModelo}\n`);
@@ -84,7 +85,7 @@ async function decidirNoCorpo(stdin, modos = {}, env = {}) {
     env: { ...process.env, ...env },
     raiz: RAIZ,
     arquivoDoLog: log,
-    modos: { modelo: "hard", esforco: "hard", coordenadas: "off", ...modos },
+    modos: { modelo: "hard", coordenadas: "advisory", ...modos },
   });
   let linhas = [];
   try {
@@ -96,96 +97,134 @@ async function decidirNoCorpo(stdin, modos = {}, env = {}) {
   return { ...s, log: linhas };
 }
 
-test("recusa: create_session sem model, create_session sem effort, Agent sem perfil sem model, Agent sem effort", async () => {
+/** O que quem despacha lê (`additionalContext`); vazio quando o guard cala. */
+const contexto = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : "");
+const VOLTA = "avise @parent por send_message";
+
+/** Roda cada caso contra o corpo, com quem despacha em Opus. */
+async function casos(lista) {
   const { dir, tp } = transcript(OPUS);
-  const casos = [
-    [{ tool_name: SESSAO, tool_input: { prompt: `x\n${COORD}`, effort: "medium" } }, /a sessão nova nasceria sem modelo/],
-    [{ tool_name: SESSAO, tool_input: { prompt: `x\n${COORD}`, model: "sonnet" } }, /DESPACHO-ESFORCO recusa/],
-    [{ tool_name: AGENT, tool_input: { subagent_type: "general-purpose", prompt: `x\n${COORD}`, effort: "low" } }, /sem modelo declarado/],
-    [{ tool_name: AGENT, tool_input: { subagent_type: "general-purpose", prompt: `x\n${COORD}`, model: "haiku" } }, /DESPACHO-ESFORCO recusa/],
-    [{ tool_name: "Task", tool_input: { subagent_type: "code-reviewer", prompt: `x\n${COORD}` } }, /DESPACHO-ESFORCO recusa/],
-  ];
-  for (const [c, re] of casos) {
-    const r = await decidirNoCorpo({ ...c, transcript_path: tp });
-    assert.equal(r.code, 2, JSON.stringify(c));
-    assert.match(r.stderr, re);
-    // a recusa diz o par da regra do corpo
-    assert.match(r.stderr, /Par da regra do corpo \(regraDoDespacho, papel (executor|subagente)\): model=sonnet · effort=medium/);
+  for (const [nome, tool_name, tool_input, confere] of lista) {
+    const r = await decidirNoCorpo({ tool_name, transcript_path: tp, tool_input });
+    if (r.stdout) {
+      const o = JSON.parse(r.stdout).hookSpecificOutput;
+      assert.equal(o.updatedInput, undefined, `${nome}: nunca reescreve a entrada`);
+      assert.equal(o.permissionDecision, undefined, `${nome}: não mexe na permissão`);
+    }
+    confere(r, nome);
   }
   rmSync(dir, { recursive: true, force: true });
+}
+const recusa = (re) => (r, nome) => {
+  assert.equal(r.code, 2, nome);
+  assert.match(r.stderr, re, nome);
+  assert.equal(r.log.filter((l) => l.acao === "recusou").length, 1, `${nome}: a recusa vai ao log`);
+};
+const cala = (r, nome) => {
+  assert.equal(r.code, 0, `${nome}: ${r.stderr}`);
+  assert.equal(r.stdout, "", nome);
+  assert.equal(r.log.some((l) => l.acao === "avisou"), false, nome);
+};
+const avisa = (re, motivo) => (r, nome) => {
+  assert.equal(r.code, 0, `${nome}: ${r.stderr}`);
+  assert.match(contexto(r), re, nome);
+  assert.deepEqual(r.log.filter((l) => l.acao === "avisou").map((l) => l.motivo), [motivo], `${nome}: um aviso só`);
+};
+
+test("linha 1: sessão ou tipo sem perfil, sem model, recusa e diz o par da regra; com model, passa", async () => {
+  const par = /Par da regra do corpo \(regraDoDespacho, papel (executor|subagente)\): model=sonnet · effort=medium/;
+  const prompt = `x ${VOLTA}\n${COORD}`;
+  await casos([
+    ["sessão sem model", SESSAO, { prompt }, recusa(/a sessão nova nasceria sem modelo/)],
+    ["sessão sem model, o par", SESSAO, { prompt }, recusa(par)],
+    ["general-purpose sem model", AGENT, { subagent_type: "general-purpose", prompt }, recusa(/sem modelo declarado/)],
+    ["Task sem tipo, o par", "Task", { prompt }, recusa(par)],
+    ["sessão com model", SESSAO, { prompt, model: "sonnet" }, cala],
+    ["general-purpose com model", AGENT, { subagent_type: "general-purpose", prompt, model: "haiku" }, cala],
+  ]);
 });
 
-test("PAR: o mesmo despacho com model e effort escritos passa", async () => {
+test("linha 2: model abaixo do piso Opus do perfil recusa em uma linha; igual, acima ou perfil sem piso passam", async () => {
+  await casos([
+    ["revisor-inline em sonnet", AGENT, { subagent_type: "revisor-inline", prompt: "x", model: "sonnet" }, (r, n) => {
+      recusa(/tem piso opus no perfil\. Refaça sem `model`\./)(r, n);
+      assert.equal(r.stderr.trim().split("\n").length, 1);
+      assert.equal(r.log[0].motivo, "abaixo-do-piso");
+    }],
+    ["revisor-inline em claude-haiku-5-5", AGENT, { subagent_type: "revisor-inline", prompt: "x", model: "claude-haiku-5-5" }, recusa(/piso opus/)],
+    ["revisor-inline em opus", AGENT, { subagent_type: "revisor-inline", prompt: "x", model: "opus" }, cala],
+    ["revisor-inline em fable", AGENT, { subagent_type: "revisor-inline", prompt: "x", model: "fable" }, cala],
+    ["família desconhecida", AGENT, { subagent_type: "revisor-inline", prompt: "x", model: "composer-2.5" }, cala],
+    ["code-reviewer (perfil sonnet) em haiku", AGENT, { subagent_type: "code-reviewer", prompt: "x", model: "haiku" }, cala],
+  ]);
+});
+
+test("linha 3: gênero fora da lista avisa com os válidos; espécie desconhecida vale pelo gênero e cala", async () => {
+  const sessao = (linha) => ({ prompt: `x ${VOLTA}\nCoordenadas: ${linha}`, model: "sonnet" });
+  const invalida = (re) => avisa(re, "coordenada-invalida");
+  await casos([
+    ["gênero ruim na sessão", SESSAO, sessao("estrago=reversivel · o_que_toca=harness"), invalida(/estrago: gênero inexistente "reversivel" \(valem: desfaz_no_git, nao_volta, do_medico\)/)],
+    ["gênero ruim no subagente", AGENT, { subagent_type: "general-purpose", ...sessao("estrago=desfaz_no_git · o_que_toca=repo") }, invalida(/o_que_toca: gênero inexistente "repo"/)],
+    ["campo que falta", SESSAO, sessao("estrago=desfaz_no_git"), invalida(/o_que_toca: faltando o valor/)],
+    ["dois campos, só o gênero", SESSAO, sessao("estrago=desfaz_no_git · o_que_toca=harness"), cala],
+    ["separada por vírgula", SESSAO, sessao("estrago=desfaz_no_git, o_que_toca=harness"), cala],
+    ["espécie inventada", SESSAO, sessao("estrago=desfaz_no_git/ramo_hotfix · o_que_toca=harness/hook"), cala],
+    ["etapa ruim não se lê à mão", SESSAO, sessao("estrago=desfaz_no_git · etapa=xpto · o_que_toca=harness"), cala],
+  ]);
+});
+
+test("linha 3: aviso que não se calcula vai ao log e não vira recusa", async () => {
+  const raiz = repoDeTeste(undefined, `\nexport const despachoDoProjeto = { especies: { o_que_toca: { harness: 7 } }, tipoPorClasse: {}, escadaDoHost: (host) => (${JSON.stringify(ESCADA_DE_TESTE)})[host] };\n`);
+  const arquivoDoLog = path.join(raiz, "g.log");
+  const stdin = { tool_name: SESSAO, tool_input: { prompt: `x ${VOLTA}\nCoordenadas: estrago=desfaz_no_git · o_que_toca=harness`, model: "sonnet" } };
+  const s = await g.executar(JSON.stringify(stdin), { env: { ...process.env }, raiz, arquivoDoLog, modos: { modelo: "hard", coordenadas: "advisory" } });
+  assert.equal(s.code, 0, s.stderr);
+  assert.match(readFileSync(arquivoDoLog, "utf8"), /coordenadas-ilegiveis/);
+  rmSync(raiz, { recursive: true, force: true });
+});
+
+test("linha 4: sem a linha das coordenadas avisa só na sessão avulsa; o modo off cala", async () => {
+  await casos([
+    ["sessão avulsa", SESSAO, { prompt: `x ${VOLTA}`, model: "sonnet" }, avisa(/falta a linha `Coordenadas: estrago=<gênero> · o_que_toca=<gênero>`/, "sem-coordenadas")],
+    ["subagente sem perfil", AGENT, { subagent_type: "general-purpose", prompt: "x", model: "sonnet" }, cala],
+  ]);
   const { dir, tp } = transcript(OPUS);
-  for (const c of [
-    { tool_name: SESSAO, tool_input: { prompt: `x\n${COORD}\n${g.CLAUSULA_DE_REPASSE}`, model: "sonnet", effort: "medium" } },
-    { tool_name: AGENT, tool_input: { subagent_type: "general-purpose", prompt: `x\n${COORD}`, model: "haiku", effort: "low" } },
-    { tool_name: AGENT, tool_input: { subagent_type: "code-reviewer", prompt: `x\n${COORD}`, effort: "high" } },
-  ]) {
-    const r = await decidirNoCorpo({ ...c, transcript_path: tp });
-    assert.equal(r.code, 0, `${JSON.stringify(c)}: ${r.stderr}`);
-    assert.equal(r.stderr, "");
-    const o = JSON.parse(r.stdout).hookSpecificOutput;
-    assert.equal(o.updatedInput, undefined, "nunca reescreve a entrada");
-    assert.ok(o.additionalContext.includes(g.MARCA), "a nota de nascimento vai a quem despacha");
-  }
+  cala(await decidirNoCorpo({ tool_name: SESSAO, transcript_path: tp, tool_input: { prompt: `x ${VOLTA}`, model: "sonnet" } }, { coordenadas: "off" }), "off");
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("esforço em advisory avisa por additionalContext e sai 0; off cala", async () => {
+test("linha 5: sessão avulsa que não cita @parent avisa; com ele, em qualquer frase, cala", async () => {
+  await casos([
+    ["sem @parent", SESSAO, { prompt: `x\n${COORD}`, model: "sonnet" }, avisa(/DESPACHO-REPASSE aviso .*`send_message` a `@parent`/, "sem-repasse")],
+    ["sem prompt", SESSAO, { model: "sonnet" }, (r, n) => assert.match(contexto(r), /DESPACHO-REPASSE aviso/, n)],
+    ["com @parent", SESSAO, { prompt: `x, e devolva a @parent\n${COORD}`, model: "sonnet" }, cala],
+    ["subagente devolve no mesmo turno", AGENT, { subagent_type: "general-purpose", prompt: "x", model: "sonnet" }, cala],
+  ]);
+});
+
+test("linha 6: sem effort cala, com o modo antigo pedido ou não", async () => {
   const { dir, tp } = transcript(OPUS);
-  const stdin = { tool_name: SESSAO, transcript_path: tp, tool_input: { prompt: `x\n${COORD}`, model: "opus" } };
-  const adv = await decidirNoCorpo(stdin, { esforco: "advisory" });
-  assert.equal(adv.code, 0);
-  const o = JSON.parse(adv.stdout).hookSpecificOutput;
-  assert.match(o.additionalContext, /DESPACHO-ESFORCO aviso/);
-  assert.match(o.additionalContext, /model=sonnet · effort=medium/);
-  assert.equal(o.permissionDecision, undefined, "não mexe na permissão");
-  assert.ok(adv.log.some((l) => l.acao === "avisou" && l.motivo === "sem-esforco"));
-  const off = await decidirNoCorpo(stdin, { esforco: "off" });
-  assert.equal(off.code, 0);
-  {
-    const ctx = JSON.parse(off.stdout).hookSpecificOutput.additionalContext;
-    assert.doesNotMatch(ctx, /DESPACHO-/, "sem aviso");
-    assert.ok(ctx.includes(g.MARCA), "só a nota de nascimento");
-  }
+  const stdin = { tool_name: SESSAO, transcript_path: tp, tool_input: { prompt: `x ${VOLTA}\n${COORD}`, model: "sonnet" } };
+  cala(await decidirNoCorpo(stdin, { esforco: "hard" }), "sem effort, modo antigo em hard");
+  cala(await decidirNoCorpo({ ...stdin, tool_input: { ...stdin.tool_input, effort: "high" } }), "com effort");
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("fork fica fora do esforço; host com effort null no modelo cobra só model", async () => {
-  const { dir, tp } = transcript(OPUS);
-  const fork = await decidirNoCorpo({ tool_name: AGENT, transcript_path: tp, tool_input: { subagent_type: "fork", prompt: "x" } });
-  assert.equal(fork.code, 0, fork.stderr);
-  // Cursor: o mecanico (composer-2.5) tem effort null no baseline; o critico traz o nível no slug
-  const cursor = { SISTOLI_HOST: "cursor" };
-  const semNivel = await decidirNoCorpo(
-    { tool_name: SESSAO, transcript_path: tp, tool_input: { prompt: `x\n${g.CLAUSULA_DE_REPASSE}`, model: "composer-2.5" } },
-    {},
-    cursor,
-  );
-  assert.equal(semNivel.code, 0, semNivel.stderr);
-  const comNivel = await decidirNoCorpo(
-    { tool_name: SESSAO, transcript_path: tp, tool_input: { prompt: "x", model: "cursor-grok-4.6-xhigh-fast" } },
-    {},
-    cursor,
-  );
-  assert.equal(comNivel.code, 2, "a célula com nível ainda cobra effort");
-  rmSync(dir, { recursive: true, force: true });
+test("linha 7: a nota de nascimento só sai quando o modelo não foi escrito", async () => {
+  const nota = (re) => (r, n) => {
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(contexto(r).startsWith(g.MARCA), `${n}: só a nota`);
+    assert.match(contexto(r), re, n);
+  };
+  await casos([
+    ["perfil com model", AGENT, { subagent_type: "code-reviewer", prompt: "x" }, nota(/`sonnet`/)],
+    ["perfil com piso", AGENT, { subagent_type: "revisor-inline", prompt: "x" }, nota(/`opus`/)],
+    ["fork", AGENT, { subagent_type: "fork", prompt: "x" }, nota(/`claude-opus-5-5`/)],
+    ["modelo escrito", AGENT, { subagent_type: "code-reviewer", prompt: "x", model: "opus" }, cala],
+  ]);
 });
 
-test("unidade: decidirEsforco e hostCobraEsforco", () => {
-  const claude = { mecanico: { model: "haiku", effort: ["low"] }, parecer: { model: "sonnet", effort: ["low"] }, critico: { model: "opus", effort: ["low"] } };
-  const misto = { mecanico: { model: "m0", effort: null }, parecer: { model: "m1", effort: "medium" }, critico: { model: "m2", effort: "high" } };
-  const nulo = { mecanico: { model: "m0", effort: null }, parecer: { model: "m1", effort: null }, critico: { model: "m2", effort: null } };
-  assert.equal(g.decidirEsforco({ ferramenta: SESSAO, input: { model: "opus" }, mapa: claude }).motivo, "sem-esforco");
-  assert.equal(g.decidirEsforco({ ferramenta: SESSAO, input: { model: "opus", effort: "high" }, mapa: claude }).acao, "passa");
-  assert.equal(g.decidirEsforco({ ferramenta: AGENT, input: { subagent_type: "fork" }, mapa: claude }).acao, "passa");
-  assert.equal(g.decidirEsforco({ ferramenta: "Bash", input: {}, mapa: claude }).motivo, "fora-do-escopo");
-  assert.equal(g.hostCobraEsforco(misto, "m0"), false);
-  assert.equal(g.hostCobraEsforco(misto, "m1"), true);
-  assert.equal(g.hostCobraEsforco(misto, "fora-do-mapa"), true);
-  assert.equal(g.hostCobraEsforco(nulo, undefined), false);
-  assert.equal(g.hostCobraEsforco(null, "opus"), true, "sem mapa cobra");
+test("unidade: a leitura da linha das coordenadas e da tentativa", () => {
   assert.deepEqual(g.coordenadasDoPrompt({ prompt: `a\n- **${COORD}**` })?.estrago, "desfaz_no_git/ramo_do_ciclo");
   assert.equal(g.coordenadasDoPrompt({ prompt: "sem linha" }), null);
   assert.equal(g.tentativaDoPrompt({ prompt: "abrir T4 tentativa 2 nonce x" }), 2);
@@ -198,6 +237,9 @@ test("o par da regra: tentativa do prompt sobe o esforço do executor; sem coord
   assert.deepEqual([p1.papel, p1.modelo, p1.esforco], ["executor", "sonnet", "medium"]);
   const p2 = await g.parDaRegra({ ferramenta: SESSAO, input: { prompt: `tentativa 2\n${COORD}` }, host: "claude", despacho });
   assert.equal(p2.esforco, "high");
+  // à mão valem dois campos, e a espécie inventada vale pelo gênero
+  const curta = await g.parDaRegra({ ferramenta: SESSAO, input: { prompt: "Coordenadas: estrago=nao_volta/xpto · o_que_toca=harness" }, host: "claude", despacho });
+  assert.equal(curta.modelo, "opus");
   const sem = await g.parDaRegra({ ferramenta: AGENT, input: { prompt: "x" }, host: "claude", despacho });
   assert.match(sem.erro, /Coordenadas/);
   const semAdaptador = await g.parDaRegra({ ferramenta: AGENT, input: { prompt: COORD }, host: "claude", despacho: null });
@@ -218,9 +260,9 @@ test("corpo direto, sem adaptador nem arquivo de modo: sai 0 e loga adaptador-au
   assert.equal(arquivos.length, 1, "o log nasce na pasta-base");
   const linhas = readFileSync(path.join(logs, arquivos[0]), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.ok(linhas.some((l) => l.acao === "adaptador-ausente"));
-  // o modelo em shadow registra o que recusaria; o esforço segue em advisory
+  // o modelo em shadow registra o que recusaria; os avisos seguem
   assert.ok(linhas.some((l) => l.acao === "recusaria" && l.motivo === "sessao-sem-model"));
-  assert.ok(linhas.some((l) => l.acao === "avisou" && l.motivo === "sem-esforco"));
+  assert.ok(linhas.some((l) => l.acao === "avisou" && l.motivo === "sem-repasse"));
   rmSync(raiz, { recursive: true, force: true });
   rmSync(logs, { recursive: true, force: true });
 });
@@ -244,94 +286,40 @@ test("corpo direto no repositório de teste: lê o modo pelo adaptador (modelo h
   for (const d of [raiz, brando, logs]) rmSync(d, { recursive: true, force: true });
 });
 
-test("mutação: ignorar o effort escrito mata o PAR da passagem", () => {
+test("corpo direto com o código do adaptador quebrado: o modo hard da declaração segue valendo", () => {
+  const raiz = repoDeTeste("hard", "\nexport const quebrado = ;\n");
+  const logs = pastaTemporaria("dg-logs-");
+  const rodar = (tool_input) =>
+    spawnSync(process.execPath, [CORPO], {
+      input: JSON.stringify({ tool_name: SESSAO, tool_input }),
+      encoding: "utf8",
+      env: { ...process.env, CLAUDE_PROJECT_DIR: raiz, ALTAIR_CONDUCAO_LOG_DIR: logs, VEGA_LINHA_PRAZO_MS: "60000" },
+    });
+  const sem = rodar({ prompt: "x" });
+  assert.equal(sem.status, 2, sem.stderr);
+  assert.match(sem.stderr, /a sessão nova nasceria sem modelo/);
+  const com = rodar({ prompt: "x", model: "sonnet" });
+  assert.equal(com.status, 0, com.stderr);
+  for (const d of [raiz, logs]) rmSync(d, { recursive: true, force: true });
+});
+
+test("mutação: anular o piso mata a recusa abaixo dele", () => {
   const fonte = readFileSync(CORPO, "utf8");
-  const de = 'if (texto(inp.effort)) return { acao: "passa", motivo: "effort-explicito" };';
+  const de = 'return { acao: "recusa", motivo: "abaixo-do-piso" };';
   assert.ok(fonte.includes(de), "a mutação não achou o que anular — o teste ficou cego");
   const dir = pastaTemporaria("dg-mutante-");
   const arq = path.join(dir, "despacho-guard.mutante.js");
-  writeFileSync(arq, fonte.replace(de, ""));
-  const m = require(arq);
-  assert.equal(m.decidirEsforco({ ferramenta: SESSAO, input: { model: "opus", effort: "high" }, mapa: null }).acao, "recusa");
+  writeFileSync(arq, fonte.replace(de, ";"));
+  const entrada = { ferramenta: AGENT, input: { subagent_type: "r", model: "sonnet" }, sessaoModelo: OPUS, frontmatterModelo: "opus", criticoModelo: "opus" };
+  assert.equal(require(arq).decidir(entrada).acao, "passa");
+  assert.equal(g.decidir(entrada).motivo, "abaixo-do-piso");
   rmSync(dir, { recursive: true, force: true });
 });
 
 // ── repasse (T19, D-VEGA40-10) ────────────────────────────────────────────────────────────────
 
 const CONDUCAO = path.join(HOOKS, "..", "scripts", "conducao");
-const SESSAO_OK = { model: "sonnet", effort: "medium" };
-
-test("sem-repasse: create_session com modelo e esforço e sem a cláusula avisa em advisory e sai 0; com a cláusula passa calado", async () => {
-  const { dir, tp } = transcript(OPUS);
-  const sem = await decidirNoCorpo(
-    { tool_name: SESSAO, transcript_path: tp, tool_input: { prompt: `x\n${COORD}`, ...SESSAO_OK } },
-    { esforco: "advisory" },
-  );
-  assert.equal(sem.code, 0, sem.stderr);
-  const o = JSON.parse(sem.stdout).hookSpecificOutput;
-  assert.match(o.additionalContext, /DESPACHO-REPASSE aviso/);
-  assert.match(o.additionalContext, /sem-repasse/);
-  assert.ok(o.additionalContext.includes(g.CLAUSULA_DE_REPASSE), "traz a cláusula a colar");
-  assert.match(o.additionalContext, /list_events/, "lembra a mãe de ler o result");
-  assert.doesNotMatch(o.additionalContext, /DESPACHO-ESFORCO/);
-  assert.ok(sem.log.some((l) => l.acao === "avisou" && l.motivo === "sem-repasse"));
-  // PAR: o mesmo despacho com a cláusula (quebrada em outra linha) passa calado
-  const comClausula = `x\n${COORD}\n${g.CLAUSULA_DE_REPASSE.replace(/ /g, (m, i) => (i % 40 === 0 ? "\n" : m))}`;
-  const com = await decidirNoCorpo(
-    { tool_name: SESSAO, transcript_path: tp, tool_input: { prompt: comClausula, ...SESSAO_OK } },
-    { esforco: "advisory" },
-  );
-  assert.equal(com.code, 0, com.stderr);
-  {
-    const ctx = JSON.parse(com.stdout).hookSpecificOutput.additionalContext;
-    assert.doesNotMatch(ctx, /DESPACHO-/, "sem aviso");
-    assert.ok(ctx.includes(g.MARCA), "só a nota de nascimento");
-  }
-  assert.ok(!com.log.some((l) => l.motivo === "sem-repasse"));
-  rmSync(dir, { recursive: true, force: true });
-});
-
-test("sem-repasse: sem effort e sem a cláusula, o aviso traz os dois motivos", async () => {
-  const { dir, tp } = transcript(OPUS);
-  const r = await decidirNoCorpo(
-    { tool_name: SESSAO, transcript_path: tp, tool_input: { prompt: `x\n${COORD}`, model: "sonnet" } },
-    { esforco: "advisory" },
-  );
-  assert.equal(r.code, 0, r.stderr);
-  const ctx = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
-  assert.match(ctx, /DESPACHO-ESFORCO aviso/);
-  assert.match(ctx, /DESPACHO-REPASSE aviso/);
-  rmSync(dir, { recursive: true, force: true });
-});
-
-test("sem-repasse: SISTOLI_DESPACHO_ESFORCO_MODE=hard sai 2; off cala; Agent sem a cláusula passa", async () => {
-  const { dir, tp } = transcript(OPUS);
-  const stdin = { tool_name: SESSAO, transcript_path: tp, tool_input: { prompt: `x\n${COORD}`, ...SESSAO_OK } };
-  // o env pela casca real está no teste seguinte; aqui, o modo hard que a casca passa
-  const hard = await decidirNoCorpo(stdin, { esforco: "hard" });
-  assert.equal(hard.code, 2);
-  assert.ok(hard.log.some((l) => l.acao === "recusou" && l.motivo === "sem-repasse"));
-  assert.match(hard.stderr, /DESPACHO-REPASSE recusa — sem-repasse/);
-  const off = await decidirNoCorpo(stdin, { esforco: "off" });
-  assert.equal(off.code, 0);
-  {
-    const ctx = JSON.parse(off.stdout).hookSpecificOutput.additionalContext;
-    assert.doesNotMatch(ctx, /DESPACHO-/, "sem aviso");
-    assert.ok(ctx.includes(g.MARCA), "só a nota de nascimento");
-  }
-  const agent = await decidirNoCorpo({
-    tool_name: AGENT,
-    transcript_path: tp,
-    tool_input: { subagent_type: "general-purpose", prompt: `x\n${COORD}`, model: "haiku", effort: "low" },
-  });
-  assert.equal(agent.code, 0, agent.stderr);
-  {
-    const ctx = JSON.parse(agent.stdout).hookSpecificOutput.additionalContext;
-    assert.doesNotMatch(ctx, /DESPACHO-/, "sem aviso");
-    assert.ok(ctx.includes(g.MARCA), "só a nota de nascimento");
-  }
-  rmSync(dir, { recursive: true, force: true });
-});
+const SESSAO_OK = { model: "sonnet" };
 
 test("isenção: o texto de cada papel da condução, gerado pela função real, passa calado", async () => {
   const c = await import(path.join(CONDUCAO, "conducao.mjs"));
@@ -366,8 +354,7 @@ test("isenção: o texto de cada papel da condução, gerado pela função real,
     assert.equal(typeof prompt, "string", `${nome}: a função não gerou texto`);
     assert.equal(g.papelDaConducao(prompt), esperado[nome], `${nome}: a marca não casa`);
     const r = await decidirNoCorpo({ tool_name: SESSAO, transcript_path: tp, tool_input: { prompt, ...SESSAO_OK } });
-    assert.equal(r.code, 0, `${nome}: ${r.stderr}`);
-    assert.ok(!r.log.some((l) => l.motivo === "sem-repasse"), `${nome}: avisou sem-repasse`);
+    cala(r, nome);
     assert.ok(r.log.some((l) => l.acao === "isentou" && l.motivo === `texto-da-conducao:${esperado[nome]}`), `${nome}: a isenção não foi ao log`);
     // PAR: o mesmo texto citado depois de uma linha avulsa não é isento
     assert.equal(g.papelDaConducao(`Leia e me diga o que acha:\n${prompt}`), null, `${nome}: isenta no meio do prompt`);
@@ -379,9 +366,9 @@ test("isenção: o texto de cada papel da condução, gerado pela função real,
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("mutação: anular a recusa do repasse mata o aviso sem-repasse", () => {
+test("mutação: anular o repasse mata o aviso sem-repasse", () => {
   const fonte = readFileSync(CORPO, "utf8");
-  const de = 'return { acao: "recusa", motivo: "sem-repasse" };';
+  const de = 'return { acao: "avisa", motivo: "sem-repasse" };';
   assert.ok(fonte.includes(de), "a mutação não achou o que anular — o teste ficou cego");
   const dir = pastaTemporaria("dg-mutante-");
   const arq = path.join(dir, "despacho-guard.mutante.js");
@@ -420,12 +407,12 @@ function repoComCalibracao(comPergunta) {
 
 test("T22: a pergunta da troca de modelo sobe no aviso do despacho, sem recusar; sem pergunta, nenhum aviso", async () => {
   const { dir, tp } = transcript(OPUS);
-  const prompt = `x\n${COORD.replace("o_que_toca=harness", "o_que_toca=harness/C5")}\n${g.CLAUSULA_DE_REPASSE}`;
-  const stdin = { tool_name: SESSAO, transcript_path: tp, tool_input: { prompt, model: "sonnet", effort: "high" } };
+  const prompt = `x\n${COORD.replace("o_que_toca=harness", "o_que_toca=harness/C5")}\n${VOLTA}`;
+  const stdin = { tool_name: SESSAO, transcript_path: tp, tool_input: { prompt, model: "sonnet" } };
   for (const [comPergunta, espera] of [[true, true], [false, false]]) {
     const raiz = repoComCalibracao(comPergunta);
     const arquivoDoLog = path.join(raiz, "g.log");
-    const s = await g.executar(JSON.stringify(stdin), { env: { ...process.env }, raiz, arquivoDoLog, modos: { modelo: "hard", esforco: "advisory", coordenadas: "off" } });
+    const s = await g.executar(JSON.stringify(stdin), { env: { ...process.env }, raiz, arquivoDoLog, modos: { modelo: "hard", coordenadas: "off" } });
     assert.equal(s.code, 0, s.stderr);
     const contexto = s.stdout ? (JSON.parse(s.stdout).hookSpecificOutput.additionalContext ?? "") : "";
     assert.equal(/\[troca-de-modelo\]/.test(contexto), espera, contexto);
@@ -436,9 +423,6 @@ test("T22: a pergunta da troca de modelo sobe no aviso do despacho, sem recusar;
       const log = readFileSync(arquivoDoLog, "utf8");
       assert.match(log, /pergunta-de-troca-de-modelo/);
     }
-    // esforço off: o guard nem consulta a regra, e nada sobe
-    const off = await g.executar(JSON.stringify(stdin), { env: { ...process.env }, raiz, arquivoDoLog, modos: { modelo: "hard", esforco: "off", coordenadas: "off" } });
-    assert.equal(/\[troca-de-modelo\]/.test(off.stdout ?? ""), false);
   }
   rmSync(dir, { recursive: true, force: true });
 });

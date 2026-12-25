@@ -104,7 +104,7 @@
  *      a maestra cria o ramo do ciclo sem checkout (D11b do L4): commit vazio sobre origin/main
  *      (`commit-tree`), referência local e push só dela; sai `ramo-criado` com o ramo, o sha e o
  *      `depois` (proposta em rascunho e inscrição, da maestra). Outro ramo do ciclo vivo recusa
- *   etapa <id> --ciclo <id> [--rodada <n>] [--arvore <árvore do ciclo>]
+ *   etapa <id> --ciclo <id> [--rodada <n>] [--arvore <árvore do ciclo>] [--contexto-arquivo <arquivo>]
  *      o pedido de nascimento de uma etapa do planejamento (`/draft-review` · `/write-plan` ·
  *      `/plan-review` na Sistoli: `etapasDoPlanejamento` do código do adaptador), que nasce na sua
  *      sessão: sai `criar-etapa` com `pedido` (curto, em palavras, nunca abrindo com `/`, que o
@@ -113,6 +113,7 @@
  *      `comando.mjs abrir`). `--rodada` só na etapa com teto de rodadas (default 1; acima do teto, exit 1).
  *      A árvore do ciclo (sem `--arvore`, a que tem o ramo `ciclo-<id>` aberto) vai no pedido: a etapa
  *      trabalha nela, commita e não empurra, salvo a declarada `empurra`, que empurra e abre a proposta
+ *      `--contexto-arquivo`: o que a etapa precisa saber e não está no git, no fim do pedido
  *      Nada grava (hotfix conducao-pedido-da-etapa, 23/11/2026)
  *   trazer T<k> --tentativa <n> [--sha <sha8>] [--sessao <id>] [--aprovado <sha>]
  *      aceita merge de origin/main na faixa (só por fast-forward; o que veio do main não pergunta) e
@@ -5323,7 +5324,20 @@ export function main(argv) {
       // Árvore que o git não lê é outro defeito que "fora do ramo": diz o erro real.
       if (lido.status !== 0) throw new ErroPlano("arvore-ilegivel", `o git não lê o ramo de ${arvore}: ${(lido.erro || "sem saída").split("\n")[0]}`);
       const ramo = lido.saida === "HEAD" ? null : lido.saida;
-      const saida = pedidoDaEtapa({ repo, ciclo, etapa: resto[0]?.startsWith("--") ? undefined : resto[0], rodada, arvore, ramo });
+      const doContexto = flag(resto, "--contexto-arquivo");
+      let contexto;
+      // Grafia que o `flag` não lê criaria a etapa sem o contexto, calada.
+      const torta = resto.find((a) => a.startsWith("--contexto") && a !== "--contexto-arquivo");
+      if (torta) throw new ErroPlano("uso", `${torta}: a forma é --contexto-arquivo <arquivo>`);
+      if (resto.includes("--contexto-arquivo")) {
+        if (!doContexto || doContexto.startsWith("--")) throw new ErroPlano("uso", "--contexto-arquivo exige o caminho do arquivo");
+        try {
+          contexto = readFileSync(doContexto, "utf8");
+        } catch (e) {
+          throw new ErroPlano("contexto-ilegivel", `--contexto-arquivo ${doContexto}: ${e.message}`);
+        }
+      }
+      const saida = pedidoDaEtapa({ repo, ciclo, etapa: resto[0]?.startsWith("--") ? undefined : resto[0], rodada, arvore, ramo, contexto });
       process.stdout.write(`${JSON.stringify(saida)}\n`);
       return 0;
     }
