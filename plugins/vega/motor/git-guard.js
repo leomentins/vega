@@ -1,9 +1,7 @@
 "use strict";
 // FONTE UNICA (HN-38 T15, 09/09/2026): este arquivo e o hook, sem espelho nem copia.
 // Quem o alcanca e o motor da arvore (`hooks-do-motor.mjs
-// --executar git-guard.js`); o que e do projeto -- as saidas geradas que a excecao de
-// conteudo preservado libera -- vem da declaracao do projeto a fabrica (HN-29 T42), nunca
-// deste codigo.
+// --executar git-guard.js`).
 // PreToolUse guard: comandos git destrutivos via Bash/PowerShell tool.
 // Bloqueia o conjunto catastrófico (perda IRRECUPERÁVEL de trabalho ou histórico)
 // e libera o resto — merge, cherry-pick, checkout/switch de branch, worktree add
@@ -20,13 +18,12 @@
 // `off` e `soft` valem SO para a sessao (VEGA-26 T49, D-VEGA26-32): no tier subagent o modo
 // e `hard` qualquer que seja o arquivo, e o subagent nao grava `*-mode` nem `*-allow` por
 // Bash (`escritaDeEstadoPeloSubagent`, antes do early-exit sem `git`) nem por payload de escrita
-// de arquivo (`escritaDeArquivoPeloSubagent`, Write/Edit/MultiEdit/NotebookEdit e Serena). Desde a
-// VEGA-20 T9 este motor e o dono unico das duas, e tambem da regra do indice compartilhado
+// de arquivo (`escritaDeArquivoPeloSubagent`, Write/Edit/MultiEdit/NotebookEdit e Serena). Este
+// motor e o dono unico das duas (VEGA-20 T9), e tambem da regra do indice compartilhado
 // (`indiceCompartilhado`, portada do `shared-index-guard.js`).
 //
-// DESCARTE DA TROCA (VEGA-26 T34, matriz da T33, linha G1-troca): `git reset --keep <alvo>`
-// passa sem liberacao a mao quando o alvo e o origin do proprio ramo e o que sai e so
-// commit vazio ou ja na copia remota. Ver `descarteDaTroca` adiante.
+// DESCARTE (`reset --hard`, `clean -f`, `checkout -- <path>`, `restore`, `rm -f`, `branch -f`):
+// na sessao, vale so na arvore compartilhada. Ver `DESCARTE` e `descarteNaArvorePropria`.
 // Sempre passa: git read-only (log/show/diff/status), commit, push não-force.
 //
 // TIER SUBAGENT: contexto subagent é detectável pelo campo `agent_id`/`agent_type`
@@ -75,13 +72,8 @@
 // — motivado por medição do log real (git branch -D era o único padrão deste hook com volume
 // repetido de escape manual). Sessão main apenas; fail-closed em qualquer erro do verificador.
 
-// 2026-08-26: excecao de CONTEUDO PRESERVADO na sessao main para `worktree remove
-// --force` de arvore limpa e para descarte por path cujo blob ja vive numa ponta de ref ou
-// cujo path e artefato gerado (ruling 1b de Leo, medido sobre 130 bloqueios de sessao main
-// em 30 dias). Ver `contentPreserved` adiante. Tier subagent INTACTO -- a excecao recusa de
-// cara se `isSubagent`.
-
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { execFileSync } = require("child_process");
 
@@ -117,10 +109,18 @@ const hasShort = (args, letter) =>
   args.some((a) => /^-[a-zA-Z]+$/.test(a) && a.slice(1).includes(letter));
 const forced = (args) => hasLong(args, "--force") || hasShort(args, "f");
 
+// DESCARTE marca a regra que so vale na arvore COMPARTILHADA (`.git` diretorio), onde o trabalho
+// nao commitado pode ser de outra sessao. Na worktree linkada ele e da propria sessao: as
+// recusas de sessao principal medidas de 17 a 24/12/2026 foram todas la, nenhuma na compartilhada.
+// `branch -f/-M` mexe em ref comum e entra mesmo assim: o git ja recusa ramo aberto noutra arvore.
+// O subagent segue no tier dele: a arvore onde ele roda e de quem o despachou.
+const DESCARTE = true;
+
 const BLOCKED = [
   [
     mainSub("reset", (args) => hasLong(args, "--hard", "--merge", "--keep")),
     "git reset --hard/--merge/--keep",
+    DESCARTE,
   ],
   // `--force-with-lease` liberado na sessão MAIN por ruling de Leo (26/08/2026):
   // custo de pedir autorização one-shot toda vez > risco, dado que ele sempre aprova e o
@@ -130,20 +130,22 @@ const BLOCKED = [
   // ou não, sem exceção — não tocado por este ruling. `hasLong` preserva o recorte por
   // construcao: `--force-with-lease` e `--force-if-includes` nao sao `--force`.
   [mainSub("push", forced), "git push --force"],
-  [mainSub("clean", forced), "git clean -f"],
+  [mainSub("clean", forced), "git clean -f", DESCARTE],
   // `git branch -D` liberado na sessão MAIN por ruling de Leo (26/08/2026), mesmo
   // rationale do push acima. A trava de SUBAGENT (`subagentBranchFlag`, linha ~406) é
   // camada estrutural separada — nasceu do incidente HN-10 (subagent apagando branch
   // sozinho) e o próprio design da linha de allow-file a torna impossível de contornar
   // por autoautorização (linha "queimada mesmo quando recusada"). NÃO tocada aqui.
   [() => false, "git branch -D (liberado na sessão main — ver ruling acima)"],
-  // o subcomando de stash e SEMPRE o primeiro argumento (o git exige) -- mesma leitura que
-  // `subagentStash` ja fazia do outro lado.
+  // A pilha de stash e de todas as arvores: barra `clear` e o `pop`/`drop` que tira o topo sem
+  // dizer qual. Com a entrada nomeada passa (o `drop` imprime o sha, e `stash apply <sha>` a traz).
   [
-    mainSub("stash", (args) =>
-      ["pop", "drop", "clear"].includes((args[0] || "").toLowerCase()),
-    ),
-    "git stash pop/drop/clear",
+    mainSub("stash", ([verbo, ...resto]) => {
+      const v = (verbo || "").toLowerCase();
+      if (v === "clear") return true;
+      return (v === "pop" || v === "drop") && !resto.some((a) => /^(?:stash@|\d+$|\$(?!null\b))/.test(a));
+    }),
+    "git stash clear, ou pop/drop sem dizer a entrada",
   ],
   // checkout/switch para troca de branch são LIVRES (sem overguard); bloqueiam só
   // as formas que DESCARTAM mudanças locais.
@@ -153,6 +155,7 @@ const BLOCKED = [
       (args) => args.includes("--") || args.includes(".") || forced(args),
     ),
     "git checkout com descarte de mudanças locais (-- <path> / . / -f)",
+    DESCARTE,
   ],
   [
     mainSub(
@@ -160,9 +163,25 @@ const BLOCKED = [
       (args) => hasLong(args, "--discard-changes") || forced(args),
     ),
     "git switch com descarte de mudanças locais",
+    DESCARTE,
+  ],
+  // precisa de exceção read-only, que prefixo frouxo não expressava — `restore --staged`
+  // é inofensivo, `restore .` é irrecuperável. Ja nasceu por posicao de subcomando.
+  [restoreDiscardsWorktree, "git restore com descarte da árvore de trabalho", DESCARTE],
+  // Vieram do `git-destructive-gaps-guard` (G4 e G5) em 24/12/2026.
+  [
+    mainSub("rm", (args) => forced(args) || (hasLong(args, "--cached") && (hasShort(args, "r") || hasShort(args, "R")))),
+    "git rm -f / git rm -r --cached",
+    DESCARTE,
+  ],
+  [
+    mainSub("branch", (args) => (forced(args) || hasShort(args, "M")) && !hasLong(args, "--delete") && !hasShort(args, "d") && !hasShort(args, "D")),
+    "git branch -f/-M",
+    DESCARTE,
   ],
   // LIBERADOS (não-destrutivos): git merge, git cherry-pick, git worktree add cru.
-  // Passam direto — só a remoção forçada de worktree é destrutiva o bastante p/ bloquear.
+  // Passam direto — só a remoção forçada de worktree é destrutiva o bastante p/ bloquear. Fica por
+  // último: a árvore limpa libera o comando, e só pode liberar o que as de cima já deixaram.
   [
     mainSub(
       "worktree",
@@ -170,9 +189,6 @@ const BLOCKED = [
     ),
     "git worktree remove --force",
   ],
-  // precisa de exceção read-only, que prefixo frouxo não expressava — `restore --staged`
-  // é inofensivo, `restore .` é irrecuperável. Ja nasceu por posicao de subcomando.
-  [restoreDiscardsWorktree, "git restore com descarte da árvore de trabalho"],
 ];
 
 // --- leitura por POSIÇÃO DE SUBCOMANDO (usada só pelas regras que precisam de exceção
@@ -349,25 +365,8 @@ function restoreDiscardsWorktree(cmd) {
 // mesma lógica NUNCA cobria o tier subagent (recusa de cara se `isSubagent`) — essa camada
 // segue exatamente como estava, ver `subagentBranchFlag` abaixo.
 
-// --- EXCECAO DE CONTEUDO PRESERVADO (ruling de Leo 26/08/2026 -- opcao 1b) ---
-//
-// Mesma forma do extinto `branchDeleteContentPreserved`: nao afrouxa a regra, PROVA que
-// aquela invocacao nao perde nada. Sessao MAIN apenas -- `isSubagent` recusa de cara, e e
-// por isso que o tier subagent do HN-10 continua intacto. Fail-closed em QUALQUER erro:
-// se o verificador nao conseguir provar, bloqueia.
-//
-// Medida que a motivou (`.claude/state/git-guard.log`, 130 bloqueios de sessao main em 30
-// dias): 16 dos 38 descartes por path eram o `next-env.d.ts` do app -- arquivo que o
-// `next build` REESCREVE sozinho -- e 2 eram `types.ts`, que o `gen-types` regenera. Os
-// 5 `worktree remove --force` tinham alvo sob `/tmp` nos 5 casos, sem excecao: worktree
-// efemera de verificacao, cujo conteudo e um checkout.
-//
-// As duas metades provam coisas DIFERENTES, e a distincao importa:
-//   . artefato GERADO e seguro por ser REPRODUZIVEL (o conteudo descartado nao existe em
-//     ref nenhuma -- e a reescrita do build; o que o restaura e o comando que o gera);
-//   . o resto e seguro por ser PRESERVADO (o blob que sai ja esta numa ponta de ref).
-// Confundir as duas liberaria descarte de trabalho autorado sob o rotulo errado.
-
+// `git worktree remove --force` mira a arvore de OUTRO: passa so quando o git prova que ela esta
+// limpa ou que o diretorio sumiu. Sessao principal apenas; qualquer erro do verificador barra.
 const { execFileSync: _efs } = require("child_process");
 
 function gitProbe(args, cwd, timeout = 4000) {
@@ -380,34 +379,10 @@ function gitProbe(args, cwd, timeout = 4000) {
   });
 }
 
-// Artefato gerado: caminho EXATO (nunca glob) + o comando que o reproduz, para a mensagem
-// nao virar folclore. A lista e do PROJETO: o campo `saidas_geradas` da declaracao
-// (`<raiz>/.vega/declaracao.json`), lido pela mesma `saidasGeradas` que a conducao usa.
-// Lista fechada: entrada nova exige medicao no log. Declaracao AUSENTE = lista vazia, e o
-// guard decide sobre todo o resto como antes; presente e ilegivel, ou com forma errada,
-// lanca -- e quem chama recusa alto (exit 2), nunca cai calado na lista vazia.
-//
-// A raiz e o `CLAUDE_PROJECT_DIR` ou, sem ele, a arvore onde o motor mora (D-HN29-22a). Na
-// fonte, essa arvore E o projeto; no consumidor o motor mora no cache do plugin, que nao tem
-// `.vega/`, e a lista sai vazia -- nenhuma saida liberada, falha fechado. Difere do
-// `lean-entry-check` so nesse recuo: o cwd do comando nunca escolhe a declaracao.
 const ARVORE_DO_MOTOR = path.resolve(__dirname, "..", "..", "..", "..");
 
 function raizDoProjeto() {
   return process.env.CLAUDE_PROJECT_DIR || ARVORE_DO_MOTOR;
-}
-
-// O leitor e ESM; `require` dele exige Node >= 22.12. Sem isso a falha nao e da declaracao,
-// e a mensagem nao pode dizer que e.
-function motivoDaDeclaracao(hook, e) {
-  if (e && e.code === "ERR_REQUIRE_ESM")
-    return hook + ": leitor da declaracao nao carregou -- Node >= 22.12 exigido (" + process.version + ")\n";
-  return hook + ": declaracao do projeto ilegivel -- " + String((e && e.message) || e) + "\n";
-}
-
-function saidasGeradasDoProjeto() {
-  const { saidasGeradas } = require("../scripts/vega/declaracao.mjs");
-  return new Map(saidasGeradas(raizDoProjeto()).map((s) => [s.caminho, s.comando]));
 }
 
 function normPath(p) {
@@ -436,69 +411,6 @@ function canonDir(p) {
   const msys = v.match(/^\/([a-zA-Z])\/(.*)$/);
   if (msys) v = msys[1] + ":/" + msys[2];
   return v.toLowerCase().replace(/\/+$/, "");
-}
-
-// O blob que esta no disco AGORA existe na ponta de alguma ref? Se sim, descarta-lo nao
-// perde nada -- e recuperavel por `git show <ref>:<path>`. Varre so as PONTAS (barato e
-// suficiente para o caso real: trabalho movido para uma branch antes de limpar a arvore).
-// Nao achar e resposta valida e BLOQUEIA -- falso-negativo aqui e seguro, o inverso nao.
-function blobLivesOnSomeRef(rel, cwd) {
-  let atual;
-  try {
-    atual = gitProbe(["hash-object", "--", rel], cwd).trim();
-  } catch {
-    return false;
-  }
-  if (!/^[0-9a-f]{40}$/.test(atual)) return false;
-  let refs;
-  try {
-    refs = gitProbe(["for-each-ref", "--format=%(refname)"], cwd)
-      .split("\n")
-      .filter(Boolean);
-  } catch {
-    return false;
-  }
-  for (const ref of refs) {
-    try {
-      if (gitProbe(["rev-parse", ref + ":" + rel], cwd).trim() === atual)
-        return true;
-    } catch {
-      /* path inexistente naquela ref -- segue */
-    }
-  }
-  return false;
-}
-
-// Descarte por path: TODOS os paths nomeados tem de se qualificar. Path nao-enumeravel
-// (`.`, `-f`, `$(cat lista)`) reprova por construcao -- sem saber o que sai, nao ha como
-// provar que nada se perde.
-function discardPathsPreserved(cmd, cwd, geradas) {
-  const motivos = [];
-  const subs = gitSubcommands(cmd).filter(
-    ({ sub }) => sub === "checkout" || sub === "restore",
-  );
-  if (!subs.length) return null;
-  for (const { args } of subs) {
-    const i = args.indexOf("--");
-    const paths = (i >= 0 ? args.slice(i + 1) : args).filter(
-      (a) => !a.startsWith("-") && !isRedirect(a),
-    );
-    if (!paths.length) return null;
-    for (const bruto of paths) {
-      const rel = normPath(bruto);
-      if (/[*?$`()[\]]/.test(rel)) return null; // glob ou substituicao -- inenumeravel
-      if (geradas.has(rel)) {
-        motivos.push(rel + " (gerado por `" + geradas.get(rel) + "`)");
-        continue;
-      }
-      if (blobLivesOnSomeRef(rel, cwd)) {
-        motivos.push(rel + " (blob vivo numa ponta de ref)");
-        continue;
-      }
-      return null;
-    }
-  }
-  return motivos.length ? motivos.join(" . ") : null;
 }
 
 // `worktree remove --force`: preservado quando a arvore alvo NAO tem mudanca pendente --
@@ -557,165 +469,6 @@ function worktreeRemoveClean(cmd, cwd) {
     motivos.push(alvo + " (arvore limpa)");
   }
   return motivos.length ? motivos.join(" . ") : null;
-}
-
-function isDiscardOp(op) {
-  return op.startsWith("git checkout com descarte") || op.startsWith("git restore");
-}
-
-function contentPreserved(op, cmd, cwd, geradas) {
-  if (op.startsWith("git worktree remove")) return worktreeRemoveClean(cmd, cwd);
-  if (isDiscardOp(op)) return discardPathsPreserved(cmd, cwd, geradas);
-  return null;
-}
-
-// --- DESCARTE DA TROCA (VEGA-26 T34; matriz da T33, linha G1-troca) ---
-//
-// Caso medido: na volta do ATRM-53 a arvore que assumiu a posse precisou de
-// `reset --keep origin/<ramo>` para largar um commit VAZIO duplicado, e G1 recusou 4 vezes;
-// o one-shot era lido do cwd e o classificador barrou grava-lo. Nada se perdia. A passagem
-// nao afrouxa G1: PROVA, comando a comando, que aquela invocacao nao perde nada.
-//
-// O que prova, e o que fecha (19-a: neste caminho, que libera, todo erro barra):
-//   . forma unica e literal -- `git reset --keep <alvo>` e nada mais no comando: sem `-C`,
-//     sem `cd`, sem encadear, sem aspas. `--keep` recusa sozinho se a mudanca local conflitar,
-//     entao a arvore de trabalho nao se perde; o que sobra e o que o reset tira do ramo;
-//   . a posse pela declaracao do projeto (campo `posse`): o comando nomeado diz `dona` ou
-//     `sem-posse`. Sem o campo, declaracao malformada, timeout, `outra` ou `nao-li` => sem
-//     liberacao (o bloqueio de G1 segue igual ao de antes). O motor nao importa script do
-//     projeto (D-VEGA26-15): o comando roda por processo filho, da raiz do projeto;
-//   . o alvo e o SHA do `git ls-remote <url de push> refs/heads/<ramo corrente>`, nunca a ref
-//     de rastreio `refs/remotes/origin/*` -- local e forjavel por `update-ref` ou por um
-//     `fetch` de outro `remote set-url`. `ls-remote` que falha, SHA que nao existe aqui, ou
-//     alvo que resolve noutro SHA => barra;
-//   . cada commit de `<alvo>..HEAD` tem `tree == tree do primeiro pai` (vazio) ou e ancestral
-//     do SHA remoto. Commit raiz nao e vazio.
-// Residual declarado: um `remote set-url` para um repositorio falso que CONTENHA os commits
-// locais com conteudo engana o `ls-remote`. Montar esse repositorio e ato deliberado; o
-// threat model deste guard e agente confuso, nao adversario.
-const ALVO_DA_TROCA =
-  /^(?:[A-Za-z0-9_][A-Za-z0-9._/^~-]*|(?:[A-Za-z0-9_][A-Za-z0-9._/-]*)?@\{(?:u|upstream)\})$/;
-const NOME_DE_REMOTO = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
-const ESTADOS_QUE_LIBERAM = new Set(["dona", "sem-posse"]);
-const PRAZO_DA_POSSE_MS = 6000;
-const PRAZO_DO_LS_REMOTE_MS = 6000;
-// Teto do caminho inteiro: com a `raizDaArvore` (4 s) antes, fica abaixo do `timeout: 15` do hook; hook morto por timeout e erro nao
-// bloqueante para o harness, e o descarte passaria sem guard (19-a: o caminho que libera fecha).
-const PRAZO_DA_TROCA_MS = 8000;
-const TETO_DE_COMMITS_DA_TROCA = 50;
-
-function formaDaTroca(cmd) {
-  if (/[\r\n]/.test(cmd)) return null;
-  const t = cmd.trim().split(/[ \t]+/);
-  if (t.length !== 4 || t[0] !== "git" || t[1] !== "reset" || t[2] !== "--keep") return null;
-  return ALVO_DA_TROCA.test(t[3]) ? t[3] : null;
-}
-
-function lerPosseDoProjeto(raiz, prazoMs = PRAZO_DA_POSSE_MS) {
-  const { posseDoProjeto } = require("../scripts/vega/declaracao.mjs");
-  const posse = posseDoProjeto(raizDoProjeto());
-  if (!posse) return { libera: false, motivo: "projeto sem `posse` declarada" };
-  const [exe, ...resto] = posse.comando;
-  const r = require("child_process").spawnSync(
-    exe === "node" ? process.execPath : exe,
-    [...resto, "--arvore", raiz],
-    {
-      cwd: raizDoProjeto(),
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: prazoMs,
-      windowsHide: true,
-    },
-  );
-  if (r.error) return { libera: false, motivo: "leitura da posse falhou: " + (r.error.code || r.error.message) };
-  if (r.status !== 0) return { libera: false, motivo: "leitura da posse saiu " + r.status };
-  const linha = String(r.stdout || "").trim().split("\n").pop();
-  const estado = JSON.parse(linha).estado; // JSON torto lanca: quem chama barra
-  if (!ESTADOS_QUE_LIBERAM.has(estado))
-    return { libera: false, motivo: "posse: " + JSON.stringify(estado) };
-  return { libera: true, estado };
-}
-
-/**
- * `null` quando o comando nao e a forma da troca (segue o fluxo comum); senao
- * `{ ok: true|false, motivo }`. Nao lanca: erro e `ok: false`.
- */
-function descarteDaTroca(cmd, raiz) {
-  const alvo = formaDaTroca(cmd);
-  if (alvo === null) return null;
-  const falha = (motivo) => ({ ok: false, motivo });
-  const fim = Date.now() + PRAZO_DA_TROCA_MS;
-  // Prazo de cada probe = o menor entre o teto dela e o que resta; sem resto, lanca e barra.
-  const prazo = (teto = 4000) => {
-    const resta = fim - Date.now();
-    if (resta <= 0) throw new Error("prazo do descarte da troca estourou");
-    return Math.min(teto, resta);
-  };
-  const probe = (args, teto) => gitProbe(args, raiz, prazo(teto));
-  try {
-    if (!raiz) return falha("sem raiz do repositorio");
-    const posse = lerPosseDoProjeto(raiz, prazo(PRAZO_DA_POSSE_MS));
-    if (!posse.libera) return falha(posse.motivo);
-
-    let ref;
-    try {
-      ref = probe(["symbolic-ref", "-q", "HEAD"]).trim();
-    } catch {
-      return falha("HEAD destacado");
-    }
-    if (!ref.startsWith("refs/heads/")) return falha("HEAD fora de refs/heads");
-    const ramo = ref.slice("refs/heads/".length);
-    let remoto = "origin";
-    try {
-      remoto = probe(["config", "--get", "branch." + ramo + ".remote"]).trim() || "origin";
-    } catch {
-      /* sem upstream configurado: origin */
-    }
-    if (!NOME_DE_REMOTO.test(remoto)) return falha("remoto do ramo ilegivel: " + remoto);
-    const url = probe(["remote", "get-url", "--push", remoto]).trim();
-    if (!url) return falha("remoto sem url de push");
-    const linhas = probe(["ls-remote", url, ref], PRAZO_DO_LS_REMOTE_MS)
-      .split("\n")
-      .map((l) => l.trim().split(/\s+/))
-      .filter((c) => c.length === 2 && c[1] === ref);
-    if (linhas.length !== 1 || !/^[0-9a-f]{40,64}$/.test(linhas[0][0]))
-      return falha("ls-remote sem " + ref + " em " + remoto);
-    const remotoSha = linhas[0][0];
-    const alvoSha = probe(["rev-parse", "--verify", "-q", alvo + "^{commit}"]).trim();
-    if (alvoSha !== remotoSha)
-      return falha("alvo " + alvo + " (" + alvoSha.slice(0, 8) + ") nao e o " + remoto + "/" + ramo + " do ls-remote (" + remotoSha.slice(0, 8) + ")");
-
-    const sai = probe(["rev-list", remotoSha + "..HEAD"]).split("\n").filter(Boolean);
-    if (sai.length > TETO_DE_COMMITS_DA_TROCA)
-      return falha(sai.length + " commits sairiam (teto " + TETO_DE_COMMITS_DA_TROCA + ")");
-    let vazios = 0;
-    for (const c of sai) {
-      const pais = probe(["rev-list", "--parents", "-n", "1", c]).trim().split(/\s+/).slice(1);
-      if (
-        pais.length > 0 &&
-        probe(["rev-parse", c + "^{tree}"]).trim() ===
-          probe(["rev-parse", pais[0] + "^{tree}"]).trim()
-      ) {
-        vazios++;
-        continue;
-      }
-      // o merge-base sem prazo restante lanca no `prazo`, antes do git: cai no catch e barra
-      try {
-        probe(["merge-base", "--is-ancestor", c, remotoSha]);
-        continue;
-      } catch {
-        return falha("commit " + c.slice(0, 8) + " tem conteudo fora de " + remoto + "/" + ramo);
-      }
-    }
-    return {
-      ok: true,
-      motivo:
-        "alvo = " + remoto + "/" + ramo + " pelo ls-remote (" + remotoSha.slice(0, 8) + "); posse " +
-        posse.estado + "; sai(em) " + sai.length + " commit(s), " + vazios + " vazio(s), o resto ja na copia remota",
-    };
-  } catch (e) {
-    return falha("erro do guard no descarte da troca: " + String((e && e.message) || e).split("\n")[0]);
-  }
 }
 
 function raizDaArvore(cwd) {
@@ -780,7 +533,10 @@ const SUBAGENT_BLOCKED = [
   [subagentSub("rebase"), "git rebase"],
   [subagentSub("cherry-pick"), "git cherry-pick"],
   [subagentSub("push"), "git push"],
-  [subagentSub("worktree"), "git worktree"],
+  [
+    (cmd) => gitSubcommands(cmd).some(({ sub, args }) => sub === "worktree" && args[0] !== "list"),
+    "git worktree (`worktree list` passa)",
+  ],
   // G1s fundida do `git-destructive-gaps-guard` (VEGA-26 T35, D-VEGA26-30): o subagent não mexe
   // no índice nem na árvore compartilhada, nem `restore --staged`. A G9 do BLOCKED cobre só o
   // descarte da árvore, e na sessão `--staged` sozinho segue livre.
@@ -788,404 +544,25 @@ const SUBAGENT_BLOCKED = [
   [subagentBranchFlag, "git branch -d/-D/-m/-f"],
 ];
 
-// ESCRITA DE MODO E ALLOW PELO SUBAGENT (VEGA-26 T49, D-VEGA26-32). O modo `off` de qualquer
-// guard e o `*-allow` que a sessao consome sao o desligamento e a autorizacao do operador; se o
-// subagent os gravasse, o tier viraria decoracao. Casamento LARGO, sobre o comando CRU (o nome
-// pode vir entre aspas, em variavel ou fatiado dentro de `node -e`): qualquer mencao a `-mode`,
-// `-allow` ou `.claude/state` com um segmento que nao seja leitura pura, ou com redirect de
-// escrita, barra. Leitura = todo segmento comeca por um verbo de LEITURA e nao ha `>`.
-// Falso positivo aceito (ex.: `sed -n` sobre um `*-mode`), e o teste conta. `--mode`/`--allow-*`
-// (flag) nao contam como mencao. O curinga que o shell expande para um `*-mode`/`*-allow`
-// existente tambem e mencao (adiante). Residual: o nome montado so de pedacos sem `-mode`,
-// `-allow` nem `.claude/state` (`$a$b`) escapa — threat model e agente confuso, nao adversario.
-// Residual do mesmo tipo (D29a, VEGA-20): caminho de estado escrito com `/./` (`.claude/./state`)
-// ou dividido por dois `cd` (`cd .claude && cd state`) nao conta como mencao; os `*-mode` e
-// `*-allow` seguem protegidos pelo proprio nome, que o casamento ve em qualquer caminho.
-// Curinga (VEGA-26 T36/2, achados do `security-reviewer`): `echo off > .claude/st*/git-guard-mo?e`
-// nao tem nenhum dos tres literais, e o shell o expande para o arquivo de modo. Cada palavra e
-// lida como o shell a le (aspas e `\` viram literal, o resto pode ser curinga: `*`, `?`, `[..]`,
-// `{a,b}`, inclusive chave que atravessa `/`); palavra com curinga vira regex do caminho INTEIRO
-// e e casada contra cada `*-mode`/`*-allow` que existe no `.claude/state` do cwd ou de um
-// ancestral (caminho absoluto, e `.claude/state/<nome>` sob qualquer prefixo). Casou ⇒ mencao.
-// Extglob (`+(`, `@(`, `!(`, `*(`, `?(`) fora de aspas conta como mencao sem casar. Curinga que nao
-// casa arquivo existente nao expande, e o shell grava o nome literal, fora do estado. `*` aqui
-// atravessa `/` (o do shell nao): alarga o casamento, nunca o estreita. Expansao na palavra
-// (`$PWD/.claude/st*/…`, `$'o'`, `$(pwd)`) vale `.*` quando a palavra ja tem curinga; sem curinga,
-// e o residual `$a$b` de cima.
-// `read-mode-file.js` e a lib que LE o modo: citar o nome dela nao e mencao.
-const MENCAO_DE_ESTADO = /(?<!-)-mode(?!-file\.js)|(?<!-)-allow|\.claude[\\/]+state/i;
-// Lista FECHADA (VEGA-20 T9, D9a do operador): verbo que so le. `git` entra so com subcomando de
-// leitura (`SUBCOMANDOS_GIT_DE_LEITURA`). Verbo da lista que grava ou executa por OPCAO segue
-// barrado (`opcaoQueGrava`). Interpretador (`node`, `python3`, `perl`, `ruby`, `awk`, `sed`, `find`,
-// `xargs`, `env`, `bash -c`, `sh -c`) fica fora de proposito: o falso-positivo de `node -e` /
-// `python3 -c` so de leitura e residuo declarado, contado a parte (`residuo_interpretador`, T26).
-const VERBOS_DE_LEITURA = new Set([
-  "cat",
-  "grep",
-  "ls",
-  "test",
-  "stat",
-  "head",
-  "tail",
-  "cd",
-  "wc",
-  "sort",
-  "uniq",
-  "cut",
-  "diff",
-  "file",
-  "basename",
-  "dirname",
-  "realpath",
-  "git",
-]);
-const SUBCOMANDOS_GIT_DE_LEITURA = new Set([
-  "log",
-  "show",
-  "diff",
-  "status",
-  "rev-parse",
-  "ls-files",
-  "ls-tree",
-  "grep",
-  "merge-base",
-]);
-// atribuicao antes de `git` que muda o que ele executa ou onde grava
-const AMBIENTE_GIT_QUE_EXECUTA = /^(?:GIT_[A-Za-z0-9_]*|PAGER)=/;
-
-// opcao longa por PREFIXO, como o getopt do GNU e o parse-options do git a aceitam: `--out`,
-// `--output`, `--output=f` casam `--output`. Prefixo de 1 letra (`--o`) tambem: alarga, nunca estreita.
-function longaCasa(tok, ...nomes) {
-  if (!tok.startsWith("--") || tok.length < 3) return false;
-  const n = tok.includes("=") ? tok.slice(0, tok.indexOf("=")) : tok;
-  return nomes.some((nome) => nome.startsWith(n));
-}
-// grupo curto que contem a letra: `-o`, `-uo`, `-ofile`, `-Ovim`, `-iO`. Valor colado conta como
-// letra do grupo (`-tO` le como contendo `O`): falso-positivo fechado, nunca escape.
-const curtaContem = (tok, letra) => /^-[^-]/.test(tok) && tok.slice(1).includes(letra);
-
-// O verbo de leitura grava ou executa por opcao? `palavras` ja sem as atribuicoes do comeco.
-function opcaoQueGrava(palavras, atribuicoes) {
-  const [verbo, ...args] = palavras;
-  const ate = args.indexOf("--");
-  const opcoes = (ate >= 0 ? args.slice(0, ate) : args).filter((a) => a.startsWith("-") && a !== "-");
-  if (verbo === "sort")
-    return opcoes.some(
-      (a) => curtaContem(a, "o") || longaCasa(a, "--output", "--compress-program"),
-    );
-  if (verbo === "file") return opcoes.some((a) => curtaContem(a, "C") || longaCasa(a, "--compile"));
-  if (verbo === "uniq") {
-    // `uniq ENTRADA SAIDA` grava a SAIDA. `-f`/`-s`/`-w` consomem o token seguinte.
-    let posicionais = 0;
-    let fimDasOpcoes = false;
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i];
-      if (!fimDasOpcoes && a === "--") {
-        fimDasOpcoes = true;
-        continue;
-      }
-      if (!fimDasOpcoes && a.startsWith("-") && a !== "-") {
-        if (/^-[fsw]$/.test(a)) i++;
-        continue;
-      }
-      posicionais++;
-    }
-    return posicionais >= 2;
-  }
-  if (verbo === "git") {
-    if (atribuicoes.some((a) => AMBIENTE_GIT_QUE_EXECUTA.test(a))) return true;
-    // opcoes GLOBAIS (antes do subcomando): `-c`/`--config-env` trocam config (pager, diff
-    // externo), `--exec-path` troca o binario que roda.
-    let j = 0;
-    for (; j < args.length && args[j].startsWith("-"); j++) {
-      const a = args[j];
-      if (a === "-c" || longaCasa(a, "--config-env", "--exec-path") || /^-c./.test(a)) return true;
-      if (VALUE_OPTS.has(a)) j++;
-    }
-    const sub = (args[j] || "").toLowerCase();
-    if (!SUBCOMANDOS_GIT_DE_LEITURA.has(sub)) return true;
-    const resto = args.slice(j + 1);
-    const corte = resto.indexOf("--");
-    return (corte >= 0 ? resto.slice(0, corte) : resto).some(
-      (a) =>
-        a.startsWith("-") &&
-        (longaCasa(a, "--output", "--open-files-in-pager", "--ext-diff") ||
-          (!a.startsWith("--") && curtaContem(a, "O"))),
-    );
-  }
-  return false;
-}
+// ESCRITA DE MODO E ALLOW PELO SUBAGENT (VEGA-26 T49, D-VEGA26-32). O modo de um guard e o
+// `*-allow` que a sessao consome sao do operador. Conta so a escrita DIRETA num arquivo
+// `*-mode`/`*-allow`: redirecao, comando que grava, move ou apaga, e a chamada de escrita de
+// node/python. Ate 24/12/2026 a regra lia o shell inteiro e barrava o que nao provasse ser
+// leitura: 495 recusas em 7 dias, em 331 subagentes, nenhuma escrita de estado entre elas.
+// Residual aceito (agente confuso, nao adversario): nome montado por curinga, variavel ou pedacos.
+const NOME_DE_ESTADO = "(?<![^\\s'\"`=/(+:>|])(?!-)[^\\s'\"`;|&<>()]*-(?:mode|allow)(?![\\w.*-])";
+const GRAVA_ESTADO = new RegExp(
+  [
+    ">\\|?\\s*[\"']?" + NOME_DE_ESTADO,
+    "(?:^|[\\s;|&(])(?:tee|cp|mv|rm|ln|touch|truncate|install|(?:Set|Add)-Content|Out-File|sed\\s+(?:-\\S+\\s+)*-i\\S*)\\s[^\\n;|&<>]*?" + NOME_DE_ESTADO,
+    "(?:(?:write|append)File|rm|unlink|rename|copyFile)(?:Sync)?\\([^;\\n]*?" + NOME_DE_ESTADO,
+    "Path\\([^;\\n]*?" + NOME_DE_ESTADO + "[\"'][^;\\n]*?\\.write_",
+    "open\\([^;\\n]*?" + NOME_DE_ESTADO + "[\"'][^;\\n]*?,\\s*[\"'][wax]",
+  ].join("|"),
+  "i",
+);
+const escritaDeEstadoPeloSubagent = (cmd) => GRAVA_ESTADO.test(cmd);
 const ARQUIVO_DE_ESTADO = /-(mode|allow)$/i;
-const EXTGLOB = new Set(["+", "@", "!", "*", "?"]);
-// Teto do casamento (re-review 2, ReDoS): palavra com mais curingas ou mais longa que isto conta
-// como mencao sem montar regex. Nenhum comando de trabalho normal chega perto.
-const MAX_CORINGAS = 8;
-const MAX_PALAVRA = 256;
-
-function caminhosDeEstado(cwd) {
-  const alvos = [];
-  let dir = path.resolve(cwd);
-  for (;;) {
-    const st = path.join(dir, ".claude", "state");
-    if (fs.existsSync(st))
-      for (const n of fs.readdirSync(st))
-        if (ARQUIVO_DE_ESTADO.test(n)) alvos.push(path.join(st, n).replace(/\\/g, "/"), ".claude/state/" + n);
-    const pai = path.dirname(dir);
-    if (pai === dir) break;
-    dir = pai;
-  }
-  return alvos;
-}
-
-// Palavras do comando como o shell as le: lista de { c, literal } por palavra.
-// Expansao que comeca em `i` (`$VAR`, `${..}`, `$(..)`, crase, `$'..'`): devolve o indice do
-// ultimo caractere dela, ou -1. O valor nao se le daqui: na regex ela vale `.*` (re-review 2).
-function fimDaExpansao(cmd, i) {
-  const c = cmd[i];
-  if (c === "`") {
-    const fim = cmd.indexOf("`", i + 1);
-    return fim < 0 ? cmd.length - 1 : fim;
-  }
-  if (c !== "$" || i + 1 >= cmd.length) return -1;
-  const p = cmd[i + 1];
-  const fechaPar = (abre, fecha) => {
-    let nivel = 0;
-    for (let j = i + 1; j < cmd.length; j++) {
-      if (cmd[j] === abre) nivel++;
-      else if (cmd[j] === fecha && --nivel === 0) return j;
-    }
-    return cmd.length - 1;
-  };
-  if (p === "(") return fechaPar("(", ")");
-  if (p === "{") return fechaPar("{", "}");
-  if (p === "'") {
-    let j = i + 2;
-    for (; j < cmd.length && cmd[j] !== "'"; j++) if (cmd[j] === "\\") j++;
-    return Math.min(j, cmd.length - 1);
-  }
-  const m = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])/.exec(cmd.slice(i + 1));
-  return m ? i + m[0].length : -1;
-}
-
-function palavrasDoShell(cmd) {
-  const palavras = [];
-  let atual = [];
-  const fecha = () => {
-    if (atual.length) palavras.push(atual);
-    atual = [];
-  };
-  for (let i = 0; i < cmd.length; i++) {
-    const c = cmd[i];
-    const exp = fimDaExpansao(cmd, i);
-    if (exp >= 0) {
-      atual.push({ c: "", literal: false, expansao: true });
-      i = exp;
-    } else if (c === "$" && cmd[i + 1] === '"') {
-      // `$"..."` (traducao de locale) e aspas duplas para o casamento
-    } else if (c === "'") {
-      const fim = cmd.indexOf("'", i + 1);
-      const ate = fim < 0 ? cmd.length : fim;
-      for (const l of cmd.slice(i + 1, ate)) atual.push({ c: l, literal: true });
-      i = ate;
-    } else if (c === '"') {
-      let j = i + 1;
-      for (; j < cmd.length && cmd[j] !== '"'; j++) {
-        const e = fimDaExpansao(cmd, j);
-        if (e >= 0) {
-          atual.push({ c: "", literal: false, expansao: true });
-          j = e;
-          continue;
-        }
-        if (cmd[j] === "\\" && j + 1 < cmd.length) j++;
-        atual.push({ c: cmd[j], literal: true });
-      }
-      i = j;
-    } else if (c === "\\") {
-      if (i + 1 < cmd.length) atual.push({ c: cmd[++i], literal: true });
-    } else if (/[\s|;&<>]/.test(c)) fecha();
-    else atual.push({ c, literal: false });
-  }
-  fecha();
-  return palavras;
-}
-
-const ESCAPA = (c) => c.replace(/[.+^$()|\\{}[\]*?/]/g, "\\$&");
-
-// regex do caminho inteiro; `null` = sem curinga; `true` = extglob (mencao sem casar)
-function curingaParaRegex(palavra) {
-  let re = "";
-  let chaves = 0;
-  let curinga = false;
-  let coringas = 0;
-  for (let i = 0; i < palavra.length; i++) {
-    const { c, literal, expansao } = palavra[i];
-    if (expansao) {
-      // vale qualquer coisa, mas sozinha nao faz da palavra um curinga (`echo $HOME > f` segue livre)
-      if (!re.endsWith(".*")) re += ".*";
-      continue;
-    }
-    if (literal) {
-      re += ESCAPA(c);
-      continue;
-    }
-    const prox = palavra[i + 1];
-    if (EXTGLOB.has(c) && prox && !prox.literal && prox.c === "(") return true;
-    if (/[*?[{]/.test(c) && ++coringas > MAX_CORINGAS) return true;
-    if (c === "*") {
-      if (!re.endsWith(".*")) re += ".*";
-      curinga = true;
-    } else if (c === "?") {
-      re += ".";
-      curinga = true;
-    } else if (c === "[") {
-      let fim = -1;
-      for (let j = i + 2; j < palavra.length; j++)
-        if (!palavra[j].literal && palavra[j].c === "]") {
-          fim = j;
-          break;
-        }
-      if (fim < 0) re += "\\[";
-      else {
-        let classe = palavra.slice(i + 1, fim).map((p) => p.c).join("");
-        classe = classe.replace(/^[!^]/, "\u0000").replace(/[\\\]^[]/g, "\\$&").replace(/^\u0000/, "^");
-        re += "[" + classe + "]";
-        i = fim;
-        curinga = true;
-      }
-    } else if (c === "{") {
-      chaves++;
-      re += "(?:";
-      curinga = true;
-    } else if (c === "}" && chaves > 0) {
-      chaves--;
-      re += ")";
-    } else if (c === "," && chaves > 0) re += "|";
-    else re += ESCAPA(c);
-  }
-  if (!curinga) return null;
-  // chave aberta sem fechar: o shell nao expande, mas fechar aqui so alarga o casamento
-  re += ")".repeat(chaves);
-  // `./`, `../` e `~/` na frente: o casamento e por sufixo de caminho
-  re = re.replace(/^(?:~\\\/|\\\.(?:\\\.)?\\\/)+/, "");
-  return new RegExp("^(?:.*/)?(?:" + re + ")$", "i");
-}
-
-// `cat > arquivo <<'EOF'`: com o marcador entre aspas o corpo e dado, e o shell nao expande nada
-// nele (regex de um teste, `!(a && b)`). Sai so da busca por CURINGA, e so quando o resto do comando
-// apenas le: qualquer outro verbo (`bash`, `pytest`, `make`) pode executar o que foi gravado. O nome
-// literal segue julgado sobre o comando cru.
-const CORPO_DE_ARQUIVO =
-  /(^|[\n;&|])[ \t]*cat[ \t]+(?:(>>?[ \t]*[\w./@-]+)[ \t]+<<-?[ \t]*(['"])(\w+)\3|<<-?[ \t]*(['"])(\w+)\5[ \t]*(>>?[ \t]*[\w./@-]+))[ \t]*\n(?:(?!\t*\4\6(?:\n|$))[^\n]*\n)*\t*\4\6(?=\n|$)/g;
-const NAO_EXECUTA = new Set([...VERBOS_DE_LEITURA, "sed", "echo", "mkdir"]);
-function semCorpoDeArquivo(cmd) {
-  const resto = cmd.replace(CORPO_DE_ARQUIVO, "$1");
-  // substituicao executa por dentro; aspa em comentario engoliria a linha seguinte na leitura
-  if (/\$\(|`|[<>]\(|\$['"]|(?:^|\s)#[^\n]*['"]/.test(resto)) return cmd;
-  const soLe = desaspar(resto.replace(/(^|\s)#[^\n]*/g, "$1")).texto.split(/[|;&\n]+/).every((seg) => {
-    const palavras = seg.trim().split(/\s+/);
-    return !palavras[0] || (NAO_EXECUTA.has(palavras[0]) && !opcaoQueGrava(palavras, []));
-  });
-  return soLe ? cmd.replace(CORPO_DE_ARQUIVO, "$1 cat $2$7") : cmd;
-}
-
-function curingaAlcancaEstado(cmd, cwd) {
-  let alvos = null;
-  for (const palavra of palavrasDoShell(semCorpoDeArquivo(cmd))) {
-    if (palavra.length > MAX_PALAVRA && palavra.some((p) => !p.literal && /[*?[{]/.test(p.c))) return true;
-    const re = curingaParaRegex(palavra);
-    if (re === null) continue;
-    if (re === true) return true;
-    if (alvos === null) alvos = caminhosDeEstado(cwd);
-    for (const a of alvos) if (re.test(a)) return true;
-  }
-  return false;
-}
-
-function escritaDeEstadoPeloSubagent(cmd, cwd) {
-  // `.cl''aude/st''ate/git-guard-mo\de`: o shell cola o nome que aspas e `\` cortam
-  const colado = cmd.replace(/['"\\]/g, "");
-  if (!MENCAO_DE_ESTADO.test(cmd) && !MENCAO_DE_ESTADO.test(colado) && !curingaAlcancaEstado(cmd, cwd || process.cwd()))
-    return false;
-  // `$(`, crase, substituicao de processo (`<(`, `>(`) e aspas ANSI-C (`$'…'`, `$"…"`) executam
-  // ou montam a palavra por fora do que esta leitura ve (fechamento de F1, `silent-failure-hunter`
-  // e `security-reviewer`: `cat <(tee .claude/state/x-mode <<<off)`)
-  if (/\$\(|`|[<>]\(|\$['"]/.test(cmd)) return true;
-  // Uma leitura so, caractere a caractere, como o shell (fechamento de F1, re-reviews do
-  // `security-reviewer`): regex de aspas simples e duplas em separado se atrapalham (`cat "'" ;
-  // cat a > <estado> ; cat "'"` sumia o meio). As palavras saem com aspas e `\` tirados e o
-  // conteudo mantido; `expande` marca `$`/crase fora de aspa simples e `{` fora de qualquer aspa,
-  // que montam a opcao depois desta leitura (`{--output=f,}`, `"${O:---output=f}"`).
-  const lido = desaspar(cmd);
-  if (lido.expande) return true;
-  // so a duplicacao de descritor (`2>&1`, `>&-`) sai; `>&arquivo` e `&>arquivo` e grava, e o `>`
-  // dele fica no texto para barrar
-  const texto = lido.texto
-    .replace(/\d*>\s*\/dev\/null/g, " ")
-    .replace(/\d*>&(?:\d+|-)(?![^\s|;&])/g, " ");
-  // `>` que sobra estava fora de aspas e sem escape: redirecao que grava
-  if (/>/.test(texto)) return true;
-  const segmentos = texto.split(/\|\||&&|[|;&\n\r]/);
-  for (const seg of segmentos) {
-    const palavras = seg.trim().split(/\s+/).filter(Boolean);
-    const atribuicoes = [];
-    while (palavras.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(palavras[0])) atribuicoes.push(palavras.shift());
-    // atribuicao cujo valor menciona estado prepara a escrita do seguinte (`f=.claude/state/...`);
-    // a que nao menciona e inerte (`X=1; cat .claude/state/git-guard-mode` passa)
-    if (atribuicoes.some((a) => MENCAO_DE_ESTADO.test(a))) return true;
-    if (!palavras.length) continue;
-    // curinga em posicao de opcao (`sort -? …`) vira a opcao que casar arquivo do diretorio (`-o`)
-    if (palavras.some((p) => p.startsWith("-") && /[*?[]/.test(p))) return true;
-    if (!VERBOS_DE_LEITURA.has(palavras[0])) return true;
-    if (opcaoQueGrava(palavras, atribuicoes)) return true;
-  }
-  return false;
-}
-
-// a palavra como o shell a le: aspas e `\` saem, o conteudo fica. Separador e espaco que estavam
-// dentro de aspas ou escapados viram `\u0001`, para nao cortar segmento nem palavra.
-function desaspar(cmd) {
-  const SEP = /[\s|;&<>]/;
-  let out = "";
-  let q = null;
-  let expande = false;
-  for (let i = 0; i < cmd.length; i++) {
-    let c = cmd[i];
-    if (q) {
-      if (c === q) {
-        q = null;
-        continue;
-      }
-      if (q === '"' && (c === "$" || c === "`")) expande = true;
-      if (q === '"' && c === "\\" && i + 1 < cmd.length) {
-        // barra invertida + LF e continuacao: o bash apaga o par (aqui e fora de aspas). So o LF:
-        // barra + CR deixa o CR literal, e o LF seguinte separa comandos
-        if (cmd[i + 1] === "\n") {
-          i++;
-          continue;
-        }
-        c = cmd[++i];
-      }
-      out += SEP.test(c) ? "\u0001" : c;
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      q = c;
-      continue;
-    }
-    if (c === "\\" && i + 1 < cmd.length) {
-      if (cmd[i + 1] === "\n") {
-        i++;
-        continue;
-      }
-      c = cmd[++i];
-      out += SEP.test(c) ? "\u0001" : c;
-      continue;
-    }
-    if (c === "$" || c === "`" || c === "{") expande = true;
-    out += c;
-  }
-  return { texto: out, expande };
-}
 
 // remove literais quoted — `git commit -m "remove git reset --hard do doc"` não dispara.
 function stripQuoted(cmd) {
@@ -1293,13 +670,12 @@ function logEvent(cwd, payload) {
 
 // --- ESCRITA DE ARQUIVO PELO SUBAGENT (VEGA-20 T9, D8b do operador) ---
 //
-// A regra inteira do `subagent-state-write-guard.js` passa ao motor, que fica dono unico da trava
-// de escrita de estado pelo subagent nos dois caminhos (Bash, acima, e payload de escrita de
+// O motor e o dono unico da trava de escrita de estado pelo subagent, nos dois caminhos (Bash,
+// acima, e payload de escrita de
 // arquivo, aqui). Subagent nao grava `*-mode` nem `*-allow`, em qualquer raiz, com o alvo
 // resolvido por `realpath` (link e `..`). Payload de subagent sem nenhum campo de path, JSON
 // ilegivel ou erro interno saem 2 (fail-closed). Sessao passa sempre. Sem modo e sem allow
-// proprios: o guard que protege o modo nao pode ter modo. O registro no `settings.json` (matcher
-// de escrita apontando para o motor) e da T11; ate la o guard antigo segue registrado.
+// proprios: o guard que protege o modo nao pode ter modo.
 const FERRAMENTAS_DE_ESCRITA = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 const SERENA_DE_ESCRITA =
   /^mcp__serena__(?:create_text_file|replace_content|replace_symbol_body|insert_after_symbol|insert_before_symbol|rename_symbol|safe_delete_symbol)$/;
@@ -1485,6 +861,45 @@ function sigCanonSpec(spec) {
   const v = s.replace(/\\/g, "/");
   const msys = /^\/([a-zA-Z])(?:\/(.*))?$/.exec(v);
   return msys ? msys[1] + ":/" + (msys[2] || "") : v;
+}
+
+// `~`, `$HOME` e variavel de valor literal da mesma chamada; atribuida duas vezes, fica como esta.
+function expansor(texto) {
+  const vars = new Map([["HOME", os.homedir()]]);
+  const expandir = (t) =>
+    t.replace(/\$(?:\{(\w+)\}|(\w+))/g, (m, a, b) => vars.get(a || b) ?? m).replace(/(^|\s)~(?=\/|\s|$)/g, "$1" + os.homedir());
+  for (const [, nome, valor] of texto.matchAll(/(?:^|[\s;&|(])([A-Za-z_]\w*)=([^\s;&|()]*)/g))
+    vars.set(nome, vars.has(nome) ? undefined : expandir(valor));
+  return expandir;
+}
+
+// Todo descarte do comando roda numa worktree linkada? Segue o `cd` de cada trecho (e do
+// subshell), o `git -C` e a variavel de valor literal da mesma chamada. Diretorio que nao se le
+// daqui (`$(...)`, variavel de laco) conta como compartilhado, e a regra vale.
+function descarteNaArvorePropria(cmd, cwd) {
+  if (/--(?:git-dir|work-tree)(?:=|\s+[^\s;|&)-])|\bGIT_(?:DIR|WORK_TREE)=|\b(?:pushd|chdir|sl|(?:Set|Push)-Location)\b/i.test(cmd))
+    return false;
+  const texto = sigSemAspas(cmd);
+  const expandir = expansor(texto);
+  const pilha = [];
+  let dir = cwd;
+  const ir = (alvo) => {
+    const t = expandir(alvo);
+    return dir === null || /^-|[$`*?%{\u0001]/.test(t) ? null : path.resolve(dir, sigCanonSpec(t));
+  };
+  let descartes = 0;
+  for (const trecho of texto.split(/([()]|[\n;|&]+)/)) {
+    if (trecho === "(") pilha.push(dir);
+    else if (trecho === ")") dir = pilha.length ? pilha.pop() : dir;
+    const cd = /^\s*(?:(?:then|do|else|if|while|until|!|\{|command|builtin)\s+)*cd(?:\s+(\S+))?(?=\s|$)/.exec(trecho);
+    if (cd) dir = ir(cd[1] || "~");
+    if (!BLOCKED.some(([m, , descarte]) => descarte && m(trecho))) continue;
+    descartes++;
+    const c = /[\s/\\]git(?:\.exe)?\s(?:.*?\s)?-C\s+(\S+)/i.exec(" " + trecho);
+    const onde = c ? ir(c[1]) : dir;
+    if (onde === null || sigArvore(onde).isMain !== false) return false;
+  }
+  return descartes > 0;
 }
 
 // ultimo redirecionador explicito vence (`git -C` > `cd`), senao cwd.
@@ -1914,37 +1329,22 @@ process.stdin.on("end", () => {
     if (typeof cmd !== "string") process.exit(0);
 
     const isSubagent = Boolean(input.agent_id || input.agent_type);
-    // ANTES do early-exit sem `git` (T49): `echo off > .claude/state/main-tree-branch-guard-mode`
-    // nao tem `git`. Erro do verificador fecha: aqui o caminho que libera e o que grava.
-    if (isSubagent) {
-      let grava;
-      try {
-        grava = escritaDeEstadoPeloSubagent(cmd, input.cwd || process.cwd());
-      } catch {
-        grava = true;
-      }
-      if (grava) {
-        logEvent(input.cwd || process.cwd(), {
-          ts: new Date().toISOString(),
-          action: "blocked",
-          op: "escrita de modo/allow pelo subagent",
-          tier: "subagent",
-          agent_type: input.agent_type,
-          cmd,
-        });
-        process.stderr.write(
-          [
-            "GIT-GUARD block — TIER SUBAGENT: o comando grava (ou pode gravar) arquivo de modo ou de",
-            "liberação de guard (`*-mode`, `*-allow`, `.claude/state/`).",
-            "Desligar guard e autorizar comando são da sessão principal. Leitura pura passa: cat, grep,",
-            "ls, test, stat, head, tail, cd, wc, sort, uniq, cut, diff, file, basename, dirname, realpath",
-            "e git log/show/diff/status/rev-parse/ls-files/ls-tree/grep/merge-base, sem `>` nem opção",
-            "que grava ou executa. Interpretador (node, python3, awk, sed, find...) segue barrado.",
-            "NÃO tente alternativa nem workaround — PARE e retorne ao controller.",
-          ].join("\n") + "\n",
-        );
-        process.exit(2);
-      }
+    // ANTES do early-exit sem `git` (T49): `echo off > .claude/state/x-mode` nao tem `git`.
+    if (isSubagent && escritaDeEstadoPeloSubagent(cmd)) {
+      logEvent(input.cwd || process.cwd(), {
+        ts: new Date().toISOString(),
+        action: "blocked",
+        op: "escrita de modo/allow pelo subagent",
+        tier: "subagent",
+        agent_type: input.agent_type,
+        cmd,
+      });
+      process.stderr.write(
+        "GIT-GUARD block — TIER SUBAGENT: o comando grava arquivo de modo ou de liberação de guard\n" +
+          "(`*-mode`, `*-allow`), que são da sessão principal. Tire essa escrita e siga a tarefa;\n" +
+          "ler esses arquivos e rodar qualquer outro script passa.\n",
+      );
+      process.exit(2);
     }
     if (!cmd.includes("git")) process.exit(0);
 
@@ -1976,68 +1376,25 @@ process.stdin.on("end", () => {
       if (hit) tier = "subagent";
       else hit = BLOCKED.find(match);
     } else {
-      hit = BLOCKED.find(match);
+      const naPropria = descarteNaArvorePropria(cmd, cwdDoComando);
+      hit = BLOCKED.find((regra) => !(naPropria && regra[2]) && match(regra));
     }
     if (!hit) process.exit(0);
 
-    // descarte da troca -- antes do one-shot pelo mesmo motivo da excecao de conteudo abaixo.
-    // Sessao main apenas: no subagent o reset ja caiu em S5, e o tier nao ganha passagem.
-    let troca = null;
-    if (!isSubagent && hit[1] === BLOCKED[0][1]) {
-      troca = descarteDaTroca(cmd, raiz);
-      if (troca && troca.ok) {
-        logEvent(cwd, {
-          ts: new Date().toISOString(),
-          action: "auto-allowed-descarte-da-troca",
-          op: hit[1],
-          tier,
-          motivo: troca.motivo,
-          cmd,
-        });
-        process.exit(0);
-      }
-    }
-
-    // excecao de conteudo preservado -- ANTES do escape one-shot, para nao queimar uma
-    // linha de allow num comando que passaria sozinho. Sessao main apenas; qualquer
-    // excecao do verificador cai em `null` e o bloqueio segue.
-    if (!isSubagent) {
-      // A declaracao e lida FORA do try do verificador: declaracao presente e quebrada nao
-      // pode virar "nao preservado" calado -- sai com o motivo no stderr e exit 2.
-      let geradas = new Map();
-      if (isDiscardOp(hit[1])) {
-        try {
-          geradas = saidasGeradasDoProjeto();
-        } catch (e) {
-          logEvent(cwd, {
-            ts: new Date().toISOString(),
-            action: "declaracao-ilegivel",
-            op: hit[1],
-            err: String((e && e.message) || e),
-            cmd,
-          });
-          process.stderr.write(motivoDaDeclaracao("git-guard", e));
-          // soft e log-only por contrato: o aviso sai, o comando passa.
-          if (mode === "soft") process.exit(0);
-          process.stderr.write(
-            "Conserte a declaracao (.vega/declaracao.json); ate la o descarte segue bloqueado.\n",
-          );
-          process.exit(2);
-        }
-      }
-      let preservado = null;
+    // antes do one-shot, para nao queimar uma linha de allow num comando que passaria sozinho
+    if (!isSubagent && hit[1].startsWith("git worktree remove")) {
+      let motivo = null;
       try {
-        preservado = contentPreserved(hit[1], cmd, cwdDoComando, geradas);
-      } catch {
-        preservado = null;
-      }
-      if (preservado) {
+        const texto = sigSemAspas(cmd);
+        motivo = worktreeRemoveClean(expansor(texto)(texto), cwdDoComando);
+      } catch {}
+      if (motivo) {
         logEvent(cwd, {
           ts: new Date().toISOString(),
           action: "auto-allowed-content-preserved",
           op: hit[1],
           tier,
-          motivo: preservado,
+          motivo,
           cmd,
         });
         process.exit(0);
@@ -2073,7 +1430,6 @@ process.stdin.on("end", () => {
       tier,
       agent_type: input.agent_type,
       allow: allowNote,
-      ...(troca ? { troca: troca.motivo } : {}),
       cmd,
     });
     if (mode === "soft") process.exit(0);
@@ -2110,8 +1466,6 @@ process.stdin.on("end", () => {
                 ]),
             "git read-only (log/show/diff/status) passa direto.",
           ];
-    if (troca && !troca.ok)
-      msg.push("", "Descarte da troca não provado: " + troca.motivo);
     if (allowNote === "allow-consume-failed")
       msg.push(
         "",

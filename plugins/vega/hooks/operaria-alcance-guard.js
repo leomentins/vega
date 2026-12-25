@@ -181,7 +181,10 @@ function escreveNaRefLocal(comando) {
   // Sem o `refs/`: `sed -i '/conducao-local/d' .git/packed-refs` cita só o nome.
   if (!c.includes("conducao-local")) return false;
   // O verbo se procura fora dos nomes de ref: um ciclo chamado `…-push-…` não faz um `git log` gravar.
-  const semRefs = c.replace(/\S*refs\/\S*/g, " ");
+  // `git fetch [origin]` sem refspec só grava em refs/remotes: não conta.
+  const semRefs = c
+    .replace(/\bgit\s+fetch(?:\s+-(?:q|-quiet|-prune|p))*(?:\s+origin)?(?=\s*(?:\d?>|[;&|\n]|$))/g, " ")
+    .replace(/\S*refs\/\S*/g, " ");
   return ESCRITA_DE_REF_RE.test(semRefs) || (/\.git\//.test(c) && ESCRITA_DE_ARQUIVO_RE.test(semRefs));
 }
 

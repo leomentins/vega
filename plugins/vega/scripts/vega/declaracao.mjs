@@ -27,9 +27,8 @@
  *                                          do tipo, lido de `contract` (`properties.<campo>.maxLength`)
  *   saidas_geradas      [{ caminho, comando }]
  *                                        — OPCIONAL: arquivos que um comando do projeto regera
- *                                          (caminho exato, nunca glob nem pasta); o `git-guard`
- *                                          libera o descarte deles por serem reproduziveis, e a
- *                                          conducao os le pela mesma `saidasGeradas` (HN-29 T42)
+ *                                          (caminho exato, nunca glob nem pasta); a conducao os
+ *                                          le por `saidasGeradas` (HN-29 T42)
  *   raiz_do_grafo       caminho          — OPCIONAL: a pasta do grafo do projeto, onde o
  *                                          `auto-bump-updated.js` carimba `updated:` (HN-29 T42)
  *   worktrees_de_ciclo  { ramo, pasta }  — OPCIONAL: o layout das worktrees de ciclo — o prefixo
@@ -40,10 +39,9 @@
  *                                          cobra árvore pronta nem manda adotar (hotfix
  *                                          vega-arvore-pronta-consumidor, 21/12/2026)
  *   posse               { comando }      — OPCIONAL: o comando (argv, rodado da raiz do projeto)
- *                                          que diz se a árvore é a dona do ciclo; o `git-guard`
+ *                                          que diz se a árvore é a dona do ciclo; a condução
  *                                          acrescenta `--arvore <raiz>` e lê uma linha JSON
- *                                          `{ estado }`. Sem o campo, o guard não libera o
- *                                          descarte da troca (VEGA-26 T34)
+ *                                          `{ estado }` (VEGA-26 T34)
  *
  * As três últimas vieram do `harness.config.json` (HN-29 T12) com o mesmo nome e a mesma
  * forma: mover antes de mudar. Ausentes saem como lista vazia; quem precisa de uma não vazia
@@ -295,8 +293,8 @@ export function lerDeclaracao(repo) {
 }
 
 /**
- * As saídas geradas que o projeto declara — a lista que o `git-guard` e a condução leem, pela
- * mesma função. Só a declaração AUSENTE dá lista vazia; presente e ilegível, ou com forma
+ * As saídas geradas que o projeto declara — a lista que a condução lê.
+ * Só a declaração AUSENTE dá lista vazia; presente e ilegível, ou com forma
  * errada, lança `ErroDeclaracao`, e quem chama recusa alto.
  */
 export function saidasGeradas(repo) {

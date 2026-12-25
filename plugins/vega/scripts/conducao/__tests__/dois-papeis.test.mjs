@@ -75,7 +75,7 @@ const CANONICO = [
 ].join("\n");
 
 /** Origin bare + árvore da condutora no ramo do ciclo, com a F1 conduzida até o fechamento conferido. */
-function ambiente(t) {
+function ambiente(t, canonico = CANONICO) {
   const raiz = pastaTemporaria("dois-papeis-");
   t.after(() => rmSync(raiz, { recursive: true, force: true }));
   const origin = path.join(raiz, "origin.git");
@@ -88,7 +88,7 @@ function ambiente(t) {
     g("config", k, v);
   g("remote", "add", "origin", origin);
   mkdirSync(path.join(dir, path.dirname(CAMINHO)), { recursive: true });
-  writeFileSync(path.join(dir, CAMINHO), CANONICO);
+  writeFileSync(path.join(dir, CAMINHO), canonico);
   g("add", CAMINHO);
   g("commit", "-q", "-m", "plano");
   g("push", "-q", "origin", "ciclo-teste");
@@ -160,7 +160,7 @@ test("fechamento verde encerra a fase e a criação da seguinte entra na ordem d
 test("fechamento vermelho ou sem veredito não cria condutora", (t) => {
   const a = ambiente(t);
   const head = a.head();
-  const v = a.proximo({ ci: { sha: head, veredito: "vermelho", run: 9 } });
+  const v = a.proximo({ ci: { sha: head, veredito: "vermelho" } });
   assert.equal(v.acao, "perguntar");
   assert.equal(v.motivo, "ci-vermelho");
   assert.equal(v.criar, undefined);
@@ -180,4 +180,55 @@ test("nome da condutora segue a fase e o ordinal da herdeira", () => {
   assert.equal(nomeDaOperaria("C-1", "F3", "T39", 1), "C-1 · F3 · T39 · t1");
   assert.equal(nomeDaOperaria("C-1", "F3", "T39", 2), "C-1 · F3 · T39 · t2");
   assert.equal(nomeDaOperaria("C-1", null, "T39", 1), "C-1 · T39 · t1");
+});
+
+test("a marca grava o CI devido, a herdeira o lê do git e o conserto pede push", (t) => {
+  const a = ambiente(t);
+  const head = a.head();
+  const e = a.proximo({ ci: { sha: head, veredito: "rodando", run: 77 } });
+  assert.equal(e.acao, "encerrar-sessao");
+  // Sem o `--ci-devido` a dívida sumiria: o verbo recusa.
+  const sem = a.cli("encerrar-sessao", "--fase", "F1", "--nonce", e.nonce);
+  assert.notEqual(sem.status, 0);
+  assert.match(sem.stdout + sem.stderr, /ci-devido/);
+  assert.equal(a.head(), head);
+  assert.equal(a.cli("encerrar-sessao", "--fase", "F1", "--nonce", e.nonce, ...e.argumentos.split(" ")).status, 0);
+  assert.equal(a.g("log", "-1", "--format=%(trailers:key=Conducao-CI-Devido,valueonly)"), `${head} 77`);
+  a.g("commit", "-q", "--allow-empty", "-m", "Conducao: F2 autorizada", "-m", "sim", "-m", `Conducao-Plano: ${a.g("rev-parse", `HEAD:${CAMINHO}`)}`);
+  const ab = a.proximo();
+  assert.equal(ab.acao, "abrir");
+  assert.deepEqual(ab.ciDevido, { fase: "F1", sha: head, run: "77", estado: "pendente" });
+  const vermelho = { ciDevido: { sha: head, veredito: "vermelho", run: 77 } };
+  assert.equal(a.proximo(vermelho).acao, "consertar-ci");
+
+  // Sem commit que cite a rodada não há o que registrar.
+  assert.notEqual(a.cli("registrar-conserto-ci", "--run", "77").status, 0);
+  mkdirSync(path.join(a.dir, "src"), { recursive: true });
+  writeFileSync(path.join(a.dir, "src/conserto.mjs"), "export const x = 1;\n");
+  a.g("add", "src/conserto.mjs");
+  a.g("commit", "-q", "-m", `${CICLO}-F2 — conserto do CI, rodada 77`);
+  const r = a.cli("registrar-conserto-ci", "--run", "77");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  // O ramo do origin está atrás do conserto: o proximo (sem empurrar antes) pede o push ou o carimbo dele.
+  const p = a.cli("proximo");
+  assert.equal(p.status, 0, p.stderr);
+  const acao = JSON.parse(p.stdout.trim());
+  assert.ok(["empurrar-ramo", "abrir-carimbo"].includes(acao.acao), p.stdout);
+});
+
+test("rodada vermelha que reexecutou verde não trava o push da fase seguinte", (t) => {
+  // Três fases: na última o fechamento do ciclo decide antes, e o caso não aparece.
+  const a = ambiente(t, CANONICO.replace("## 4. Pronto", `### F3 — fase F3 (**Modelo:** opus)\n\n${task("T5", { inputs: "T4", satisfies: FECHA, fase: "F3" })}\n## 4. Pronto`));
+  const devido = a.head();
+  const e = a.proximo({ ci: { sha: devido, veredito: "vermelho", run: 9 } });
+  assert.equal(a.cli("encerrar-sessao", "--fase", "F1", "--nonce", e.nonce, ...e.argumentos.split(" ")).status, 0);
+  a.g("commit", "-q", "--allow-empty", "-m", "Conducao: F2 autorizada", "-m", "sim", "-m", `Conducao-Plano: ${a.g("rev-parse", `HEAD:${CAMINHO}`)}`);
+  for (const id of ["T3", "T4"])
+    a.g("commit", "-q", "--allow-empty", "-m", `Conducao: ${id} conferida`, "-m", `Conducao-Task: ${id}\nConducao-Sha-Filha: 0000000\nConducao-Sessao-Filha: s\nConducao-Nonce: n-${id}\nConducao-Verificacao: verde\nConducao-Publicacao: nao-se-aplica`);
+  const entrada = JSON.stringify({ inscrita: true, ciDevido: { sha: devido, veredito: "verde", run: 9 } });
+  const p = JSON.parse(a.cli("proximo", "--entrada", entrada).stdout.trim());
+  assert.equal(p.acao, "empurrar-ramo", JSON.stringify(p));
+  // O verbo refaz o proximo sem a entrada e tem de chegar à mesma ação; o repo de teste não tem proposta.
+  const r = a.cli("empurrar-ramo", "--nonce", p.nonce);
+  assert.doesNotMatch(r.stdout + r.stderr, /empurrar-recusado|consertar-ci/);
 });

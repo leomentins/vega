@@ -400,7 +400,7 @@ function est(e = {}) {
   };
 }
 /** Contexto do `proximo`; `fasesHead` monta o plano do HEAD (blob outro); `cicloSim` dá o sim do ciclo sobre o plano. */
-function ctxDe({ fases, fasesHead = null, cicloSim = false, autorizacoes = [AUT("F1")], estado: e = {}, entrada = {}, encerradas = [], replanos = null }) {
+function ctxDe({ fases, fasesHead = null, cicloSim = false, autorizacoes = [AUT("F1")], estado: e = {}, entrada = {}, encerradas = [], replanos = null, ciDevido = null }) {
   const p = planoDe(fases);
   const planoHead = fasesHead ? planoDe(fasesHead) : cicloSim ? p : null;
   return contextoDoProximo(
@@ -417,6 +417,7 @@ function ctxDe({ fases, fasesHead = null, cicloSim = false, autorizacoes = [AUT(
       entrada,
       encerradas: new Set(encerradas),
       replanos,
+      ciDevido,
       autorizacaoDoCiclo: cicloSim ? { sha: "e".repeat(40), plano: p } : null,
     },
     acao,
@@ -448,7 +449,8 @@ const TABELA = {
   ],
   regraEncerrarSessao: [
     { caso: "fase anterior fechada, CI ausente", ctx: { fases: DUAS_FASES, estado: F1_FECHADA }, espera: "esperar:ci-pendente" },
-    { caso: "fase anterior fechada, CI vermelho", ctx: { fases: DUAS_FASES, estado: F1_FECHADA, entrada: { ci: CI_VERMELHO } }, espera: "perguntar:ci-vermelho" },
+    { caso: "fase anterior fechada, CI vermelho com rodada", ctx: { fases: DUAS_FASES, estado: F1_FECHADA, entrada: { ci: CI_VERMELHO } }, espera: "encerrar-sessao" },
+    { caso: "fase anterior fechada, CI vermelho sem id de rodada", ctx: { fases: DUAS_FASES, estado: F1_FECHADA, entrada: { ci: { sha: HEAD, veredito: "vermelho" } } }, espera: "perguntar:ci-vermelho" },
     { caso: "fase anterior fechada, CI verde", ctx: { fases: DUAS_FASES, estado: F1_FECHADA, entrada: { ci: CI_VERDE } }, espera: "encerrar-sessao" },
     { caso: "fase anterior já encerrada", ctx: { fases: DUAS_FASES, estado: F1_FECHADA, encerradas: ["F1"] }, espera: null },
     { caso: "fase em curso autorizada", ctx: { fases: DUAS_FASES }, espera: null },
@@ -515,6 +517,9 @@ const TABELA = {
   regraReabertaSemFechamento: [
     { caso: "reautorizada com o fechamento velho feito", ctx: { fases: [["F1", [FECH, task("T1")]]], estado: { feitas: ["T9"] }, autorizacoes: [AUT("F1"), AUT("F1")] }, espera: "perguntar:fase-reaberta-sem-fechamento" },
     { caso: "autorizada uma vez", ctx: { fases: [["F1", [FECH, task("T1")]]], estado: { feitas: ["T9"] } }, espera: null },
+  ],
+  regraCiDevido: [
+    { caso: "sem CI devido", ctx: { fases: [["F1", [task("T1")]]] }, espera: null },
   ],
   regraPublicacaoRecusada: [
     { caso: "publicação recusada", ctx: { fases: [["F1", [task("T1")]]], estado: { recusadas: ["T1"] } }, espera: "parar:publicacao-recusada" },
@@ -647,4 +652,145 @@ test("antes de dormir compacta quando a espera passa do tempo de vida do cache",
   assert.equal(antesDeDormir({ esperaPrevistaMin: 5, ttlMin: 5 }), "seguir", "na borda o cache ainda vale");
   assert.equal(antesDeDormir({ esperaPrevistaMin: 20, ttlMin: 60 }), "seguir", "com 60 min a mesma espera segue");
   assert.equal(antesDeDormir({ esperaPrevistaMin: Number.NaN, ttlMin: 5 }), "seguir", "sem espera medida, segue");
+});
+
+// ── a fase seguinte não espera o CI (VEGA-44 T43, D-VEGA44-20) ───────────────
+
+const ANTES = "a1".repeat(20);
+const DEVIDO = (extra = {}) => ({ fase: "F1", sha: ANTES, run: "11", vermelho: false, consertos: [], validos: [ANTES, HEAD], ramo: "ciclo-teste", aEmpurrar: false, semCarimbo: null, ...extra });
+const RODANDO = { sha: HEAD, veredito: "rodando", run: 11 };
+const lido = (veredito, run = 11, sha = ANTES) => ({ sha, veredito, run });
+const TRES_FASES = [["F1", [task("T1"), FECH]], ["F2", [task("T2"), task("T8", { fechamento: true })]], ["F3", [task("T3")]]];
+const NA_F2 = { fases: DUAS_FASES, estado: F1_FECHADA, encerradas: ["F1"], autorizacoes: [AUT("F1"), AUT("F2")] };
+const decidirNa = (over) => {
+  const fases = over.fases ?? DUAS_FASES;
+  return decidir({
+    ciclo: CICLO,
+    head: HEAD,
+    plano: planoDe(fases),
+    planoBlob: BLOB,
+    planoHead: null,
+    planoHeadBlob: null,
+    diffPlano: null,
+    autorizacoes: over.autorizacoes ?? [AUT("F1"), AUT("F2")],
+    estado: est(over.estado ?? F1_FECHADA),
+    entrada: over.entrada ?? {},
+    encerradas: new Set(over.encerradas ?? ["F1"]),
+    ciDevido: over.ciDevido ?? null,
+  });
+};
+
+test("CI rodando não segura a fase seguinte", () => {
+  const r = regras.regraEncerrarSessao(ctxDe({ fases: DUAS_FASES, estado: F1_FECHADA, entrada: { ci: RODANDO } }));
+  assert.equal(r.acao, "encerrar-sessao", JSON.stringify(r));
+  assert.deepEqual(r.ciDevido, { fase: "F1", sha: HEAD, run: "11", estado: "rodando" });
+  assert.equal(r.argumentos, `--ci-devido ${HEAD}:11`);
+  assert.equal(r.nonce, nonce(CICLO, "encerrar:F1:devido", 0, HEAD));
+  const f2 = decidirNa({ ciDevido: DEVIDO(), entrada: { ciDevido: lido("rodando") } });
+  assert.equal(f2.acao, "abrir", JSON.stringify(f2));
+});
+
+test("sem rodada para o commit a fase não começa", () => {
+  const casos = [
+    [undefined, "ausente"],
+    [{ sha: "f".repeat(40), veredito: "rodando", run: 11 }, "de-outro-commit"],
+    [{ sha: HEAD, veredito: "sem-run" }, "sem-run"],
+    [{ sha: HEAD, veredito: "cancelado", run: 11 }, "cancelado"],
+    [{ sha: HEAD, veredito: "rodando" }, "ausente"],
+  ];
+  for (const [ci, motivo] of casos) {
+    const r = regras.regraEncerrarSessao(ctxDe({ fases: DUAS_FASES, estado: F1_FECHADA, entrada: { ci } }));
+    assert.equal(forma(r), "esperar:ci-pendente", JSON.stringify(ci));
+    assert.equal(r.ciMotivo, motivo, JSON.stringify(ci));
+  }
+});
+
+test("CI vermelho vira a primeira tarefa sem perguntar", () => {
+  const r = decidirNa({ ciDevido: DEVIDO(), entrada: { ciDevido: lido("vermelho") } });
+  assert.equal(r.acao, "consertar-ci", JSON.stringify(r));
+  assert.deepEqual([r.fase, r.faseDevedora, r.run], ["F2", "F1", "11"]);
+  // Vermelho gravado na marca vale sem leitura; o já consertado não volta.
+  assert.equal(decidirNa({ ciDevido: DEVIDO({ vermelho: true }) }).acao, "consertar-ci");
+  assert.equal(decidirNa({ ciDevido: DEVIDO({ consertos: ["11"] }), entrada: { ciDevido: lido("vermelho") } }).acao, "abrir");
+});
+
+test("a segunda fase à frente espera", () => {
+  const base = { fases: TRES_FASES, estado: { feitas: ["T1", "T9", "T2", "T8"] }, encerradas: ["F1"], autorizacoes: [AUT("F1"), AUT("F2")], ciDevido: DEVIDO({ validos: [ANTES] }) };
+  const r = regras.regraEncerrarSessao(ctxDe({ ...base, entrada: { ci: RODANDO, ciDevido: lido("rodando") } }));
+  assert.equal(forma(r), "esperar:ci-pendente", JSON.stringify(r));
+  assert.equal(r.ciMotivo, "fase-anterior-sem-verde");
+  const pago = regras.regraEncerrarSessao(ctxDe({ ...base, entrada: { ci: RODANDO, ciDevido: lido("verde") } }));
+  assert.equal(pago.acao, "encerrar-sessao", JSON.stringify(pago));
+});
+
+test("fechar o ciclo com CI pendente continua esperando", () => {
+  for (const ci of [undefined, RODANDO, { sha: HEAD, veredito: "sem-run" }]) {
+    const r = regras.regraFecharCiclo(ctxDe({ fases: [["F1", [task("T1")]]], estado: { feitas: ["T1"] }, entrada: { ci } }));
+    assert.equal(forma(r), "esperar:ci-pendente", JSON.stringify(ci));
+  }
+});
+
+test("a herdeira lê o CI devido da fase anterior", () => {
+  const r = decidirNa({ ciDevido: DEVIDO() });
+  assert.equal(r.acao, "abrir", JSON.stringify(r));
+  assert.deepEqual(r.ciDevido, { fase: "F1", sha: ANTES, run: "11", estado: "pendente" });
+  assert.equal(decidirNa({ ciDevido: DEVIDO(), entrada: { ciDevido: lido("verde") } }).ciDevido, undefined);
+});
+
+test("rodada cancelada passa a dívida para a nova", () => {
+  const entrada = { ciDevido: lido("cancelado"), ci: { sha: HEAD, veredito: "rodando", run: 12 } };
+  const r = decidirNa({ ciDevido: DEVIDO(), entrada });
+  assert.deepEqual(r.ciDevido, { fase: "F1", sha: HEAD, run: "12", estado: "rodando" });
+  const paga = decidirNa({ ciDevido: DEVIDO(), entrada: { ciDevido: lido("cancelado"), ci: { sha: HEAD, veredito: "verde", run: 12 } } });
+  assert.equal(paga.ciDevido, undefined);
+});
+
+test("task que publica espera o CI devido ficar verde", () => {
+  const fases = [["F1", [task("T1"), FECH]], ["F2", [task("T2", { publicacao: ["db push"] })]]];
+  const r = decidirNa({ fases, ciDevido: DEVIDO(), entrada: { ciDevido: lido("rodando") } });
+  assert.equal(forma(r), "esperar:ci-devido", JSON.stringify(r));
+  assert.deepEqual(r.seguradas, ["T2"]);
+  const verde = decidirNa({ fases, ciDevido: DEVIDO(), entrada: { ciDevido: lido("verde") } });
+  assert.equal(verde.acao, "abrir", JSON.stringify(verde));
+});
+
+test("fechamento de fase que publica espera o CI devido ficar verde", () => {
+  const fases = [["F1", [task("T1"), FECH]], ["F2", [task("T2"), task("T8", { fechamento: true, publicacao: ["db push"] })]]];
+  const base = { fases, estado: { feitas: ["T1", "T9", "T2"] }, ciDevido: DEVIDO() };
+  const r = decidirNa({ ...base, entrada: { ciDevido: lido("rodando") } });
+  assert.equal(forma(r), "esperar:ci-devido", JSON.stringify(r));
+  assert.deepEqual(r.seguradas, ["T8"]);
+  assert.equal(decidirNa({ ...base, entrada: { ciDevido: lido("verde") } }).acao, "fechar-fase");
+  // Fechamento que não publica segue sem esperar.
+  const semPublicar = [fases[0], ["F2", [task("T2"), task("T8", { fechamento: true })]]];
+  assert.equal(decidirNa({ ...base, fases: semPublicar, entrada: { ciDevido: lido("rodando") } }).acao, "fechar-fase");
+});
+
+test("vermelho da marca sem leitura não prende o push do fim da fase", () => {
+  const base = { fases: TRES_FASES, estado: { feitas: ["T1", "T9", "T2", "T8"] }, encerradas: ["F1"], autorizacoes: [AUT("F1"), AUT("F2")], ciDevido: DEVIDO({ vermelho: true }) };
+  // O verbo refaz o proximo sem a entrada: espera (que vira o push do ramo), nunca conserto nem encerramento.
+  const semEntrada = regras.regraEncerrarSessao(ctxDe(base));
+  assert.equal(forma(semEntrada), "esperar:ci-pendente", JSON.stringify(semEntrada));
+  assert.equal(semEntrada.ciMotivo, "fase-anterior-sem-verde");
+  // Vermelho lido segue pedindo o conserto.
+  assert.equal(regras.regraEncerrarSessao(ctxDe({ ...base, entrada: { ciDevido: lido("vermelho") } })).acao, "consertar-ci");
+});
+
+test("conserto do vermelho sobe antes do fim da fase", () => {
+  const ciDevido = DEVIDO({ consertos: ["11"], validos: [HEAD], aEmpurrar: true });
+  const r = decidirNa({ ciDevido });
+  assert.equal(r.acao, "empurrar-ramo", JSON.stringify(r));
+  assert.deepEqual([r.fase, r.ramo, r.sha, r.nonce], ["F2", "ciclo-teste", HEAD, nonce(CICLO, "ramo:ci:11", 0, HEAD)]);
+  assert.equal(regras.regraCiDevido(ctxDe({ ...NA_F2, ciDevido })).acao, "empurrar-ramo");
+});
+
+test("push antecipado sem carimbo abre o carimbo antes", () => {
+  const semCarimbo = { sha: "c".repeat(40), desde: ANTES, destinos: "notes/reviews/<sha8>.md" };
+  const ciDevido = DEVIDO({ consertos: ["11"], validos: [HEAD], aEmpurrar: true, semCarimbo });
+  const r = decidirNa({ ciDevido });
+  assert.equal(r.acao, "abrir-carimbo", JSON.stringify(r));
+  assert.ok(r.texto.includes(`CARIMBO-OK cccccccc ${r.nonceDaFilha}`), r.texto);
+  const viva = (aviso) => ({ filhas: [{ sessao: "s-c", nonce: r.nonceDaFilha, estado: "RUNNING", aviso }] });
+  assert.equal(forma(decidirNa({ ciDevido, entrada: viva(null) })), "esperar:carimbo-em-voo");
+  assert.equal(decidirNa({ ciDevido, entrada: viva(`CARIMBO-OK cccccccc ${r.nonceDaFilha}`) }).acao, "trazer-carimbo");
 });

@@ -205,14 +205,17 @@ test("com a marca de encerramento da fase o proximo pede o sim do ciclo seja qua
   assert.deepEqual(ab.tarefas.map((x) => x.task), ["T3"]);
 });
 
-test("CI vermelho emite perguntar ci-vermelho e CI ausente ou de outro sha emite esperar, nunca encerrar-sessao", (t) => {
+test("CI vermelho sem rodada pergunta, com rodada encerra devendo, e CI ausente ou de outro sha espera", (t) => {
   const a = ambiente(t);
   const head = a.head();
-  const v = a.proximo({ ci: { sha: head, veredito: "vermelho", run: 9 } });
+  const v = a.proximo({ ci: { sha: head, veredito: "vermelho" } });
   assert.equal(v.acao, "perguntar");
   assert.equal(v.motivo, "ci-vermelho");
   assert.equal(v.fase, "F1");
-  assert.deepEqual(v.ci, { sha: head, veredito: "vermelho", run: 9 });
+  assert.deepEqual(v.ci, { sha: head, veredito: "vermelho" });
+  const d = a.proximo({ ci: { sha: head, veredito: "vermelho", run: 9 } });
+  assert.equal(d.acao, "encerrar-sessao");
+  assert.equal(d.argumentos, `--ci-devido ${head}:9:vermelho`);
   for (const entrada of [
     undefined,
     {},

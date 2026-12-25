@@ -55,7 +55,7 @@ Quem responde é sempre o operador; a sessão que transporta a resposta só a re
 
 ## Fronteira de sessão por fase
 
-Uma fase por condutora. A sessão que fecha a fase com CI verde no HEAD grava a marca `Conducao-Encerrada` pelo `encerrar-sessao` e passa o comando: `passar` grava a nota de passagem, e a ordem da troca cria a herdeira, que toma a posse (a época sobe na mesma escrita) confirma a passagem e arquiva a anterior. A régua de janela pode mandar passar no meio da fase, sempre em fronteira limpa. Fechada a última fase, o `fechar-ciclo` grava `Conducao-Encerrada: ciclo` e a condutora cria a de `fechamento`, sessão limpa, com o texto do fechamento do projeto. O que separa as sessões é a marca no ramo e a época da posse, nunca o id da sessão.
+Uma fase por condutora. A sessão que fecha a fase com a rodada do CI criada para o HEAD grava a marca `Conducao-Encerrada` pelo `encerrar-sessao`, sem esperar o verde: a fase seguinte fica devendo aquela rodada, no máximo uma à frente; o vermelho vira a primeira tarefa dela, e publicar e fechar o ciclo exigem verde. A sessão então passa o comando: `passar` grava a nota de passagem, e a ordem da troca cria a herdeira, que toma a posse (a época sobe na mesma escrita) confirma a passagem e arquiva a anterior. A régua de janela pode mandar passar no meio da fase, sempre em fronteira limpa. Fechada a última fase, o `fechar-ciclo` grava `Conducao-Encerrada: ciclo` e a condutora cria a de `fechamento`, sessão limpa, com o texto do fechamento do projeto. O que separa as sessões é a marca no ramo e a época da posse, nunca o id da sessão.
 
 ## Botões
 

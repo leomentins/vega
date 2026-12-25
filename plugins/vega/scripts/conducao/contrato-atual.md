@@ -27,7 +27,13 @@ Alcance de cada conjunto:
 | `reentregar` | tentativa aberta sem operária na entrada, dentro do `prazoMin` da task e fora do reinício da ponte: quem conduz roda o `comando` (`abrir T<k> --tentativa <n> --nonce <nonce da tentativa>`, que devolve a mesma partida com `jaAberta: true`), confere por `list_sessions` que a operária dessa tentativa não existe e só então a cria; existindo, só a põe na entrada. Passado o prazo, `perguntar tentativa-sem-filha` (hotfix conducao-corta-paradas-de-regra) |
 | `fazer-condutora` | executa ela mesma a task de estação `condutora` (`maestra`, o nome antigo, lido igual) e registra com `--condutora` (`--maestra` aceito), trailer `Conducao-Executor: condutora` |
 | `fechar-fase` | conduz a task de fechamento da fase |
-| `encerrar-sessao` | grava o encerramento da fase anterior e, em `criar`, leva o `criar-condutora` da fase seguinte, que a própria condutora executa (VEGA-37 T8); `texto` é o prompt da sessão nova |
+| `encerrar-sessao` | grava o encerramento da fase anterior e, em `criar`, leva o `criar-condutora` da fase seguinte, que a própria condutora executa (VEGA-37 T8); `texto` é o prompt da sessão nova. Com a rodada do CI `rodando` ou `vermelho` de id conhecido, leva `ciDevido` e `argumentos` (`--ci-devido <sha>:<run>[:vermelho]`), e o verbo grava o trailer `Conducao-CI-Devido` (VEGA-44 T43) |
+| `consertar-ci` | o CI devido saiu vermelho: a condutora conserta na árvore do ciclo, commita citando a rodada no subject e roda `registrar-conserto-ci --run <id>` (marca com o trailer `Conducao-CI-Run`), antes das tasks da fase em curso |
+| `empurrar-ramo` | a condutora roda `empurrar-ramo --nonce`: no fechamento (`comPassosDoRamo`) e logo depois do conserto do CI registrado, carimbado |
+| `abrir-carimbo` | o conserto registrado não tem carimbo que o cubra: cria a filha que revisa a faixa, grava o carimbo e empurra para `refs/conducao/<ciclo>/carimbo/<sha8>`; `nonceDaFilha` é o nonce dela na entrada |
+| `trazer-carimbo` | a filha de carimbo avisou `CARIMBO-OK`: `trazer-carimbo --sha <sha>` traz só os commits de carimbo por cherry-pick |
+
+Toda ação da fase que começou devendo CI leva `ciDevido` (`fase`, `sha`, `run`, `estado`), salvo `perguntar`; o veredito lido volta em `entrada.ciDevido`. O verde lido vive só na entrada, não no git.
 | `fechar-ciclo` | entrega o texto do `/close-cycle` em sessão limpa; a marca do ciclo leva o par da posse da dona, e o texto manda a sessão de fechamento tomá-la (`posse-do-fechamento` + `passar-posse`) antes de arquivar a anterior, e depois trazer o ramo para a árvore dela (a anterior o solta por `switch --detach`; o projeto que declara posse adota a árvore), onde rodam o `auditar` e o `limpar` (`--repo <árvore>`) |
 | `parar` | para a condução; o `motivo` diz por quê |
 | `criar-condutora` | só dentro do `encerrar-sessao` (campo `criar`), com CI verde: a condutora que encerra cria a da fase seguinte, com `fase`, `nome` pela fase (`<ciclo> · F<n>`, D-VEGA37-2, D-VEGA37-18), `modelo` e `esforco` da regra de despacho (papel `condutora`: `parecer`, `critico` quando a fase dela tem falha contada; a de fechamento do `fechar-ciclo` também, nunca `modelo: null`), `tentativa` e `texto` da sessão como prompt; sem `despachoDoProjeto`, o `modelo` do heading da fase e esforço nulo; CI vermelho ou pendente não cria |
@@ -62,7 +68,10 @@ A lista de ações do cabeçalho de `conducao.mjs` não cita `fazer-condutora`; 
 | `perguntar` | `fase-autorizada-fora-do-plano` | nenhuma fase autorizada existe no plano congelado |
 | `perguntar` | `fase-reaberta-sem-fechamento` | fase reaberta cujas tasks novas não terminam em fechamento, ou reautorizada com o fechamento velho já conferido |
 | `perguntar` | `falha-de-arquivamento` | o mesmo `arquivar` executado 2 vezes sem a filha chegar a `ARCHIVED` |
-| `perguntar` | `ci-vermelho` | CI vermelho no HEAD antes do `encerrar-sessao` ou do `fechar-ciclo` |
+| `perguntar` | `ci-vermelho` | CI vermelho no HEAD antes do `fechar-ciclo`, ou antes do `encerrar-sessao` sem id de rodada (com id, encerra devendo) |
+| `empurrar-ramo` | `conserto-do-ci` | o conserto do CI vermelho está registrado, carimbado e ainda fora do ramo no origin |
+| `esperar` | `carimbo-em-voo` | a filha de carimbo vive sem o `CARIMBO-OK` |
+| `esperar` | `ci-devido` | só resta task que publica e o CI devido não saiu verde; `seguradas` lista as tasks |
 | `perguntar` | `trazida-sem-conferencia` | tentativa trazida sem conferência gravada (interrupção no meio do trazer); na task de conferência do operador por arquivo, traz `conferenciaDoOperador` (e `liveUxGate: true`, o nome antigo, mantido no caso por arquivo) |
 | `perguntar` | `conferencia-do-operador` | tentativa trazida de task de conferência do operador por pergunta (T14, 7-a): o resultado é do operador — opções `sim` (conferência com `--operador`) e `nao` (`--rodada nao --operador`, rodada nova) |
 | `perguntar` | `task-sensivel` | fora do sim dado à fase, task que toca caminho clínico (`caminhosQuePerguntam`) ou publica alterando o existente (`porque`: `caminho-clinico` · `publicacao-que-altera`), sem aprovação dela em `aprovacoes` (por task, toda tentativa); publicação só de acréscimo sai coberta pelo sim do ciclo (D18a), e a que altera, com o caso `publicacao-que-altera-na-abertura` gravado na entrada da fase, abre sem pergunta e avisa em `avisoOperador` (hotfix de 28/11/2026). Uma pergunta por fase: `tasks` lista pelo nome toda sensível pendente da fase, e o sim vale para todas (uma aprovação por task listada); `task` e `porque` são os da primeira (hotfix conducao-corta-paradas-de-regra) |
@@ -81,7 +90,7 @@ A lista de ações do cabeçalho de `conducao.mjs` não cita `fazer-condutora`; 
 | `reentregar` | `operaria-nao-nasceu` | tentativa em voo sem filha nenhuma na entrada, dentro do `prazoMin` da task e fora do reinício da ponte: o `abrir` com o mesmo nonce devolve a mesma partida |
 | `cutucar` | `filha-caida` | todas as filhas vivas da tentativa com `statusBucket` `FAILED`, sem aviso e sem `cutucadaEm` desta queda (T40): a mensagem vem antes de contar falha de ambiente (T18) |
 | `esperar` | `mesclado` | a proposta do ciclo está `MERGED`: depois do merge o `proximo` não emite nada |
-| `esperar` | `ci-pendente` | sem veredito de CI no HEAD antes do `encerrar-sessao` ou do `fechar-ciclo` |
+| `esperar` | `ci-pendente` | antes do `encerrar-sessao`: sem rodada para o HEAD, cancelada, ou a fase anterior ainda sem verde (`ciMotivo`); antes do `fechar-ciclo`: sem veredito no HEAD, inclusive `rodando` |
 | `esperar` | `filhas-em-voo` | nada a abrir agora e há filhas em voo na fase |
 | `esperar` | `condutora-viva` | `maestraCriarFechamento` (nome antigo, sem chamador desde a T8): a sessão de fechamento ainda vive |
 | `esperar` | `aguardando-conferencia` | tentativa trazida cuja conferência de máquina ainda não foi gravada, dentro do teto de consertos da fase (D-VEGA42-2): o `proximo` espera a conferência em vez de perguntar; passado o teto, ou sem a conta da fase, pergunta `trazida-sem-conferencia` como antes |

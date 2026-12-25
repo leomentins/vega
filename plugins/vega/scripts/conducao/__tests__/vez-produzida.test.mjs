@@ -11,6 +11,11 @@
  * vivas) e diz o motivo no stderr. `vez` de tipo errado na entrada é problema
  * de entrada. Só adaptador de mentira, num repositório temporário: a suíte do
  * corpo não lê a fila de builds de projeto nenhum (T47).
+ *
+ * Este arquivo caiu duas vezes na cópia do corpo (02/11 e 06/11/2026) e as duas
+ * sem a mensagem de dentro; não reproduziu (VEGA-44 T30). Por isso cada
+ * asserção sobre a marca leva o que o núcleo disse no stderr: leitura da vez
+ * que falha não lança, só avisa e devolve a entrada sem marca.
  */
 import { afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -94,6 +99,23 @@ function repo({ comVez, mede = null }) {
   return dir;
 }
 
+/** `comVezDoAdaptador` mais o que ele avisou no stderr, para a asserção que reprovar dizer o motivo. */
+function marcar(dir, entrada) {
+  const avisos = [];
+  const original = process.stderr.write;
+  process.stderr.write = (s, ...r) => {
+    if (!String(s).startsWith("conducao: ")) return original.call(process.stderr, s, ...r);
+    avisos.push(String(s).trim());
+    return true;
+  };
+  try {
+    const saida = comVezDoAdaptador(dir, entrada);
+    return { saida, aviso: `stderr do núcleo: ${avisos.join(" | ") || "nada"}` };
+  } finally {
+    process.stderr.write = original;
+  }
+}
+
 /** Duas filhas vivas de outro ciclo, teto 2: sem vaga, a não ser que uma espere a vez. */
 const FILHAS = Object.freeze([
   Object.freeze({ sessao: "session_a", task: "T9", tentativa: 1, nonce: "outro-ciclo-a", estado: "RUNNING" }),
@@ -145,10 +167,11 @@ describe("o proximo marca vez pelas sessões que o adaptador diz esperar", () =>
     globalThis.__esperandoAVez = () => ["session_a", "session_b", "session_fora"];
     const filhas = [{ ...FILHAS[0] }, { ...FILHAS[1], vez: "admitida" }, { sessao: "session_c", estado: "RUNNING" }];
     const entrada = { filhas };
-    const saida = comVezDoAdaptador(dir, entrada);
+    const { saida, aviso } = marcar(dir, entrada);
     assert.deepEqual(
       saida.filhas.map((f) => f.vez),
       ["esperando", "admitida", undefined],
+      aviso,
     );
     assert.equal(filhas[0].vez, undefined, "a filha de quem chama não muda");
     assert.equal(entrada.filhas, filhas);
@@ -156,10 +179,40 @@ describe("o proximo marca vez pelas sessões que o adaptador diz esperar", () =>
 
   test("sem a função, ou lista vazia, a entrada volta como está", () => {
     const entrada = { filhas: FILHAS };
-    assert.equal(comVezDoAdaptador(repo({ comVez: false }), entrada), entrada);
+    const volta = (dir, e) => {
+      const { saida, aviso } = marcar(dir, e);
+      assert.equal(saida, e, aviso);
+    };
+    volta(repo({ comVez: false }), entrada);
     globalThis.__esperandoAVez = () => [];
-    assert.equal(comVezDoAdaptador(repo({ comVez: true }), entrada), entrada);
-    assert.equal(comVezDoAdaptador(repo({ comVez: true }), {}).filhas, undefined, "sem filhas, nada a marcar");
+    volta(repo({ comVez: true }), entrada);
+    const semFilhas = marcar(repo({ comVez: true }), {});
+    assert.equal(semFilhas.saida.filhas, undefined, `sem filhas, nada a marcar; ${semFilhas.aviso}`);
+  });
+
+  test("comVezDoAdaptador espera o sinal, não o tempo", (t) => {
+    // Relógio falso e parado num ponto distante a cada leitura: a marca sai só do que o adaptador responde.
+    t.mock.timers.enable({ apis: ["Date"], now: 0 });
+    const dir = repo({ comVez: true });
+    const entrada = { filhas: FILHAS };
+    let esperando = [];
+    globalThis.__esperandoAVez = () => esperando;
+    const vezes = () => {
+      const { saida, aviso } = marcar(dir, entrada);
+      return [saida.filhas.map((f) => f.vez), aviso];
+    };
+    const confere = (esperado) => {
+      const [lidas, aviso] = vezes();
+      assert.deepEqual(lidas, esperado, aviso);
+    };
+    confere([undefined, undefined]);
+    t.mock.timers.setTime(365 * 24 * 3600 * 1000);
+    confere([undefined, undefined]);
+    esperando = ["session_b"];
+    confere([undefined, "esperando"]);
+    esperando = [];
+    confere([undefined, undefined]);
+    assert.equal(globalThis.__chamadasDaVez, 4, "cada chamada relê o sinal");
   });
 
   test("a função que lança ou responde de forma errada não marca ninguém e diz o motivo no stderr", (t) => {

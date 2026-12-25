@@ -381,6 +381,14 @@ test("caminhos que desligam gate de segredo, revisão ou dono seguem perguntando
   }
 });
 
+test("a exceção do gitleaks segue perguntando", () => {
+  // VEGA-44 T54: alargar a allowlist do varredor para a condução, como o baseline
+  for (const p of [".gitleaks.toml", "apps/sistoli-os/.gitleaks.toml"]) seguePerguntando(p);
+  for (const p of ["gitleaks.toml", ".gitleaks.toml.bak"]) {
+    assert.ok(!casaAlgum(p, c.SEGUEM_PERGUNTANDO), `${p} não devia seguir perguntando`);
+  }
+});
+
 test("caminho que o git põe entre aspas segue casando a lista", () => {
   // D-VEGA37-44: o `trazer` lê os caminhos com `-z`. Mesmo com
   // `core.quotePath=false` o git cita o nome com aspas, barra invertida ou

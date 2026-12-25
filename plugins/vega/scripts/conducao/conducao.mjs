@@ -272,7 +272,8 @@
  *     (`vez` ausente ⇒ o `esperandoAVez()` do adaptador, se o código o tiver, marca `"esperando"`)
  *     "agora": "<ISO>",
  *     "tetoPonte": 16,           (ausente ⇒ o `capacidade()` do adaptador, se declarado; senão o padrão)
- *     "ci": { "sha": "…", "veredito": "verde|vermelho", "run": <id> },
+ *     "ci": { "sha": "…", "veredito": "verde|vermelho|rodando|sem-run|cancelado", "run": <id> },
+ *     "ciDevido": { … a mesma forma, da rodada que a ação nomeia em `ciDevido` },
  *     "sessaoMaestra": "<id da sessão que chama>",
  *     "proposta": { "numero": <N>, "state": "OPEN|MERGED|CLOSED" },
  *     "inscrita": true,          (a condutora já chamou `subscribe_pr_activity` na proposta, T9)
@@ -331,8 +332,10 @@ import {
   regraAbrir,
   regraArquivar,
   regraAutorizarFase,
+  regraCiDevido,
   regraEncerrarSessao,
   regraEsperar,
+  estadoDaDivida,
   regraFaseForaDoPlano,
   regraFazerCondutora,
   regraFecharCiclo,
@@ -375,6 +378,7 @@ import {
   voltasDoRamo,
   motivoDaDispensaPeloPlano,
   decidirMarca,
+  desfechoDoCarimbo,
 } from "./verbos.mjs";
 import { reciboDoAgente } from "../pergunta/renderizar.mjs";
 import { sessaoDaArvore } from "../pergunta/chave-do-log.mjs";
@@ -709,6 +713,7 @@ export const ORDEM_DAS_REGRAS = Object.freeze([
   regraReabertaSemFechamento,
   regraPublicacaoRecusada,
   regraTrazidaSemConferencia,
+  regraCiDevido,
   regraTrazer,
   regraVigia,
   regraFazerCondutora,
@@ -745,7 +750,7 @@ export function semSaidasGeradasNaVaga(ctx, geradas) {
  * `consentimentos` são os casos do ciclo no git (`lerConsentimentos`); `modelo` é o id do modelo
  * da sessão que chama (`proximo --modelo`), que o recibo da decisão do agente nomeia.
  */
-export function contextoDoProximo({ ciclo, head, plano, planoBlob, planoHead, planoHeadBlob, diffPlano, autorizacoes, estado, entrada = {}, agora = null, reinicioEm = null, encerradas = new Set(), repo = null, replanos = null, anteriores = [], planoHeadTexto = null, planoTexto = null, reconhecer = parsePhaseCommit, autorizacaoDoCiclo = null, conferencia = [], temCi = true, geradas = [], tiers = {}, passagem = null, consentimentos = [], niveis: arranjo = 2, emEspera = new Set(), modelo = null, despacho = null, host = null, consertosDaFase = null, quemConduz = [], hosts = null, hostDaCondutora: appDaCondutora = null, aberturas = null }, acao) {
+export function contextoDoProximo({ ciclo, head, plano, planoBlob, planoHead, planoHeadBlob, diffPlano, autorizacoes, estado, entrada = {}, agora = null, reinicioEm = null, encerradas = new Set(), repo = null, replanos = null, anteriores = [], planoHeadTexto = null, planoTexto = null, reconhecer = parsePhaseCommit, autorizacaoDoCiclo = null, conferencia = [], temCi = true, geradas = [], tiers = {}, passagem = null, consentimentos = [], niveis: arranjo = 2, emEspera = new Set(), modelo = null, despacho = null, host = null, consertosDaFase = null, quemConduz = [], hosts = null, hostDaCondutora: appDaCondutora = null, aberturas = null, ciDevido = null }, acao) {
   // Prazo estendido por andamento (conducao-prazo-com-progresso): a ação que decide depois da vigia
   // (esperar, abrir…) leva a extensão ao log; só aditivo, e a pergunta segue como a regra a fez.
   const comExtensao = (tipo, alvo, tentativa, campos) => {
@@ -753,7 +758,7 @@ export function contextoDoProximo({ ciclo, head, plano, planoBlob, planoHead, pl
     return ctx.estendidos?.length && a.acao !== "perguntar" && a.prazoEstendido === undefined ? { ...a, prazoEstendido: ctx.estendidos.map((e) => e.task).join("+") } : a;
   };
   const ctx = contextoDaDecisao(
-    { ciclo, head, plano, planoBlob, planoHead, planoHeadBlob, diffPlano, autorizacoes, estado, entrada, agora, reinicioEm, encerradas, repo, replanos, anteriores, planoHeadTexto, planoTexto, reconhecer, autorizacaoDoCiclo, conferencia, temCi, tiers, passagem, consentimentos, niveis: arranjo, emEspera, despacho, host, hosts, hostDaCondutora: appDaCondutora, quemConduz, aberturas },
+    { ciclo, head, plano, planoBlob, planoHead, planoHeadBlob, diffPlano, autorizacoes, estado, entrada, agora, reinicioEm, encerradas, repo, replanos, anteriores, planoHeadTexto, planoTexto, reconhecer, autorizacaoDoCiclo, conferencia, temCi, tiers, passagem, consentimentos, niveis: arranjo, emEspera, despacho, host, hosts, hostDaCondutora: appDaCondutora, quemConduz, aberturas, ciDevido },
     {
       acao: comExtensao,
       nonce,
@@ -808,11 +813,23 @@ export function decidir(params) {
     const propria = decididasDeQuemConduz(ctx);
     for (const regra of ORDEM_DAS_REGRAS) {
       const decidida = regra(ctx);
-      if (decidida) return comAvisoDeQuemConduz(decidida, propria);
+      if (decidida) return comAvisoDeQuemConduz(comCiDevido(decidida, params), propria);
     }
     throw new Error("decidir: nenhuma regra decidiu — regraSemSaida, a última, sempre decide");
   };
   return comSimDaTaskSensivel(comPerguntasAbertas(pelasRegras, params.entrada?.perguntasAbertas), params, decidir);
+}
+
+/**
+ * Toda ação da fase que começou devendo CI leva a dívida (VEGA-44 T43): é por ela que a herdeira
+ * sabe qual rodada ler (`gh run view <run>`) e põe o veredito em `entrada.ciDevido`. A pergunta
+ * passa como veio (o construtor a reconhece por identidade).
+ */
+function comCiDevido(decidida, params) {
+  if (decidida.acao === "perguntar" || decidida.ciDevido !== undefined) return decidida;
+  const divida = estadoDaDivida(params);
+  if (!divida || divida.estado === "paga") return decidida;
+  return { ...decidida, ciDevido: { fase: params.ciDevido.fase, sha: divida.sha, run: divida.run, estado: divida.estado } };
 }
 
 /**
@@ -1106,6 +1123,110 @@ export function filhasVivasNoPassar({ repo, ciclo, fase, filhas, estado, marcas,
   // Quem conduz (a sessão da árvore do ciclo e o `sessaoMaestra` da entrada) não é filha viva da fronteira.
   const quemConduz = sessoesQueConduzem({ entrada, quemConduz: [sessaoDaArvore(repo)].filter(Boolean) });
   return filhasVivasDoGit({ filhas: normalizadas, decididasComSessao: estado.decididasComSessao, plano, encerradas, incluir: fase, quemConduz }).map((d) => d.sessao);
+}
+
+export const TRAILER_CI_DEVIDO = "Conducao-CI-Devido";
+export const TRAILER_CI_RUN = "Conducao-CI-Run";
+
+/** O último commit de código do HEAD que o carimbo do projeto não cobre, com a base da faixa a revisar; `null` = coberto. */
+function faixaSemCarimbo(repo) {
+  const { carimbo } = adaptador.codigoDoAdaptador(repo);
+  if (!carimbo) return null;
+  let arquivosDoHead = null;
+  const lerArquivo = (p) => git(repo, ["show", `HEAD:${p}`]);
+  const coberto = (sha) => {
+    arquivosDoHead ??= git(repo, ["ls-tree", "-r", "--name-only", "HEAD"]).split("\n");
+    const d = desfechoDoCarimbo({ base: {}, ultimo: sha, modo: "proprio", corpo: () => "", achar: (s) => carimbo.achar({ sha: s, arquivosDoHead, lerArquivo }), ler: lerArquivo });
+    return d.desfecho === "carimbado";
+  };
+  let descoberto = null;
+  // Teto de 300 commits: folga sobre o ramo do VEGA-44 (291 em 25/12/2026).
+  // Só a linha do ramo (`--first-parent`): commit que veio da main por merge já foi revisado lá.
+  const temMain = tentarGit(repo, ["rev-parse", "-q", "--verify", "origin/main"]).status === 0;
+  const linha = ["rev-list", "--first-parent", "--no-merges", "--max-count=300", "HEAD", ...(temMain ? ["^origin/main"] : [])];
+  for (const sha of git(repo, linha).split("\n").filter(Boolean)) {
+    const arquivos = git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha]).split("\n").filter(Boolean);
+    if (!arquivos.length || carimbo.classeDoCommit(arquivos) !== "codigo") continue;
+    if (coberto(sha)) return descoberto ? { sha: descoberto, desde: sha, destinos: carimbo.destinos } : null;
+    descoberto ??= sha;
+  }
+  if (!descoberto) return null;
+  const base = tentarGit(repo, ["merge-base", "origin/main", "HEAD"]);
+  return { sha: descoberto, desde: base.status === 0 ? base.saida.trim() : `${descoberto}^`, destinos: carimbo.destinos };
+}
+
+/**
+ * O CI que a última fase encerrada ficou devendo (trailer `Conducao-CI-Devido: <sha> <run> [vermelho]`
+ * da marca dela), com os consertos registrados depois. Marca sem o trailer encerrou com verde.
+ */
+export function resumoDoCiDevido(repo, ciclo, marcas) {
+  const marca = marcas.findLast((m) => m.tipo === "encerrada" && m.fase !== "ciclo");
+  if (!marca) return null;
+  const trailer = git(repo, ["log", "-1", `--format=%(trailers:key=${TRAILER_CI_DEVIDO},valueonly)`, marca.sha]).trim();
+  const [sha, run, cor] = trailer.split(/\s+/);
+  if (!sha || !run) return null;
+  const consertos = git(repo, ["log", "--reverse", `--format=%H%x1f%(trailers:key=${TRAILER_CI_RUN},valueonly,separator=%x2C)`, `${marca.sha}..HEAD`])
+    .split("\n")
+    .map((l) => l.split("\x1f"))
+    .filter(([, r]) => r?.trim());
+  const base = consertos.at(-1)?.[0] ?? sha;
+  const validos = [base, ...git(repo, ["rev-list", `${base}..HEAD`]).split("\n").filter(Boolean)];
+  const ramo = gitConducao.ramoNoOrigin(repo, ciclo);
+  const aEmpurrar = Boolean(consertos.length && ramo && (!ramo.noOrigin || tentarGit(repo, ["merge-base", "--is-ancestor", base, ramo.noOrigin]).status !== 0));
+  return {
+    fase: marca.fase,
+    sha,
+    run,
+    vermelho: cor === "vermelho",
+    consertos: consertos.map(([, r]) => r.trim()),
+    validos,
+    ramo: ramo?.nome ?? null,
+    aEmpurrar,
+    semCarimbo: aEmpurrar ? faixaSemCarimbo(repo) : null,
+  };
+}
+
+/**
+ * `registrar-conserto-ci --run <id>`: grava o conserto do CI vermelho (marcador vazio com
+ * `Conducao-CI-Run`) e empurra a cópia. Pede commit posterior ao devido cujo subject cite a rodada.
+ */
+export function registrarConsertoDoCi({ repo, ciclo, run }) {
+  if (!/^[0-9A-Za-z_-]+$/.test(run ?? "")) throw new ErroPlano("uso", `registrar-conserto-ci exige --run <id da rodada>, veio ${JSON.stringify(run ?? null)}`);
+  const d = resumoDoCiDevido(repo, ciclo, lerMarcas(repo, "HEAD", ciclo));
+  if (!d) throw new ErroPlano("sem-ci-devido", "nenhuma fase encerrada deve CI: não há conserto a registrar");
+  const base = { acao: "conserto-do-ci", ciclo, fase: d.fase, run };
+  if (d.consertos.includes(run)) return gitConducao.comCopia(repo, ciclo, { ...base, sha: git(repo, ["rev-parse", "HEAD"]).trim(), jaEstava: true });
+  const citam = git(repo, ["log", "--format=%s", `${d.sha}..HEAD`]).split("\n").filter((s) => s.split(/[^0-9A-Za-z_-]+/).includes(run) && !s.startsWith("Conducao"));
+  if (!citam.length) throw new ErroPlano("sem-conserto", `nenhum commit depois de ${d.sha.slice(0, 8)} cita a rodada ${run} no subject: commitar o conserto antes de registrar`);
+  gitConducao.exigirPosse({ repo, ciclo });
+  const extras = Object.entries(gitConducao.trailerDoCiclo(repo, ciclo)).map(([k, v]) => `\n${k}: ${v}`).join("");
+  git(repo, ["commit", "-q", "--allow-empty", "-m", `Conducao: ${d.fase} ci consertado`, "-m", `${TRAILER_CI_RUN}: ${run}${extras}`]);
+  return gitConducao.comCopia(repo, ciclo, { ...base, sha: git(repo, ["rev-parse", "HEAD"]).trim(), jaEstava: false });
+}
+
+/**
+ * `trazer-carimbo --sha <sha>`: traz da referência da filha de carimbo só commits de carimbo
+ * (nenhum código), por cherry-pick, e empurra a cópia.
+ */
+export function trazerCarimbo({ repo, ciclo, sha }) {
+  if (!/^[0-9a-f]{40}$/.test(sha ?? "")) throw new ErroPlano("uso", `trazer-carimbo exige --sha <40 hex>, veio ${JSON.stringify(sha ?? null)}`);
+  const { carimbo } = adaptador.codigoDoAdaptador(repo);
+  if (!carimbo) throw new ErroPlano("sem-carimbo-no-adaptador", `o adaptador de ${repo} não declara carimbo`);
+  const ref = `refs/conducao/${ciclo}/carimbo/${sha.slice(0, 8)}`;
+  const local = ref.replace("refs/conducao/", "refs/remotes/conducao/");
+  const busca = tentarGit(repo, ["fetch", "-q", "--no-tags", "origin", `+${ref}:${local}`], { rede: true });
+  if (busca.status !== 0) throw new ErroPlano("carimbo-inalcancavel", `não consegui buscar ${ref}: ${(busca.erro || "sem saída").split("\n").at(-1)}`);
+  const commits = git(repo, ["rev-list", "--reverse", "--cherry-pick", "--right-only", "--no-merges", `HEAD...${local}`]).split("\n").filter(Boolean);
+  for (const c of commits) {
+    const arquivos = git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", c]).split("\n").filter(Boolean);
+    const alheios = arquivos.filter((a) => carimbo.classeDoCommit([a]) !== "prosa" || !/(^|\/)(notes\/reviews|review-carimbo)\/[^/]+\.md$/.test(a));
+    if (alheios.length) throw new ErroPlano("carimbo-com-outro-arquivo", `${c.slice(0, 8)} de ${ref} toca além do carimbo: ${alheios.join(", ")}`);
+  }
+  gitConducao.exigirPosse({ repo, ciclo });
+  for (const c of commits) git(repo, ["cherry-pick", "--allow-empty", c]);
+  const falta = faixaSemCarimbo(repo);
+  if (falta) throw new ErroPlano("sem-carimbo", `o HEAD segue sem carimbo que aprova para ${falta.sha.slice(0, 8)} depois de trazer ${ref}`);
+  return gitConducao.comCopia(repo, ciclo, { acao: "carimbo-trazido", ciclo, sha, commits });
 }
 
 /**
@@ -2098,7 +2219,7 @@ export function ramoDoFechamento(repo, ciclo) {
  * prenderia o laço. A marca já presente não grava outra; o nonce já na
  * cópia remota não grava nem empurra (VEGA-26 T10).
  */
-export function encerrarSessao({ repo, ciclo, fase, nonce: n }) {
+export function encerrarSessao({ repo, ciclo, fase, nonce: n, ciDevido = null }) {
   if (!/^(F\d{1,2}|ciclo)$/.test(fase ?? "")) throw new ErroPlano("uso", `encerrar-sessao exige --fase F<n>|ciclo, veio ${JSON.stringify(fase ?? null)}`);
   if (!/^[0-9A-Za-z_-]{4,64}$/.test(n ?? "")) throw new ErroPlano("uso", `encerrar-sessao exige --nonce, veio ${JSON.stringify(n ?? null)}`);
   const remota = encerradaNaCopiaRemota(repo, ciclo, fase, n);
@@ -2113,7 +2234,13 @@ export function encerrarSessao({ repo, ciclo, fase, nonce: n }) {
       copia: { copia: remota.copia, empurrada: false },
       detalhe: `a sessão já estava encerrada: o marcador ${remota.sha.slice(0, 8)} com o nonce ${n} está na cópia remota; nada gravado nem empurrado, e o ramo local não recebeu o marcador (trazer a cópia para cá antes do proximo)`,
     };
+  const devido = ciDevido === null ? null : /^([0-9a-f]{40}):([0-9A-Za-z_-]+)(:vermelho)?$/.exec(ciDevido);
+  if (ciDevido !== null && !devido) throw new ErroPlano("uso", `encerrar-sessao exige --ci-devido <sha>:<run>[:vermelho], veio ${JSON.stringify(ciDevido)}`);
   const ja = lerMarcas(repo, "HEAD", ciclo).find((m) => m.tipo === "encerrada" && m.fase === fase);
+  // VEGA-44 T43: a ação que deixa CI devido tem nonce próprio; sem o `--ci-devido` a dívida sumiria calada.
+  if (!ja && !devido && n === nonce(ciclo, `encerrar:${fase}:devido`, 0, git(repo, ["rev-parse", "HEAD"]).trim()))
+    throw new ErroPlano("sem-ci-devido", "esta ação encerra com a rodada do CI ainda devida: passe o `argumentos` dela (--ci-devido <sha>:<run>)");
+  const trailerDevido = devido ? `\n${TRAILER_CI_DEVIDO}: ${devido[1]} ${devido[2]}${devido[3] ? " vermelho" : ""}` : "";
   // A marca passa pela cerca da posse (VEGA-37 T15); a cópia, no `comCopia`, também.
   const par = ja ? null : gitConducao.exigirPosse({ repo, ciclo });
   // Na marca do ciclo vai o par da dona (hotfix posse-no-fechamento, tropeço 52 do VEGA-41): o
@@ -2123,7 +2250,7 @@ export function encerrarSessao({ repo, ciclo, fase, nonce: n }) {
   if (!ja)
     // `Conducao-Depois: passar` (VEGA-37 T16): a fase seguinte nasce pela ordem da troca. Marca antiga, sem o
     // trailer, segue lida como antes — a sessão seguinte já criada autoriza a fase.
-    git(repo, ["commit", "-q", "--allow-empty", "-m", `Conducao: ${fase} sessao encerrada`, "-m", `Conducao-Encerrada: ${fase}\nConducao-Nonce: ${n}${fase === "ciclo" ? "" : "\nConducao-Depois: passar"}${posse}${Object.entries(gitConducao.trailerDoCiclo(repo, ciclo)).map(([k, v]) => `\n${k}: ${v}`).join("")}`]);
+    git(repo, ["commit", "-q", "--allow-empty", "-m", `Conducao: ${fase} sessao encerrada`, "-m", `Conducao-Encerrada: ${fase}\nConducao-Nonce: ${n}${fase === "ciclo" ? "" : "\nConducao-Depois: passar"}${trailerDevido}${posse}${Object.entries(gitConducao.trailerDoCiclo(repo, ciclo)).map(([k, v]) => `\n${k}: ${v}`).join("")}`]);
   const sha = ja?.sha ?? git(repo, ["rev-parse", "HEAD"]).trim();
   return gitConducao.comCopia(repo, ciclo, { acao: "encerrada", ciclo, fase, nonce: n, sha, jaEstava: !!ja });
 }
@@ -2433,6 +2560,11 @@ export function problemasDaEntrada(entrada) {
     // Veredito fora de `verde|vermelho` (`em-curso`) é CI sem veredito: `ci-pendente`, não forma errada.
     tipo("ci.veredito", entrada.ci.veredito, texto, "texto");
   }
+  tipo("ciDevido", entrada.ciDevido, objeto, "objeto");
+  if (objeto(entrada.ciDevido)) {
+    tipo("ciDevido.sha", entrada.ciDevido.sha, texto, "texto");
+    tipo("ciDevido.veredito", entrada.ciDevido.veredito, texto, "texto");
+  }
   tipo("proposta", entrada.proposta, objeto, "objeto");
   if (objeto(entrada.proposta)) tipo("proposta.state", entrada.proposta.state, texto, "texto");
   // A condutora já chamou `subscribe_pr_activity` na proposta (T9): `"sim"` não pode passar como não inscrita calado.
@@ -2469,7 +2601,7 @@ export const MOTIVO_SEM_NIVEL =
   "proximo não tem mais nível: o papel maestra foi aposentado (VEGA-37) — a condutora que fecha a fase cria a seguinte pelo `criar` do encerrar-sessao; rode o proximo sem --nivel";
 
 /** Campos de cima que o `proximo` lê da entrada (SKILL §2 passo 1). */
-const CAMPOS_DA_ENTRADA = Object.freeze(["filhas", "aprovacoes", "ci", "proposta", "inscrita", "tetoPonte", "agora", "sessaoMaestra", "herdeira", "anterior", "maestra", "linhagem", "perguntasAbertas"]);
+const CAMPOS_DA_ENTRADA = Object.freeze(["filhas", "aprovacoes", "ci", "ciDevido", "proposta", "inscrita", "tetoPonte", "agora", "sessaoMaestra", "herdeira", "anterior", "maestra", "linhagem", "perguntasAbertas"]);
 
 /**
  * A entrada com `vez: "esperando"` nas filhas cuja sessão o adaptador diz ter
@@ -2808,6 +2940,8 @@ export function proximo({ repo, ciclo, entrada = {}, entradaErro = null, reinici
     ciclo,
     head,
     niveis: arranjo,
+    // O CI que a fase anterior ficou devendo, lido do git e das marcas (VEGA-44 T43).
+    ciDevido: temCi === false ? null : resumoDoCiDevido(repo, ciclo, marcas),
     // A sessão da árvore do ciclo (pasta da ponte) é de quem conduz: a rede nunca a arquiva.
     quemConduz: [sessaoDaArvore(repo)].filter(Boolean),
     autorizacaoDoCiclo,
@@ -4144,6 +4278,8 @@ const VERBOS_GIT = new Set([
   "esperar-filha",
   "antes-de-dormir",
   "encerrar-sessao",
+  "registrar-conserto-ci",
+  "trazer-carimbo",
   "herdar-autorizacao",
   "empurrar-ramo",
   "passar",
@@ -4526,7 +4662,11 @@ function verboDeGit(verbo, resto, { repo, ciclo }) {
     case "empurrar-ramo":
       return empurrarRamo({ repo, ciclo, nonce: flag(resto, "--nonce") });
     case "encerrar-sessao":
-      return encerrarSessao({ repo, ciclo, fase: flag(resto, "--fase"), nonce: flag(resto, "--nonce") });
+      return encerrarSessao({ repo, ciclo, fase: flag(resto, "--fase"), nonce: flag(resto, "--nonce"), ciDevido: flag(resto, "--ci-devido") ?? null });
+    case "registrar-conserto-ci":
+      return registrarConsertoDoCi({ repo, ciclo, run: flag(resto, "--run") });
+    case "trazer-carimbo":
+      return trazerCarimbo({ repo, ciclo, sha: flag(resto, "--sha") });
     case "passar": {
       const fase = resto.find((a) => /^F\d{1,2}$/.test(a));
       const arquivo = flag(resto, "--nota");

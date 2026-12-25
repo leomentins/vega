@@ -250,6 +250,8 @@ export const SEGUEM_PERGUNTANDO = Object.freeze([
   ".*/hooks/*.json",
   "**/mcp.json",
   "**/.gitleaksignore",
+  // VEGA-44 T54: as exceções do próprio varredor, alargadas, calam o gate de segredo.
+  "**/.gitleaks.toml",
   // VEGA-39 T11 (AC-VEGA39-3): o que trocava ambiente, configuração de
   // ferramenta e pipeline de build sem pergunta (T38/1 do VEGA-37).
   "**/.envrc",

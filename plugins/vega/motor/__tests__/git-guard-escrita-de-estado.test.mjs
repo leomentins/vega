@@ -8,8 +8,7 @@
 //      `git add` escopado grava, a queima do allow do subagent e o limite à árvore principal, com
 //      `hard` no subagent e, na sessão, o mode-file e o allow PRÓPRIOS do guard de origem.
 //
-// Os casos são os dos testes dos dois guards de origem (`subagent-nao-desliga-guard.test.mjs` §3 e
-// `shared-index-guard.test.mjs`), rodados pelo canal real: `hooks-do-motor.mjs --executar
+// Os casos são os dos testes dos dois guards de origem, rodados pelo canal real: `hooks-do-motor.mjs --executar
 // git-guard.js`, por processo filho sobre repositório temporário. O registro no `settings.json`
 // não muda nesta task (T11).
 

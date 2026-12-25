@@ -110,7 +110,7 @@
       }
     },
     "saidas_geradas": {
-      "description": "OPCIONAL: arquivos que um comando do projeto regera — caminho exato de arquivo (nunca glob nem pasta) e o comando que o regera. O `git-guard` libera o descarte deles por serem reproduzíveis, e a condução lê a mesma lista (`declaracao.mjs`, `saidasGeradas`). Sem o campo, a lista é vazia (HN-29 T42).",
+      "description": "OPCIONAL: arquivos que um comando do projeto regera — caminho exato de arquivo (nunca glob nem pasta) e o comando que o regera. A condução lê a lista (`declaracao.mjs`, `saidasGeradas`). Sem o campo, a lista é vazia (HN-29 T42).",
       "type": "array",
       "items": {
         "type": "object",
@@ -123,7 +123,7 @@
       }
     },
     "posse": {
-      "description": "OPCIONAL: o comando (argv, o executável primeiro, rodado da raiz do projeto) que diz se a árvore é a dona do ciclo do HEAD. O `git-guard` acrescenta `--arvore <raiz>` e lê uma linha JSON `{ estado }` (`dona` · `sem-posse` · `outra` · `nao-li`); só `dona` e `sem-posse` liberam o descarte da troca. Sem o campo, o guard segue a regra de antes (VEGA-26 T34).",
+      "description": "OPCIONAL: o comando (argv, o executável primeiro, rodado da raiz do projeto) que diz se a árvore é a dona do ciclo do HEAD. A condução acrescenta `--arvore <raiz>` e lê uma linha JSON `{ estado }` (`dona` · `sem-posse` · `outra` · `nao-li`) (VEGA-26 T34).",
       "type": "object",
       "additionalProperties": false,
       "required": ["comando"],

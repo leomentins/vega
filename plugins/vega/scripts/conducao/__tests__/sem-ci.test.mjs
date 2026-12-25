@@ -197,7 +197,7 @@ test("com CI (o default do adaptador): a mesma fase espera o veredito do CI no H
   const p = a.proximo({ inscrita: true });
   assert.equal(p.acao, "esperar");
   assert.equal(p.motivo, "ci-pendente");
-  assert.equal(a.proximo({ inscrita: true, ci: { sha: a.head(), veredito: "vermelho", run: 7 } }).motivo, "ci-vermelho");
+  assert.equal(a.proximo({ inscrita: true, ci: { sha: a.head(), veredito: "vermelho" } }).motivo, "ci-vermelho");
   assert.equal(a.proximo({ inscrita: true, ci: { sha: a.head(), veredito: "verde", run: 8 } }).acao, "encerrar-sessao");
 });
 

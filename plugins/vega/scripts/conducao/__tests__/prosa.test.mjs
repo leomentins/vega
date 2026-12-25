@@ -58,7 +58,9 @@ const DECLARACOES = [path.resolve(AQUI, "fixtures", "projeto-de-teste", ".altair
 // Hotfix vega-sessao-da-marca: a conferência grava a sessão da operária, nunca a de quem conduz, e o
 // `corrigir-sessao` (46 palavras): 7151 → 7197; teto ao medido + 28 = 7225.
 // Mescla da main no ramo da VEGA-42: as duas notas acima somadas medem 7239; teto ao medido + 28 = 7267.
-const FAIXA = { min: 5500, max: 7267 };
+// VEGA-44 T44: o CI devido entre fases (vereditos novos da entrada, os ramos do `encerrar-sessao`, o
+// `consertar-ci` e o carimbo do push antecipado, e a regra no contrato): 7214 → 7505; teto ao medido + 28 = 7533.
+const FAIXA = { min: 5500, max: 7533 };
 // Gente que decide fora da condução e não é operador declarado.
 const OUTRAS_PESSOAS = ["Fulano", "Beltrano"];
 

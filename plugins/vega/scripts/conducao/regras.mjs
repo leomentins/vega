@@ -587,13 +587,113 @@ function pedeSimParaAbrir(ctx, t, aprovacoes) {
 // ── o contexto ──────────────────────────────────────────────────────────────
 
 /**
- * Veredito do CI lido pela maestra, só quando é do HEAD: `verde` · `vermelho`
- * · null (ausente, em curso, de outro sha ou fora da forma `{ sha, veredito, run }`).
+ * Veredito do CI lido por quem conduz, só quando é do HEAD: `verde` · `vermelho` · `rodando`
+ * (rodada em curso, de id conhecido; VEGA-44 T43) · null (ausente, de outro sha, sem rodada,
+ * cancelada ou fora da forma `{ sha, veredito, run }`).
  */
 function ciDoHead(ci, head) {
   if (!ci || typeof ci !== "object") return null;
   if (typeof ci.sha !== "string" || ci.sha.length < 7 || !head.startsWith(ci.sha)) return null;
+  if (ci.veredito === "rodando") return idDaRodada(ci.run) ? "rodando" : null;
   return ci.veredito === "verde" || ci.veredito === "vermelho" ? ci.veredito : null;
+}
+
+/** O id da rodada como texto, ou `null` sem id conhecido. */
+function idDaRodada(run) {
+  const id = String(run ?? "").trim();
+  return /^[0-9A-Za-z_-]+$/.test(id) ? id : null;
+}
+
+/** Os motivos do `decidirCi` (e a rodada cancelada) que a espera do CI repete em `ciMotivo`. */
+const MOTIVOS_DO_CI = new Set(["run-nao-nasceu", "run-em-curso", "sem-run", "proposta-desalinhada", "cancelado"]);
+
+/** Por que o CI do HEAD ainda não é veredito: o motivo da entrada, `de-outro-commit` ou `ausente`. */
+function motivoDoCiPendente(ci, head) {
+  if (!ci || typeof ci !== "object") return "ausente";
+  if (typeof ci.sha !== "string" || ci.sha.length < 7 || !head.startsWith(ci.sha)) return "de-outro-commit";
+  return MOTIVOS_DO_CI.has(ci.veredito) ? ci.veredito : "ausente";
+}
+
+// ── o CI devido da fase anterior (VEGA-44 T43, D-VEGA44-20) ──────────────────
+//
+// A fase seguinte começa com a rodada da anterior correndo. A marca de encerramento grava o commit
+// e o id dela (`Conducao-CI-Devido`), e `ciDevido` é o resumo que o `proximo` monta do git:
+// `{ fase, sha, run, vermelho, validos, consertos, aEmpurrar, semCarimbo, ramo }`. `validos` são os
+// commits cuja rodada paga a dívida: o devido (ou o último conserto) e os que vêm depois dele, então
+// envio novo que cancele a rodada passa a dívida para a rodada nova.
+
+/**
+ * O estado da dívida pelas leituras da entrada (`ciDevido` e `ci`): `null` sem dívida;
+ * `{ estado: "paga" | "vermelho" | "rodando" | "pendente", sha, run }`, com `semLeitura` quando o
+ * vermelho vem só da marca.
+ */
+export function estadoDaDivida({ ciDevido: d, entrada = {}, temCi = true }) {
+  if (!d || temCi === false) return null;
+  const casa = (sha) => typeof sha === "string" && sha.length >= 7 && d.validos.some((v) => v.startsWith(sha));
+  const leituras = [entrada.ciDevido, entrada.ci].filter((c) => c && typeof c === "object" && casa(c.sha));
+  const com = (veredito) => leituras.find((c) => c.veredito === veredito && (veredito === "verde" || idDaRodada(c.run)));
+  const de = (estado, c) => ({ estado, sha: c.sha, run: idDaRodada(c.run) });
+  const verde = com("verde");
+  if (verde) return de("paga", verde);
+  const vermelho = com("vermelho");
+  if (vermelho && !d.consertos.includes(idDaRodada(vermelho.run))) return de("vermelho", vermelho);
+  const rodando = com("rodando");
+  if (rodando) return de("rodando", rodando);
+  if (d.vermelho && !d.consertos.length && !leituras.length) return { ...de("vermelho", d), semLeitura: true };
+  return de("pendente", d);
+}
+
+/** O pedido da filha que revisa a faixa e grava o carimbo do push antecipado. */
+function textoDoCarimbo({ ciclo, repo, fase, desde, sha, destinos, nonce }) {
+  const ref = `refs/conducao/${ciclo}/carimbo/${sha.slice(0, 8)}`;
+  return [
+    `Revisar a faixa ${desde.slice(0, 8)}..${sha.slice(0, 8)} do ciclo ${ciclo} (${fase}) e gravar o carimbo dela, antes do push antecipado do conserto do CI. Árvore de origem: ${repo ?? "o repositório do ciclo"}.`,
+    `1. git fetch origin '+refs/conducao/${ciclo}/copia:refs/remotes/conducao/${ciclo}/copia' && git checkout --detach refs/remotes/conducao/${ciclo}/copia`,
+    `2. Rodar os revisores pela /matriz-canonica sobre a faixa e gravar o carimbo do commit ${sha} no destino do projeto (${destinos}), commitando só o carimbo.`,
+    `3. git push origin 'HEAD:${ref}', sem força. Nada de empurrar o ramo do ciclo nem publicar.`,
+    `4. send_message com session_id "@parent" e, na primeira linha, CARIMBO-OK ${sha.slice(0, 8)} ${nonce}; a resposta final abre com a mesma linha.`,
+  ].join("\n");
+}
+
+/**
+ * O próximo passo do CI devido na fase `faseId`: conserto do vermelho, carimbo e push antecipado do
+ * conserto, ou `null` (a dívida só segura quem publica e quem encerra).
+ */
+function passoDoCiDevido(ctx, faseId) {
+  const { ciclo, acao, nonce, head, ciDevido: d, filhas, repo } = ctx;
+  const divida = estadoDaDivida(ctx);
+  if (!divida || divida.estado === "paga") return null;
+  if (d.aEmpurrar) {
+    if (!d.semCarimbo) return acao("empurrar-ramo", `ramo:ci:${d.run}`, 0, { fase: faseId, ramo: d.ramo, sha: head, depois: "ci", motivo: "conserto-do-ci" });
+    const { sha, desde, destinos } = d.semCarimbo;
+    const n = nonce(ciclo, `carimbo:${sha}`, 0, "");
+    const filha = (filhas ?? []).find((f) => f.nonce === n && f.estado !== "ARCHIVED");
+    const campos = { fase: faseId, sha, desde };
+    if (filha && String(filha.aviso ?? "").trim().startsWith("CARIMBO-OK "))
+      return acao("trazer-carimbo", `trazer-carimbo:${sha}`, 0, { ...campos, sessao: filha.sessao ?? null, comando: `trazer-carimbo --sha ${sha}` });
+    if (filha) return acao("esperar", `carimbo:${sha}`, 0, { ...campos, motivo: "carimbo-em-voo", sessao: filha.sessao ?? null });
+    return acao("abrir-carimbo", `carimbo:${sha}`, 0, {
+      ...campos,
+      nome: `${tickerDoCiclo(ciclo)} · ${faseId} · carimbo · t1`,
+      ...parDaCondutora(ctx, { legado: null }),
+      nonceDaFilha: n,
+      texto: textoDoCarimbo({ ciclo, repo, fase: faseId, desde, sha, destinos, nonce: n }),
+    });
+  }
+  if (divida.estado !== "vermelho") return null;
+  return acao("consertar-ci", `ci:${divida.run}`, 0, {
+    fase: faseId,
+    faseDevedora: d.fase,
+    run: divida.run,
+    sha: divida.sha,
+    registrar: `registrar-conserto-ci --run ${divida.run}`,
+    detalhe: `o CI da ${d.fase} saiu vermelho na rodada ${divida.run}: ler por dentro (gh run view ${divida.run} --log), consertar na árvore do ciclo, commitar citando a rodada ${divida.run} no subject, rodar o teste que reprovou e então registrar-conserto-ci --run ${divida.run}`,
+  });
+}
+
+/** O conserto do vermelho passa à frente das tasks da fase em curso. Lê: `ciDevido`, `entrada`, `filhas`. */
+export function regraCiDevido(ctx) {
+  return emCurso(ctx) ? passoDoCiDevido(ctx, ctx.fase.id) : null;
 }
 
 /**
@@ -703,8 +803,13 @@ export function contextoDaDecisao(params, injetados) {
   // A task parada numa pergunta aberta ao operador (`emEspera`, `comPerguntasAbertas` de
   // conducao.mjs) não está pronta, e quem depende dela também não (ela não está feita).
   const emEspera = params.emEspera instanceof Set ? params.emEspera : new Set();
-  const prontas = () =>
+  const todasProntas = () =>
     tasks.filter((t) => !feita(t.id) && !emEspera.has(t.id) && (!estado.emVoo.has(t.id) || reabrir.has(t.id)) && !t.fechamento && t.deps.every(feita));
+  // T43: task que publica não sai com CI devido em aberto — o ramo carimbado passa no
+  // `publicacao-gate` sem CI, e quem segurava era a espera entre fases (§2.2#44).
+  const divida = estadoDaDivida({ ciDevido: params.ciDevido, entrada, temCi: params.temCi });
+  const seguraPeloCi = (t) => Boolean(divida) && divida.estado !== "paga" && publicaNaConducao(t);
+  const prontas = () => todasProntas().filter((t) => !seguraPeloCi(t));
 
   return {
     ...params,
@@ -746,6 +851,10 @@ export function contextoDaDecisao(params, injetados) {
     },
     get daCondutora() {
       return prontas().filter((t) => t.estacao === "condutora");
+    },
+    seguraPeloCi,
+    get seguradasPeloCi() {
+      return todasProntas().filter(seguraPeloCi);
     },
   };
 }
@@ -1028,7 +1137,8 @@ export function regraFecharCiclo(ctx) {
   const reaberta = reabrirFase(ctx, ultima) ?? semFechamentoNovo(ctx, ultima, "fechar:ciclo", { ultimaFase: ultima.id });
   if (reaberta) return reaberta;
   const veredito = vereditoDoFechamento(ctx);
-  if (!veredito) return acao("esperar", "fechar:ciclo", 0, { ...campos, motivo: "ci-pendente" });
+  // Fechar o ciclo exige verde (AC-VEGA44-22): rodada em curso espera como CI ausente.
+  if (!veredito || veredito === "rodando") return acao("esperar", "fechar:ciclo", 0, { ...campos, motivo: "ci-pendente" });
   if (veredito === "vermelho") return acao("perguntar", "fechar:ciclo", 0, { ...campos, motivo: "ci-vermelho" });
   // Encerramentos exigidos: os das fases já gravados no ramo e o do ciclo,
   // que a maestra grava ao executar esta ação — a auditoria do Ato A confere
@@ -1054,8 +1164,11 @@ export function regraFecharCiclo(ctx) {
  * com o fechamento conferido e sem a marca `Conducao-Encerrada` dela fecha a
  * sessão antes do pedido de autorização da fase seguinte — só com o CI verde
  * no HEAD. Verde ⇒ `encerrar-sessao` leva em `criar` o `criar-condutora` da
- * fase seguinte, que a própria condutora executa (VEGA-37 T8); vermelho ou
- * pendente não cria. O fechamento que conta é o último da fase (T27):
+ * fase seguinte, que a própria condutora executa (VEGA-37 T8). Desde a VEGA-44
+ * T43 a rodada em curso ou vermelha, de id conhecido, também encerra: a ação leva
+ * `ciDevido`, e a fase seguinte lê o CI dele. Uma fase à frente no máximo: com o
+ * CI devido da anterior sem verde, esta não encerra. Sem rodada para o HEAD
+ * (ausente, de outro commit, cancelada), espera. O fechamento que conta é o último da fase (T27):
  * o de uma fase reaberta só encerra quando o fechamento novo for conferido.
  *
  * Lê: `fase` (ainda não autorizada), `iPrimeira`, `plano`, `autorizadas`,
@@ -1072,17 +1185,35 @@ export function regraEncerrarSessao(ctx) {
   const reaberta = reabrirFase(ctx, anterior) ?? semFechamentoNovo(ctx, anterior, `encerrar:${anterior.id}`, { faseSeguinte: fase.id });
   if (reaberta) return reaberta;
   const ci = entrada.ci && typeof entrada.ci === "object" ? entrada.ci : null;
+  const passo = passoDoCiDevido(ctx, anterior.id);
+  const divida = estadoDaDivida(ctx);
+  // Vermelho só da marca não pede conserto aqui: a rodada pode ter reexecutado verde, e o `empurrar-ramo`
+  // refaz esta decisão sem a entrada. Espera, e a espera vira o push do ramo (T46).
+  if (passo && !(passo.acao === "consertar-ci" && divida.semLeitura)) return passo;
   const veredito = vereditoDoFechamento(ctx);
   const campos = { fase: anterior.id, faseSeguinte: fase.id, task: fechamentoAnterior.id, ci };
-  if (!veredito) return acao("esperar", `encerrar:${anterior.id}`, 0, { ...campos, motivo: "ci-pendente" });
-  if (veredito === "vermelho") return acao("perguntar", `encerrar:${anterior.id}`, 0, { ...campos, motivo: "ci-vermelho" });
+  if (veredito !== "verde" && divida && divida.estado !== "paga")
+    return acao("esperar", `encerrar:${anterior.id}`, 0, { ...campos, motivo: "ci-pendente", ciMotivo: "fase-anterior-sem-verde" });
+  if (!veredito) return acao("esperar", `encerrar:${anterior.id}`, 0, { ...campos, motivo: "ci-pendente", ciMotivo: motivoDoCiPendente(ci, ctx.head) });
+  const run = veredito === "verde" ? null : idDaRodada(ci.run);
+  // Vermelho sem id de rodada não tem o que a seguinte ler: sobe.
+  if (veredito === "vermelho" && !run) return acao("perguntar", `encerrar:${anterior.id}`, 0, { ...campos, motivo: "ci-vermelho" });
   // Dois papéis (VEGA-37 T8): a própria condutora encerra a fase, sem nível
   // acima. A criação da seguinte entra na ordem da troca (VEGA-37 T16): depois
   // do encerramento vem o `passar` (`regraPassarNaFronteira`), e a herdeira
   // nasce do `criar-condutora` da `regraPassagem`, com nota, posse e época.
   // O `texto` fica como o resumo da sessão seguinte, sem ser prompt de ninguém.
   const texto = textoDaProximaSessao({ ciclo, fase: fase.id, repo, sessao: entrada.sessaoMaestra ?? null, peloCiclo: cicloCobre, anterior: "condutora anterior" });
-  return acao("encerrar-sessao", `encerrar:${anterior.id}`, 0, { ...campos, texto, depois: "passar" });
+  if (!run) return acao("encerrar-sessao", `encerrar:${anterior.id}`, 0, { ...campos, texto, depois: "passar" });
+  // O alvo `:devido` marca o nonce: o verbo recusa gravar sem o `--ci-devido`.
+  const vermelho = veredito === "vermelho";
+  return acao("encerrar-sessao", `encerrar:${anterior.id}:devido`, 0, {
+    ...campos,
+    texto,
+    depois: "passar",
+    ciDevido: { fase: anterior.id, sha: ctx.head, run, estado: veredito },
+    argumentos: `--ci-devido ${ctx.head}:${run}${vermelho ? ":vermelho" : ""}`,
+  });
 }
 
 // ── a ordem da troca (VEGA-37 T16, D-VEGA37-18, D-VEGA37-19) ────────────────
@@ -1885,7 +2016,7 @@ export function regraFazerCondutora(ctx) {
  * Lê: `vooAtivo`, `servidor`, `filhas`, `tetoPonte`, `tetoPadrao`, `plano.largura`.
  */
 export function regraEsperar(ctx) {
-  const { acao, fase, plano, filhas, tetoPonte, tetoPadrao, vooAtivo, servidor } = ctx;
+  const { acao, fase, plano, filhas, tetoPonte, tetoPadrao, vooAtivo, servidor, daCondutora, seguradasPeloCi = [] } = ctx;
   if (!emCurso(ctx)) return null;
   if (vooAtivo.length) {
     // Prazo estendido pela vigia por andamento (conducao-prazo-com-progresso): campo aditivo, só quando houve.
@@ -1902,6 +2033,8 @@ export function regraEsperar(ctx) {
         : {}),
     });
   }
+  if (!servidor.length && !daCondutora?.length && seguradasPeloCi.length)
+    return acao("esperar", fase.id, 0, { motivo: "ci-devido", fase: fase.id, seguradas: seguradasPeloCi.map((t) => t.id) });
   if (!servidor.length) return null;
   const { vivas, teto } = vagasDoTeto({ filhas, tetoPonte, tetoPadrao, largura: plano.largura, vooAtivo });
   return acao("esperar", fase.id, 0, { motivo: "sem-vaga", fase: fase.id, teto, vivas });
@@ -1914,12 +2047,13 @@ export function regraWorkstation(ctx) {
   return acao("parar", workstation[0].id, 0, { motivo: "workstation", fase: fase.id, task: workstation[0].id });
 }
 
-/** Só o fechamento resta na fase: a maestra o faz. Lê: `tasks`, `feita`, `entrada.ci`. */
+/** Só o fechamento resta na fase: a maestra o faz; o que publica espera o CI devido. Lê: `tasks`, `feita`, `entrada.ci`, `seguraPeloCi`. */
 export function regraFecharFase(ctx) {
-  const { acao, fase, tasks, feita, entrada } = ctx;
+  const { acao, fase, tasks, feita, entrada, seguraPeloCi } = ctx;
   if (!emCurso(ctx)) return null;
   const fechamento = tasks.find((t) => t.fechamento && !feita(t.id));
   if (!fechamento || !tasks.every((t) => t.fechamento || feita(t.id))) return null;
+  if (seguraPeloCi(fechamento)) return acao("esperar", fase.id, 0, { motivo: "ci-devido", fase: fase.id, seguradas: [fechamento.id] });
   return acao("fechar-fase", fase.id, 0, { fase: fase.id, task: fechamento.id, ci: entrada.ci ?? null });
 }
 

@@ -616,6 +616,7 @@ test("escrita em refs/conducao-local pelo Bash recusa em qualquer sessão; ler n
     `git --git-dir /x/.git update-ref -d ${local}`,
     `git -C "/caminho com espaço" update-ref -d ${local}`,
     `git log -1 ${local}; git fetch origin main`,
+    `git fetch -q origin; git update-ref ${local} HEAD`,
   ]) {
     for (const sessao of [MAESTRA, OPERARIA_T27, undefined]) assert.strictEqual(decisaoOuNada("Bash", { command }, sessao), "deny", command);
   }
@@ -627,6 +628,8 @@ test("escrita em refs/conducao-local pelo Bash recusa em qualquer sessão; ler n
     "git fetch origin +refs/conducao/LABS-24-porta-e-handoff/T22/1:refs/remotes/tentativa",
     `git diff ${local} HEAD -- src/branch.ts`,
     `git log ${local} --grep=push`,
+    `git fetch -q origin && git log -1 ${local}`,
+    `git fetch --prune 2>/dev/null; git rev-parse ${local}`,
   ]) {
     assert.strictEqual(decisaoOuNada("Bash", { command }, MAESTRA), null, command);
   }
