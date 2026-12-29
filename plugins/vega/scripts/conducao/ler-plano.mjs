@@ -322,7 +322,7 @@ function coordenadasDaTask(bruto, especies) {
  * adaptador (`codigoDoAdaptador(repo)`); sem ele, o da árvore do núcleo.
  */
 export function lerPlano(texto, codigo = codigoDoNucleo()) {
-  const { ciclo, fases: phases, tasks, declaracoes: decl } = codigo.plano.ler(texto);
+  const { ciclo, rito = null, fases: phases, tasks, declaracoes: decl } = codigo.plano.ler(texto);
   // Tier (T30): da tarefa (`**Tier:**`), senão da fase (o heading, lido pelo adaptador como `tier`), senão `inherit`.
   const invalidasDeTier = [];
   const tierDaFase = new Map();
@@ -435,6 +435,8 @@ export function lerPlano(texto, codigo = codigoDoNucleo()) {
   for (const task of lista) task.classe = classificar(task);
   const plano = {
     ciclo,
+    // O que o adaptador leu do plano para a regra própria da task (`regraDaTask`); o núcleo só repassa.
+    rito,
     invalidas: [...decl.invalidas, ...invalidasDeTier],
     largura: larguraDeclarada ? decl.largura : BOTOES.larguraPadrao,
     larguraDeclarada,

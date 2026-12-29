@@ -49,6 +49,14 @@ const RESPONDIDA = "2026-11-17T10:05:00.000Z";
 let seq = 0;
 const novoId = () => `p-${(++seq).toString(16).padStart(16, "0")}`;
 
+// Arquivo de verdade, vazio, por sessão: a prova compara a identidade do arquivo (VEGA-38 T61).
+const PASTA_DOS_TRANSCRIPTS = pastaTemporaria("pergunta-citada-transcripts-");
+const arquivoDe = (sessao) => {
+  const arquivo = path.join(PASTA_DOS_TRANSCRIPTS, `${sessao}.jsonl`);
+  writeFileSync(arquivo, "");
+  return arquivo;
+};
+
 /**
  * Os eventos de uma pergunta do autorizar, na convenção (D-VEGA19-44), com a resposta `literal`
  * (`escolha`, a letra) e a autoria `digitado` cuja prova aponta a mensagem do operador no
@@ -68,7 +76,7 @@ function perguntaDoAutorizar({ id = novoId(), fase = "F1", sim = SIM, literal = 
       ...extra,
     },
     { ...comum, evento: "resposta", carimbo: RESPONDIDA, perguntado_em: ABERTA, resposta_literal: literal, escolha, origem_resposta: "agente" },
-    { ...comum, evento: "autoria", carimbo: RESPONDIDA, origem_resposta: "digitado", prova: `transcript:/tmp/${sessao}.jsonl#u-${id}` },
+    { ...comum, evento: "autoria", carimbo: RESPONDIDA, origem_resposta: "digitado", prova: `transcript:${arquivoDe(sessao)}#u-${id}` },
   ];
   const transcript = [{ uuid: `u-${id}`, sessionId: sessao, type: "user", origin: { kind: "human" }, timestamp: RESPONDIDA, message: { content: literal } }];
   return { id, sessao, eventos, transcript };
@@ -77,8 +85,8 @@ function perguntaDoAutorizar({ id = novoId(), fase = "F1", sim = SIM, literal = 
 /** O registro de teste sobre o `perguntaDoAutorizar` real do registro; `sem_registro` simula banco fora. */
 function registro(perguntas, { sem_registro = false } = {}) {
   const eventos = perguntas.flatMap((p) => p.eventos);
-  const transcripts = new Map(perguntas.map((p) => [`/tmp/${p.sessao}.jsonl`, p.transcript]));
-  const ler = { eventos, achar: (s) => `/tmp/${s}.jsonl`, lerEntradas: (a) => transcripts.get(a) ?? null };
+  const transcripts = new Map(perguntas.map((p) => [arquivoDe(p.sessao), p.transcript]));
+  const ler = { eventos, achar: arquivoDe, lerEntradas: (a) => transcripts.get(a) ?? null };
   return {
     origemEfetiva: (id) => ({ ...lib.origemEfetiva(id, ler), sem_registro }),
     perguntaDoAutorizar: (id) => ({ ...lib.perguntaDoAutorizar(id, ler), sem_registro }),

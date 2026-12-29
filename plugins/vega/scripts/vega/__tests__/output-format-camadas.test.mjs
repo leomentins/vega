@@ -20,7 +20,7 @@ const NA_FONTE = existe(RAIZ) && lerDeclaracao(RAIZ).declaracao?.papel === "font
 const fora = !NA_FONTE && "fora da fonte: sem arquivo do projeto";
 
 const CORPO = path.join(PLUGIN, "references", "output-format.md");
-const DO_PROJETO = path.join(RAIZ, ".agents", "decisao", "output-format.md");
+const DO_PROJETO = path.join(RAIZ, ".agents", "decisions", "output-format.md");
 const CAMINHO_DO_CORPO = ".claude/skills/vega/references/output-format.md";
 
 /** Termos do domínio clínico e regulatório, casados sem caixa no começo de palavra. */

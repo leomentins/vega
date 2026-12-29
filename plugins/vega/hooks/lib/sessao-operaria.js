@@ -4,7 +4,7 @@
 // `operaria-alcance-guard`).
 //
 // POR QUE NÃO PELO USUÁRIO. Antes a filha rodava com um usuário do SO próprio, numa ponte só
-// dela, e o usuário do SO bastava. Desde [[decisao/filha-herdeira-da-maestra]] ela nasce no
+// dela, e o usuário do SO bastava. Desde [[decisions/filha-herdeira-da-maestra]] ela nasce no
 // ambiente de quem a cria — mesmo usuário, mesmos hooks, mesma pasta de log —, e o que a
 // distingue é o NASCIMENTO: o `prompt` do `create_session` é a partida da condução (`conducao.mjs
 // abrir`; o brief inteiro, nos scripts antigos), e as duas abrem

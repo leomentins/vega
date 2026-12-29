@@ -776,6 +776,32 @@ test("--rodada maquina fecha a faixa só de prosa cujo carimbo e ponte nomeiam o
   a.recusa("rodada-maquina-sem-conserto", "registrar-conferencia", "T1", "--rodada", "maquina");
 });
 
+test("--rodada maquina fecha a passada que parou com lista pendente, pela nota, e a n+1 continua dela", async (t) => {
+  const { passadaAnterior, anexarAoBrief } = await import("../git-conducao.mjs");
+  const { a } = deFoto(t, "aberta");
+  const NOTA = `${path.posix.dirname(APPROVAL)}/notes/jornadas-1.md`;
+  empurrarFilha(a, 1, [{ [NOTA]: "# Jornadas\n\nPassada continua: 12 de 40 obrigatórias\n" }]);
+  avisar(a, 1, "T1-PASSADA {sha8} {nonce}");
+  a.ok("trazer", "T1", "--tentativa", "1", "--sessao", "filha-T1-1");
+  const s = a.ok("registrar-conferencia", "T1", "--rodada", "maquina");
+  assert.equal(s.continua, NOTA);
+  assert.ok(!a.marcas().some((m) => /falhou$/.test(m)));
+  a.abrirPeloProximo("T1", 2);
+  const pa = passadaAnterior(a.maestra, "T1", 2, CICLO);
+  assert.deepEqual(pa, { task: "T1", continua: NOTA });
+  assert.match(anexarAoBrief("brief\n", { passada: pa }), /continua a lista/);
+  // A mesma nota de novo não prova avanço.
+  empurrarFilha(a, 2, [{ [NOTA]: "# Jornadas\n\nPassada continua: 12 de 40 obrigatórias\n\nmais\n" }]);
+  avisar(a, 2, "T1-PASSADA {sha8} {nonce}");
+  a.ok("trazer", "T1", "--tentativa", "2", "--sessao", "filha-T1-2");
+  a.recusa("rodada-maquina-sem-avanco", "registrar-conferencia", "T1", "--rodada", "maquina");
+  // Retocou a antiga e escreveu a nova na mesma faixa: vale a nova.
+  const { notaQueContinua } = await import("../verbos.mjs");
+  const mudancas = ["a.md", "b.md"].map((caminho) => ({ status: "M", caminho }));
+  const de = (anterior) => notaQueContinua({ mudancas, existe: () => true, lerArquivo: () => "Passada continua: 3", anterior });
+  assert.deepEqual([de("a.md"), de("b.md"), de(null)], ["b.md", "a.md", "a.md"]);
+});
+
 test("a ponte com uma linha por passada vale pela última", (t) => {
   const { a } = deFoto(t, "aberta");
   const novo = `vizinho@${OUTRO_SHA}`;

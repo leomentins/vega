@@ -216,3 +216,66 @@ test("remover à força árvore com trabalho pendente barra; limpa ou ausente pa
   assert.equal(rodar(remover(limpa)).status, 0);
   assert.equal(rodar(`T=${limpa}; ${remover('"$T"')} 2>&1 | tail -1`).status, 0);
 });
+
+// ── o repositório de `mktemp -d` que o próprio subagent monta (26/12/2026) ───
+
+test("subagent no repositório temporário que ele mesmo criou: troca de ramo, volta e estagia tudo", () => {
+  saem(
+    0,
+    [
+      `T=$(mktemp -d); cd $T; git init -q -b main r; cd r; echo a>f; git add .; git commit -qm base; ${CO} -qb ramo; echo b>f; git commit -qam x; ${RESET} --hard HEAD~1`,
+      `cd ${propria}; SRC=$PWD; T=$(mktemp -d /tmp/sonda-XXXX) && cd $T && git init -q && cp $SRC/a.md . && git add -A && git commit -qm a`,
+      `T=$(mktemp -d); git clone -q --shared . "$T/c" && cd "$T/c" && ${CO} -q HEAD~0 && git merge-base HEAD HEAD`,
+      `T=$(mktemp -d); git -C $T init -q; git -C $T ${CO.slice(4)} -b x`,
+    ],
+    { subagent: true },
+  );
+});
+
+test("subagent: fora do temporário, ou na dúvida de onde o git roda, segue barrado", () => {
+  saem(
+    2,
+    [
+      `${CO} x`,
+      `T=$(mktemp -d); ${CO} x`,
+      `T=$(mktemp -d); cd $T; git init -q; cd ${propria}; ${CO} x`,
+      `T=$(mktemp -d); cd $T && git init -q && ${CO} -b a; git -C ${propria} ${CO.slice(4)} x`,
+      `T=$(mktemp -d); cd $T; git init -q; cd - ; ${CO} x`,
+      `T=$(mktemp -d); (cd $T && git init -q); ${CO} x`,
+      `T=$(mktemp -d); git fetch -q nada && cd $T; ${CO} x`,
+      `T=$(mktemp -d); false || cd $T; ${CO} x`,
+      `T=$(mktemp -d); cd $T | cat; ${CO} x`,
+      `T=$(mktemp -d); cd /tmp/nao-existe-mesmo; ${CO} x`,
+      `T=$(mktemp -d); if false; then cd $T; fi; ${CO} x`,
+      `T=$(mktemp -d); cat > $T/n <<'F'\ncd $T\nF\n${CO} x`,
+      `T=$(mktemp -d); ln -s ${propria} $T/l; cd $T/l; ${CO} x`,
+      `T=$(mktemp -d); cd $T; git init -q; bash -c "cd ${propria} && ${CO} x"; ${CO} y`,
+      `T=$(mktemp -d); T=${propria}; cd $T; ${CO} x`,
+      `T=$(mktemp -d -p ${base}); cd $T; ${CO} x`,
+      `T=$(mktemp -d); cd $T; git --git-dir=${propria}/.git ${CO.slice(4)} x`,
+      `T=$(mktemp -d); git clone -q . $T/c; cd $T/c; ${CO} x`, // o clone pode falhar, e o checkout cairia na árvore
+      `T=$(mktemp -d); git clone -q . $T/c && cd $T/c && git push origin main`,
+      `T=$(mktemp -d); git worktree add $T/w; cd $T/w; ${CO} x`,
+      `# mktemp /tmp/tmp.abcdefghij\n${CO} x`,
+      // security-review de 26/12/2026: a pasta nasce dentro da arvore, ou leva o repositorio junto
+      `T=$(mktemp -d repo.XXXXXX) && cd $T && ${RESET} --hard`,
+      `cd $(mktemp -d teste.XXXXXX) && ${CO} .`,
+      `export TMPDIR=$PWD; T=$(mktemp -d); cd $T && ${RESET} --hard`,
+      `T=$(mktemp -d); cp -a . $T/c && cd $T/c && ${CO} main`,
+      `T=$(mktemp -d); cp ${propria}/.git $T && cd $T && ${CO} main`,
+      `T=$(mktemp -d); cp -t $T .git; cd $T; ${RESET} --hard`,
+      `T=$(mktemp -d); cp .??* $T; cd $T; ${RESET} --hard`,
+      `T=$(mktemp -d); rsync -a ./ $T/; cd $T; ${STASH}`,
+      `T=$(mktemp -d); git -c core.worktree=${propria} -C $T ${CO.slice(4)} .`,
+      `T=$(mktemp -d); git -C $T config core.worktree ${propria}; git -C $T ${CO.slice(4)} .`,
+      `T=$(mktemp -d); git init --separate-git-dir=${propria}/.git $T; git -C $T ${CO.slice(4)} x`,
+      `T=$(mktemp -d); unset T; cd $T; ${RESET} --hard`,
+      `(T=$(mktemp -d)); git -C "$T" ${RESET.slice(4)} --hard`,
+      `T=$(mktemp -d); read T < arq; cd $T; ${RESET} --hard`,
+      `T=$(mktemp -d); T+=/../..; cd "$T"; ${RESET} --hard`,
+      `cd $T; ${RESET} --hard; T=$(mktemp -d)`,
+      `false && T=$(mktemp -d); cd $T; ${RESET} --hard`,
+    ],
+    { subagent: true },
+  );
+});

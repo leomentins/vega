@@ -225,3 +225,44 @@ test("a herdeira da maestra nasce com o par da regra, nunca o modelo da sessão 
   assert.equal(cria.acao, "criar-condutora");
   assert.deepEqual(par(cria), ["m-medio", "medium"]);
 });
+
+// ── a regra própria da task (`regraDaTask` do adaptador) ─────────────────────
+
+const PROPRIA = { nome: "g", tier: "parecer", esforco: "medium", gatilho: "causa-nao-explicada", preparar: "node sobe.mjs T1" };
+const comPropria = (regra = PROPRIA) => ({ ...DESPACHO, calibracao: () => ({ esforco: "low", motivo: "calibrada" }), regraDaTask: ({ marcas }) => (marcas.includes("g") ? regra : null) });
+const abrirCom = ({ falhas = [], avisos = null, despacho = comPropria(), marcas = ["g"], estrago = "desfaz_no_git/ramo_do_ciclo" } = {}) => {
+  const n = falhas[0]?.[1] ?? 0;
+  const ctx = ctxDe({
+    fases: [["F1", [task("T1", { marcas, coordenadas: { ...caminhos(estrago), o_que_toca: ["o_que_toca", "harness", "C5"] } })]]],
+    estado: avisos ? { emVoo: [["T1", n + 1]], maxTent: [["T1", n + 1]], falhas } : { falhas, maxTent: n ? [["T1", n]] : [] },
+    entrada: avisos ? { filhas: [{ ...filha("T1", n + 1, avisos), task: "T1" }] } : {},
+    despacho,
+  });
+  if (avisos) regraVigia(ctx);
+  return regraAbrir(ctx).tarefas[0];
+};
+
+test("regra própria: par dela na partida, sem a calibração da classe nem o topo do estrago, com o comando de preparo", () => {
+  const t = abrirCom();
+  assert.deepEqual(par(t), ["m-medio", "medium"]);
+  assert.equal(t.preparar, PROPRIA.preparar);
+  assert.equal(t.foraDaCalibracao, true);
+  assert.deepEqual(par(abrirCom({ estrago: "nao_volta/publicacao" })), ["m-medio", "medium"]);
+});
+
+test("regra própria: a escada por falha segue, um degrau e depois o critico", () => {
+  assert.deepEqual(par(abrirCom({ falhas: [["T1", 1]] })), ["m-medio", "high"]);
+  assert.deepEqual(par(abrirCom({ falhas: [["T1", 2]] })), ["m-forte", "medium"]);
+});
+
+test("regra própria: a FALHA com o gatilho sobe já ao critico; outra FALHA sobe só o degrau", () => {
+  const com = (motivo) => abrirCom({ avisos: `T1-FALHA ${motivo} ${nT("T1", 1)}` });
+  assert.deepEqual(par(com("causa-nao-explicada")), ["m-forte", "medium"]);
+  assert.deepEqual(par(com("verificacao-vermelha")), ["m-medio", "high"]);
+});
+
+test("task sem regra própria segue na classe, sem campo novo", () => {
+  const t = abrirCom({ marcas: [] });
+  assert.deepEqual(par(t), ["m-medio", "low"]);
+  assert.equal("preparar" in t || "foraDaCalibracao" in t, false);
+});

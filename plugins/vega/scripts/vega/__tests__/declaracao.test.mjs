@@ -37,8 +37,6 @@ const VALIDAS = [
   {
     ...FONTE,
     immutable_docs: ["grafo/blueprint.md"],
-    lean_scope_docs: [{ path: "grafo/blueprint.md", entry: "^### ", unit: "lines" }],
-    lean_record_scopes: [{ dir: "r/", contract: "c.json" }],
     saidas_geradas: [{ caminho: "gerado/saida.ts", comando: "make saida" }],
     raiz_do_grafo: "grafo",
   },
@@ -138,35 +136,23 @@ describe("o esquema e o leitor recusam o mesmo", () => {
     recusa({ ...FONTE, conducao: "x" }, /conducao: esperado objeto/);
   });
 
-  test("os escopos dos guards (HN-29 T12): lista, caminho na raiz, unidade e campos fechados", () => {
-    for (const k of ["immutable_docs", "lean_scope_docs", "lean_record_scopes"]) recusa({ ...FONTE, [k]: "x" }, new RegExp(`^${k}: esperada lista`));
+  test("os documentos protegidos (HN-29 T12): lista e caminho na raiz", () => {
+    recusa({ ...FONTE, immutable_docs: "x" }, /^immutable_docs: esperada lista/);
     recusa({ ...FONTE, immutable_docs: ["../fora.md"] }, /^immutable_docs\[0\]: caminho fora da raiz/);
     recusa({ ...FONTE, immutable_docs: ["a.md", "a.md"] }, /^immutable_docs: documento repetido/);
-    recusa({ ...FONTE, lean_scope_docs: [{ entry: "^### " }] }, /^lean_scope_docs\[0\]: falta path/);
-    recusa({ ...FONTE, lean_scope_docs: [{ path: "a.md", unit: "linhas" }] }, /^lean_scope_docs\[0\]\.unit: /);
-    recusa({ ...FONTE, lean_scope_docs: [{ path: "a.md", x: 1 }] }, /^lean_scope_docs\[0\]: campo desconhecido x/);
-    recusa({ ...FONTE, lean_record_scopes: [{ dir: "r/" }] }, /^lean_record_scopes\[0\]: falta contract/);
-    recusa({ ...FONTE, lean_record_scopes: [{ dir: "r/", contract: "/etc/c.json" }] }, /^lean_record_scopes\[0\]\.contract: caminho fora da raiz/);
-    recusa({ ...FONTE, lean_record_scopes: [{ dir: "r/", contract: "c.json", fields: [] }] }, /^lean_record_scopes\[0\]\.fields: /);
-    // Expressão que não compila: só o leitor enxerga (o esquema não compila regex).
-    assert.throws(() => validar({ ...FONTE, lean_scope_docs: [{ path: "a.md", entry: "(" }] }), (e) => e instanceof ErroDeclaracao && /^lean_scope_docs\[0\]\.entry: expressão inválida/.test(e.message));
   });
 });
 
 describe("os escopos dos guards vieram do harness.config.json (HN-29 T12)", () => {
-  test("os escopos declarados saem como vieram: documento protegido e entrada medida", () => {
-    const d = validar({ ...FONTE, immutable_docs: ["grafo/blueprint.md"], lean_scope_docs: [{ path: "grafo/blueprint.md", entry: "^### |^#### ", unit: "lines" }] });
-    assert.deepEqual(d.immutable_docs, ["grafo/blueprint.md"]);
-    assert.deepEqual(d.lean_scope_docs, [{ path: "grafo/blueprint.md", entry: "^### |^#### ", unit: "lines" }]);
-    assert.deepEqual(d.lean_record_scopes, []);
+  test("os documentos protegidos saem como vieram; ausentes saem vazios", () => {
+    assert.deepEqual(validar({ ...FONTE, immutable_docs: ["grafo/blueprint.md"] }).immutable_docs, ["grafo/blueprint.md"]);
+    assert.deepEqual(validar(FONTE).immutable_docs, []);
   });
 
-  test("ausentes saem vazias; string vira objeto; registro ganha os padrões do motor", () => {
-    const vazia = validar(FONTE);
-    for (const k of ["immutable_docs", "lean_scope_docs", "lean_record_scopes"]) assert.deepEqual(vazia[k], [], k);
-    const d = validar({ ...FONTE, lean_scope_docs: ["a.md"], lean_record_scopes: [{ dir: "r/", contract: "c.json" }] });
-    assert.deepEqual(d.lean_scope_docs, [{ path: "a.md", entry: null, unit: null }]);
-    assert.deepEqual(d.lean_record_scopes, [{ dir: "r/", contract: "c.json", fields: ["titulo", "corpo"], unit: "chars" }]);
+  // Consumidor que ainda declara os dois campos da trava que saiu (26/12/2026) segue válido.
+  test("os campos aposentados são aceitos e ignorados", () => {
+    const d = validar({ ...FONTE, lean_scope_docs: ["a.md"], lean_record_scopes: [] });
+    for (const k of ["lean_scope_docs", "lean_record_scopes"]) assert.equal(k in d, false, k);
   });
 });
 

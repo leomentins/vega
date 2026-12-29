@@ -422,11 +422,14 @@ function trafegoLigado(decl, settings, env) {
 
 /**
  * A passagem que esta árvore herdou, pelas marcas do HEAD: a aberta, ou a que a
- * última `confirmada` confirma. `null` sem nenhuma das duas.
+ * última `confirmada` confirma. `null` sem nenhuma das duas, e também quando a última
+ * foi fechada por uma troca de comando: quem assumiu não é herdeira por passagem.
  */
 export function passagemDaHerdeira(marcas) {
   const aberta = passagemAberta(marcas);
   if (aberta) return aberta;
+  const ultima = marcas.findLast((m) => m.tipo === "passagem" || m.tipo === "confirmada" || m.tipo === "desistida");
+  if (ultima?.tipo === "passagem") return null;
   const c = marcas.findLast((m) => m.tipo === "confirmada" || m.tipo === "desistida");
   if (c?.tipo !== "confirmada" || !c.confirma) return null;
   return marcas.find((m) => m.tipo === "passagem" && m.sha === c.confirma) ?? null;

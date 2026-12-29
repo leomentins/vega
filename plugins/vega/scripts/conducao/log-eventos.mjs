@@ -108,6 +108,8 @@ export const ATRIBUTOS = Object.freeze([
   "modelos",
   // Esforço pedido a cada task da leva do `abrir`, `T3:<esforco>+T5:<esforco>` (VEGA-40 T6): o par de `modelos`.
   "esforcos",
+  // Tasks da leva do `abrir` com regra de despacho própria (`regraDaTask` do adaptador), `T15+T16`: a calibração da classe não as conta.
+  "foraDaCalibracao",
   // Servido contra pedido (VEGA-40 T6, verbo `servido`): o que a sessão criada reporta ao lado do
   // pedido (`modelo`/`esforco`), e a divergência em tokens (`modelo-abaixo+esforco-diferente`).
   "modeloServido",
@@ -247,6 +249,9 @@ export function filtrarAtributos(saida) {
     const e = saida.tarefas.filter((x) => x?.task && x?.esforco).map((x) => `${x.task}:${comoToken(x.esforco)}`).join("+");
     if (token(e)) atributos.esforcos = e;
     else if (e) descartados.push("esforcos");
+    const f = saida.tarefas.filter((x) => x?.task && x?.foraDaCalibracao).map((x) => x.task).join("+");
+    if (token(f)) atributos.foraDaCalibracao = f;
+    else if (f) descartados.push("foraDaCalibracao");
   }
   return { atributos, descartados: descartados.sort() };
 }

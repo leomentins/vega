@@ -28,7 +28,7 @@ corpo.
   `.vega/vocabulario-proibido-corpo.txt` e `.vega/vocabulario-proibido-empresa.txt`, casado como
   palavra inteira e sem caixa em todo arquivo da lista expandida (o canário do teste das listas,
   e a mesma regra da varredura da exportação).
-- **Nunca sai** caminho sob `.agents/ciclo/`, `.agents/estado/`, `.serena/memories/`, nem com
+- **Nunca sai** caminho sob `.agents/ciclo/`, `.agents/archive/`, da antiga pasta `estado/`, `.serena/memories/`, nem com
   segmento `notes/` ou `sensivel/`, nem imagem ou PDF — lugar possível de dado de paciente, que a
   lista fechada não alcança.
 

@@ -23,7 +23,11 @@ const lib = NA_FONTE ? await import(pathToFileURL(LIB).href) : null;
 
 const ID = "p-00000000000000b1";
 const SESSAO = "sessao-da-abertura";
-const ARQUIVO = `/tmp/transcripts/${SESSAO}.jsonl`;
+// Arquivo de verdade, vazio: a prova compara a identidade do arquivo (VEGA-38 T61); o conteúdo vem do leitor injetado.
+const ARQUIVO = path.join(pastaTemporaria("prova-transcript-"), `${SESSAO}.jsonl`);
+writeFileSync(ARQUIVO, "");
+const FORJADO = path.join(path.dirname(ARQUIVO), "forjado.jsonl");
+writeFileSync(FORJADO, "");
 const ABERTA = "2026-11-18T10:00:00.000Z";
 const DEPOIS = "2026-11-18T10:05:00.000Z";
 const ANTES = "2026-11-18T09:55:00.000Z";
@@ -49,7 +53,7 @@ const leitor = (entradas, { arquivo = ARQUIVO } = {}) => ({ achar: (s) => (s ===
 const CASOS = [
   ["mensagem humana posterior com a letra prova digitado", [abertura(), resposta(), autoria()], [humana()], "digitado"],
   ["autoria sem prova não sobe a origem", [abertura(), resposta(), autoria({ prova: undefined })], [humana()], "agente"],
-  ["prova de outro arquivo não resolve", [abertura(), resposta(), autoria({ prova: "transcript:/tmp/forjado.jsonl#u-1" })], [humana()], "agente"],
+  ["prova de outro arquivo não resolve", [abertura(), resposta(), autoria({ prova: `transcript:${FORJADO}#u-1` })], [humana()], "agente"],
   ["prova que aponta uuid ausente não resolve", [abertura(), resposta(), autoria({ prova: `transcript:${ARQUIVO}#u-9` })], [humana()], "agente"],
   ["mensagem do agente não é humana", [abertura(), resposta(), autoria()], [humana({ origin: { kind: "agent" } })], "agente"],
   ["mensagem anterior à abertura não prova", [abertura(), resposta(), autoria()], [humana({ timestamp: ANTES })], "agente"],

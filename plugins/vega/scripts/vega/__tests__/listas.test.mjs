@@ -25,7 +25,7 @@ const fora = !NA_FONTE && "fora da fonte: sem lista do que sai";
 
 const VOCABULARIO = { corpo: ".vega/vocabulario-proibido-corpo.txt", empresa: ".vega/vocabulario-proibido-empresa.txt" };
 const PREFIXO_DA_CAMADA_DA_EMPRESA = ".vega/camadas/empresa/";
-const PROIBIDO_PREFIXO = [".agents/ciclo/", ".agents/estado/", ".serena/memories/"];
+const PROIBIDO_PREFIXO = [".agents/ciclo/", ".agents/archive/", ".agents/archive/estado/", ".serena/memories/"];
 const PROIBIDO_SEGMENTO = ["notes", "sensivel"];
 const EXTENSAO_PROIBIDA = /\.(png|jpe?g|gif|webp|bmp|tiff?|heic|svg|ico|pdf)$/i;
 
@@ -257,7 +257,7 @@ describe("as regras das listas, sem a fonte", () => {
   test("a recusa de caminho cobre dado de paciente, imagem, PDF e camadas", () => {
     for (const [c, l] of [
       [".agents/ciclo/x/y.md", "corpo"], ["a/notes/b.md", "corpo"], ["a/sensivel/b.md", "empresa"],
-      [".serena/memories/m.md", "corpo"], [".agents/estado/e.json", "corpo"], ["a/b.PNG", "corpo"], ["a/b.pdf", "empresa"],
+      [".serena/memories/m.md", "corpo"], [".agents/archive/estado/e.json", "corpo"], ["a/b.PNG", "corpo"], ["a/b.pdf", "empresa"],
       [".vega/sistoli.mjs", "corpo"], [".vega/vitrine/empresa/README.md", "corpo"], [".vega/camadas/empresa/a.md", "corpo"],
       ["x/camadas/os/a.md", "empresa"],
     ]) assert.ok(recusaDeCaminho(c, l), `${c} (${l}) passou`);

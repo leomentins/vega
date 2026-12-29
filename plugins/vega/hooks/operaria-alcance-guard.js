@@ -16,7 +16,7 @@
 //
 // DENTRO DO RAIO (`allow`). O raio de `archive_session` e `send_message` depende de quem chama,
 // lido pelo pedido de nascimento (`lerSessao` de `lib/sessao-operaria.js`, pelo `transcript_path`
-// do payload; desde [[decisao/filha-herdeira-da-maestra]] a filha roda como o mesmo usuário, e o
+// do payload; desde [[decisions/filha-herdeira-da-maestra]] a filha roda como o mesmo usuário, e o
 // usuário do SO não a separa):
 //   - Sessão PROVADA não operária (`estado: "comum"` — a maestra, uma sessão do operador): arquiva
 //     QUALQUER sessão (`archive_session` com exatamente a chave `session_id`, string) e escreve

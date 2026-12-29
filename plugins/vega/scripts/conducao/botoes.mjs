@@ -13,7 +13,7 @@ export const BOTOES = Object.freeze({
    * Teto de filhas quando a entrada da maestra não traz o da ponte.
    * Origem: `--capacity 16` da ponte de filhas (`systemctl show` de 15/10,
    * §2.2#14 do plano de origem da condução), mantido quando ela foi aposentada
-   * (decisao/filha-herdeira-da-maestra): a filha nasce na ponte do operador
+   * (decisions/filha-herdeira-da-maestra): a filha nasce na ponte do operador
    * (`instalar-ponte.sh`, `--capacity 64`), que divide a capacidade com a
    * maestra e as sessões do operador — 16 filhas + maestra cabem com folga.
    * Muda quando: a capacidade da ponte do operador baixar de teto + maestra +

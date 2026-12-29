@@ -158,7 +158,7 @@ test("instrução de sessão e canonico do ciclo seguem pelo carimbo, com o caso
 
 test("guard com o papel no meio do nome e a lib da publicação perguntam fora dos Outputs mesmo com carimbo", () => {
   // D-VEGA20-26: o corpo de guard segue sem pergunta; a lib da liberação da publicação define a parada.
-  for (const x of [".claude/hooks/gap3-sql-guard-dml-extension.js", ".claude/hooks/frontmatter-guard-serena.js", ".claude/hooks/guarda-chuva.js"]) {
+  for (const x of [".claude/hooks/gap3-sql-guard-dml-extension.js", ".claude/hooks/frontmatter-guard-memory.js", ".claude/hooks/guarda-chuva.js"]) {
     const d = decidir([x], [HOOK], { carimbo: carimbo() });
     assert.deepEqual([d.motivos, d.foraDosOutputs], [[], [x]], x);
   }

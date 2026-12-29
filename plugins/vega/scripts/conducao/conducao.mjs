@@ -14,7 +14,7 @@
  *      ignorado, com uma linha de aviso no stderr; `--modelo` é o id do modelo da sessão que chama,
  *      que entra no recibo da decisão do agente (sem ele, o recibo diz só "o agente")
  *   maestra --ciclo <id> --sessao <id desta> --linhagem <depth>/<limit> --contexto <usados>/<max>
- *           [--nonce <x>] [--anterior <id>] [--ordinal <k>] [--registro <json|arquivo>] [--herdeira <p-…>] [--compactou]
+ *           [--nonce <x>] [--anterior <id>] [--ordinal <k>] [--registro <json|arquivo>] [--herdeira <p-…>] [--compactou] [--troca [--forcar-com-sim <texto do operador>]]
  *      só em 3 níveis (niveis.mjs, hotfix vega-conducao-niveis): sem `--nonce`, a primeira condutora
  *      (a de planejamento no ramo `ciclo-<id>-plano`); com ele, o pedido de herdeira que a condutora
  *      gravou no origin ⇒ `criar-condutora` (com o `responder` à pedinte; com `compactar` quando o
@@ -23,7 +23,10 @@
  *      `perguntar` (`herdeira-da-maestra`, que oferece compactar ou limpar antes da herdeira,
  *      `teto-de-linhagem`, `linhagem-ausente`, `niveis-nao-tres`, `pedido-*`); de qualquer árvore.
  *      `--compactou`: esta sessão já compactou ou limpou no ciclo (a retomada o põe), e o próximo
- *      corte recomenda a herdeira
+ *      corte recomenda a herdeira. `--troca` (sem `--nonce`): o ciclo veio de outra conta, estação ou
+ *      sessão, e a condutora entra pelo `troca.mjs assumir` no lugar do adotar com tomar-posse
+ *      (skill `troca`); sem a flag, ciclo já conduzido sai com `avisoDaTroca`. `--forcar-com-sim`: a
+ *      máquina da dona está fora do ar e o operador disse sim; o `assumir` do texto sai com `--forcar`
  *   maestra-atendeu --ciclo <id> --nonce <x> --sessao-criada <id>
  *      a maestra grava no origin (`refs/conducao-brief/<ciclo>/atendido/<nonce>`) a condutora que criou
  *      para o pedido; o `maestra` com o mesmo nonce passa a sair `responder-de-novo`, nunca outra condutora
@@ -1352,7 +1355,8 @@ export function arvoreDaAnterior(repo, passagem) {
  * regras.mjs): das marcas, sem I/O; com passagem aberta ou confirmada por
  * último, também a posse (pelo leitor da cerca), o ramo anexado ou não, a
  * confirmação na ponta do ramo (a anterior destacada não a vê no HEAD) e a
- * árvore da anterior.
+ * árvore da anterior. O encerramento e a passagem aberta que uma troca de
+ * comando alcançou (`passadaPelaTroca`, marcas.mjs) contam como confirmados.
  */
 export function resumoDaPassagem(repo, ciclo, marcas, { lerPosse = gitConducao.lerPosseDaCerca } = {}) {
   const encerradas = new Set();
@@ -1362,24 +1366,35 @@ export function resumoDaPassagem(repo, ciclo, marcas, { lerPosse = gitConducao.l
   const confirmadas = new Set();
   let aberta = null;
   let ultima = null;
+  const confirmar = (fase) => {
+    if (encerradas.has(fase)) confirmadas.add(fase);
+    else noMeio.set(fase, (noMeio.get(fase) ?? 0) + 1);
+    falhas.clear();
+    aberta = null;
+  };
+  // A passagem que ficou aberta quando a troca levou a posse: quem assumiu é a herdeira dela.
+  const fecharPelaTroca = () => aberta?.passadaPelaTroca && confirmar(aberta.fase);
   for (const m of marcas) {
     if (m.tipo === "encerrada") {
+      // Antes de a fase contar como encerrada: a passagem que a troca fechou era de meio de fase, e o
+      // encerramento que quem assumiu gravou depois pede a passagem dele.
+      fecharPelaTroca();
       encerradas.add(m.fase);
       if (m.depois === "passar") passarDepoisDe.add(m.fase);
+      if (m.passadaPelaTroca) confirmadas.add(m.fase);
     }
     if (!TIPOS_DA_PASSAGEM.has(m.tipo)) continue;
     ultima = m;
-    if (m.tipo === "passagem") aberta = { ...m, fronteira: encerradas.has(m.fase) };
+    if (m.tipo === "passagem") {
+      fecharPelaTroca();
+      aberta = { ...m, fronteira: encerradas.has(m.fase) };
+    }
     else if (m.tipo === "desistida") {
       falhas.set(m.fase, (falhas.get(m.fase) ?? 0) + 1);
       aberta = null;
-    } else {
-      if (encerradas.has(m.fase)) confirmadas.add(m.fase);
-      else noMeio.set(m.fase, (noMeio.get(m.fase) ?? 0) + 1);
-      falhas.clear();
-      aberta = null;
-    }
+    } else confirmar(m.fase);
   }
+  fecharPelaTroca();
   const resumo = { aberta, ultima, falhas, noMeio, confirmadas, passarDepoisDe };
   if (!aberta && ultima?.tipo !== "confirmada") return resumo;
   let posse;
@@ -1575,9 +1590,13 @@ export function gravarMarcadorDaMaestra({ sessao, ciclo, env = process.env, agor
  * verbo solta o ramo da árvore da maestra antes de devolver a ação
  * (`soltarParaAPrimeira`; D9c do L4).
  */
-export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = null, anterior = null, ordinal = 1, registro = null, herdeira = null, compactou = false, lerPergunta = null, lerContextoLocal = null, agora = Date.now() }) {
+export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = null, anterior = null, ordinal = 1, registro = null, herdeira = null, compactou = false, troca = false, forcarComSim = null, lerPergunta = null, lerContextoLocal = null, agora = Date.now() }) {
   if (!sessao || !String(sessao).trim()) throw new ErroPlano("uso", "maestra exige --sessao <id desta sessão>");
   if (!Number.isSafeInteger(ordinal) || ordinal < 1) throw new ErroPlano("uso", `maestra: --ordinal deve ser inteiro ≥ 1, veio ${JSON.stringify(ordinal)}`);
+  if (troca && n) throw new ErroPlano("uso", "maestra: --troca é da condutora que assume, sem pedido: não vai com --nonce");
+  if (forcarComSim !== null && (!troca || !String(forcarComSim).trim() || String(forcarComSim).startsWith("--"))) throw new ErroPlano("uso", "maestra: --forcar-com-sim leva o texto do operador e só vai com --troca");
+  if (troca && !projetoDeclaraPosse(repo)) throw new ErroPlano("troca-sem-posse", "maestra --troca: o projeto não declara posse, e sem ela não há o que assumir; crie a condutora sem --troca");
+  if (troca && adaptador.modoDoCiclo(repo, ciclo).semRamo) throw new ErroPlano("troca-sem-ramo", `maestra --troca: ${ciclo} é conduzido sem ramo de ciclo, que o assumir não traz; crie a condutora sem --troca`);
   const lin = niveis.parDeInteiros(linhagem);
   // O `context_usage` do get_session atrasa depois da compactação (medido no NEXS-33: 466.610 lidos
   // contra 165.989 no transcript): o transcript local desta sessão, quando legível, vence o
@@ -1611,6 +1630,7 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
   let anexada = null;
   let ramoDaPrimeira = null;
   let ramoDaConducao = null;
+  let avisoDaPonta = null;
   if (n) {
     const lido = gitConducao.lerPedido({ repo, ciclo, nonce: n });
     if (lido.acao === "perguntar") return lido;
@@ -1633,7 +1653,10 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
     // Ciclo sem ramo: o ramo local da condução nasce aqui, na ponta do principal do origin, sem abrir árvore.
     ramoDaConducao = gitConducao.garantirRamoDaConducao({ repo, ciclo });
     const ramo = ramoDoCiclo(repo, ciclo);
-    const ref = `refs/heads/${ramo}`;
+    // Na troca, o ramo deste clone pode ser de antes: a fase se lê da ponta que a outra estação deixou.
+    const ponta = troca ? pontaDaTroca(repo, ciclo, ramo) : { ref: `refs/heads/${ramo}` };
+    avisoDaPonta = ponta.aviso ?? null;
+    const ref = ponta.ref;
     head = git(repo, ["rev-parse", ref]).trim();
     marcas = lerMarcas(repo, ref, ciclo);
     // O ramo de planejamento (`ciclo-<id>-plano`, D11b do L4) ainda não tem plano a ler:
@@ -1675,6 +1698,7 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
         sessao: null,
         primeira: true,
         autorizada: alvo.situacao === "fase-aberta",
+        peloCiclo: troca && marcas.some((m) => m.tipo === "autorizada" && m.ciclo),
         adocao: adocao?.meioDaFase ? { tasks: adocao.tasks.length, faixa: `${adocao.tasks[0].task}–${adocao.tasks.at(-1).task}`, proxima: adocao.proxima } : null,
         adotar: {
           slug,
@@ -1682,9 +1706,15 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
           lane: Boolean(reservas?.lane),
           conferirReservas: reservas === null,
           posse: projetoDeclaraPosse(repo),
+          troca,
+          forcarComSim,
           ...(adaptador.modoDoCiclo(repo, ciclo).semRamo ? { principal: adaptador.modoDoCiclo(repo, ciclo).principal, ramoLocal: ramo } : {}),
         },
       }),
+      // Ciclo já conduzido, sem pedido de herdeira: quase sempre é troca, e o texto de primeira não a faz.
+      ...(!troca && marcas.some((m) => m.tipo === "autorizada") && projetoDeclaraPosse(repo)
+        ? { avisoDaTroca: `${ciclo} já foi conduzido: se ele vem de outra conta, estação ou sessão que caiu, não use este texto — rode de novo com --troca (skill troca)` }
+        : {}),
       ...(adocao?.meioDaFase ? { adocao: { tasks: adocao.tasks.map((t) => t.task), proxima: adocao.proxima, comando: adocao.comando } } : {}),
     };
     ramoDaPrimeira = ramo;
@@ -1695,7 +1725,8 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
   const compactadas = criar.primeira ? [] : gitConducao.lerCompactou({ repo, ciclo, sessao: String(sessao).trim() });
   // Ciclo sem ramo: como o ramo local ficou (nasceu, avançou, ou a busca falhou e ele ficou como estava) sai em toda saída.
   // Somar no lugar, nunca copiar: a cópia de uma pergunta perde a marca do construtor, e o log a recusa.
-  const comRamo = (o) => (ramoDaConducao ? Object.assign(o, { ramoDaConducao }) : o);
+  // A leitura da troca que pode ser velha (`avisoDaPonta`) também: a pergunta que sai dela diz isso.
+  const comRamo = (o) => Object.assign(o, ramoDaConducao ? { ramoDaConducao } : {}, avisoDaPonta ? { avisoDaPonta } : {});
   if (lidos.niveis !== 3)
     return comRamo(pergunta.perguntar({
       acao: "perguntar",
@@ -1744,7 +1775,9 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
     return { ...decidida, reserva: r.ref };
   }
   if (decidida.acao === "criar-condutora" && criar.primeira) {
-    return comRamo(soltarParaAPrimeira({ repo, ciclo, head, nonce: n, decidida, ramo: ramoDaPrimeira, propria, anexada }));
+    const solta = soltarParaAPrimeira({ repo, ciclo, head, nonce: n, decidida, ramo: ramoDaPrimeira, propria, anexada });
+    if (criar.avisoDaTroca && solta.acao === "criar-condutora") solta.avisoDaTroca = criar.avisoDaTroca;
+    return comRamo(solta);
   }
   return comRamo(decidida);
 }
@@ -1796,6 +1829,26 @@ export function escolhaDaHerdeira({ repo, ciclo, pergunta_id, ordinal, ler = nul
   if (letra === "c" && opcao?.texto !== esperadas.c) return nada(`o "só desta vez" de ${pergunta_id} foi para outra passagem: perguntar de novo`);
   if (!(letra in esperadas) || opcao?.texto !== esperadas[letra]) return nada(`a opção ${letra} de ${pergunta_id} não é a da herdeira, byte a byte: perguntar de novo`);
   return { pergunta: pergunta_id, escolha: niveis.ESCOLHA_DA_LETRA[letra] };
+}
+
+/**
+ * De onde a maestra lê o ciclo numa troca: a mais nova entre o ramo local, o ramo e a cópia da condução
+ * no origin, quando a local é ancestral dela. O objeto vem por `fetch` sem gravar ref nem mexer no ramo.
+ * Origin mudo, ou ponta que divergiu ⇒ a local, com `aviso`: a fase da condutora pode sair velha, e o
+ * `proximo` dela, depois do `assumir`, lê a certa.
+ */
+function pontaDaTroca(repo, ciclo, ramo) {
+  let ref = `refs/heads/${ramo}`;
+  const avisos = [];
+  const ls = tentarGit(repo, ["ls-remote", "origin", `refs/heads/${ramo}`, `refs/conducao/${ciclo}/copia`], { rede: true });
+  if (ls.status !== 0) return { ref, aviso: `o origin não respondeu (${(ls.erro || "sem saída").split("\n").at(-1)}): a fase foi lida do ramo local, que pode ser velho` };
+  for (const l of (ls.saida ?? "").split("\n").filter(Boolean)) {
+    const [sha, nome] = l.split("\t");
+    const trazido = tentarGit(repo, ["cat-file", "-e", `${sha}^{commit}`]).status === 0 || tentarGit(repo, ["fetch", "--quiet", "--no-write-fetch-head", "--refmap=", "origin", nome], { rede: true }).status === 0;
+    if (trazido && tentarGit(repo, ["merge-base", "--is-ancestor", ref, sha]).status === 0) ref = sha;
+    else if (!trazido || tentarGit(repo, ["merge-base", "--is-ancestor", sha, ref]).status !== 0) avisos.push(`${nome} no origin (${sha.slice(0, 8)}) não se comparou, ou divergiu, da ponta lida`);
+  }
+  return avisos.length ? { ref, aviso: avisos.join("; ") } : { ref };
 }
 
 /**
@@ -2076,7 +2129,15 @@ export function projetoDeclaraPosse(repo) {
   }
 }
 
-export function passosDeAdotar(ciclo, { slug = null, migracao = false, lane = false, conferirReservas = false, principal = null, ramoLocal = null, posse = true } = {}) {
+export function passosDeAdotar(ciclo, { slug = null, migracao = false, lane = false, conferirReservas = false, principal = null, ramoLocal = null, posse = true, troca = false, forcarComSim = null } = {}) {
+  // Troca de comando: o `assumir` toma a posse, traz as reservas, o código do ramo e a última foto da
+  // outra árvore, e grava o marco que conta a fase encerrada como passada. Tomar a posse por fora dele
+  // perde os três.
+  if (troca)
+    return [
+      `Antes do pré-voo, na <árvore> (cwd), pelo verbo de troca que a página do projeto nomeia com o caminho; saída ≠ 0 ⇒ PARADA <motivo> à maestra e parar:`,
+      `a. troca.mjs assumir --ciclo ${ciclo}${slug ? ` --slug ${slug}` : ""}${forcarComSim ? " --forcar" : ""} — o ciclo vem de outra conta, estação ou sessão: traz a posse, o ramo, as reservas e o que ela não empurrou ${forcarComSim ? `(a máquina da dona está fora do ar, e o operador autorizou quebrar a posse: ${JSON.stringify(String(forcarComSim).trim())})` : "(exit 4 = a outra ainda não soltou: PARADA posse-ocupada, nunca --forcar)"}. Nunca arvore.mjs adotar nem tomar-posse no lugar dele.`,
+    ];
   const flags = [slug ? ` --slug ${slug}` : "", migracao ? " --migracao" : "", lane ? " --lane" : ""].join("");
   // Ciclo sem ramo (`semRamo`): não há ramo de ciclo a adotar; a árvore abre o ramo local da
   // condução (a maestra o criou na ponta do principal do origin), e cada marca sobe ao principal.
@@ -5435,6 +5496,8 @@ export function main(argv) {
         registro: flag(resto, "--registro") ?? null,
         herdeira: flag(resto, "--herdeira") ?? null,
         compactou: resto.includes("--compactou"),
+        troca: resto.includes("--troca"),
+        forcarComSim: resto.includes("--forcar-com-sim") ? (flag(resto, "--forcar-com-sim") ?? "") : null,
       });
       // D-VEGA34-7: o par sessão local → ciclo, para o gancho `pergunta-na-maestra` achar a maestra.
       // A falha do marcador não trava o verbo, mas sai na resposta: sem ele a maestra não recebe as perguntas.

@@ -850,6 +850,21 @@ export function conferirProva(autoria, { abertura, escolhas, livre = null, lerEn
   return doRepasse ? conferirNaAncora(doRepasse, { autoria, abertura, escolhas, livre, lerEntradas, achar, sessoesDeHub }) : naPrimeira;
 }
 
+/**
+ * `a` e `b` são o mesmo arquivo? Decide pela identidade (`dev` e `ino`), não pelo texto do caminho:
+ * link simbólico no meio, ou montagem, dá dois caminhos ao mesmo arquivo (VEGA-38 T61). Lado que não
+ * resolve ⇒ `false`.
+ */
+export function mesmoArquivo(a, b) {
+  try {
+    const x = statSync(a, { bigint: true });
+    const y = statSync(b, { bigint: true });
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
+}
+
 /** A prova relida no transcript de uma ancora (`sessaoDaProva` ou `ancoraDoRepasse`): `null` ou o motivo. */
 function conferirNaAncora(ancora, { autoria, abertura, escolhas, livre, lerEntradas, achar, sessoesDeHub }) {
   const [, forma, onde, uuid] = PROVA_LIDA.exec(String(autoria.prova));
@@ -859,7 +874,7 @@ function conferirNaAncora(ancora, { autoria, abertura, escolhas, livre, lerEntra
   const semEscolha = !Array.isArray(escolhas) || escolhas.length === 0;
   if (forma === "typedBy") {
     // Só os bancos que o Orca desta máquina usa: arquivo fabricado em outro lugar não prova.
-    const banco = acharBancosDoOrca().find((b) => path.resolve(onde) === path.resolve(b));
+    const banco = acharBancosDoOrca().find((b) => mesmoArquivo(onde, b));
     if (!banco) return "prova-nao-resolve";
     const m = lerDigitadaNoOrca(banco, uuid);
     if (!m || !m.sessoes.includes(ancora.sessao) || !(m.quando > abertaEm)) return "prova-nao-resolve";
@@ -873,7 +888,7 @@ function conferirNaAncora(ancora, { autoria, abertura, escolhas, livre, lerEntra
     return textoCasaEscolhas(m.texto, escolhas, { itemUnico }) ? null : "prova-nao-resolve";
   }
   const arquivo = achar(ancora.sessao);
-  if (!arquivo || (forma === "transcript" && path.resolve(onde) !== path.resolve(arquivo))) return "prova-nao-resolve";
+  if (!arquivo || (forma === "transcript" && !mesmoArquivo(onde, arquivo))) return "prova-nao-resolve";
   const entradas = lerEntradas(arquivo);
   if (!entradas) return "prova-nao-resolve";
   const e = entradas.find((x) => x?.uuid === uuid);

@@ -33,7 +33,7 @@
 //
 // FORA DO ALCANCE: sessão operária — a que nasceu de um brief da condução (`lib/sessao-operaria.js`,
 // pelo `transcript_path` do payload; a mesma regra do `operaria-stop-guard`). O aviso dela cita o
-// nonce da tentativa, não o da última ação da maestra. Desde [[decisao/filha-herdeira-da-maestra]]
+// nonce da tentativa, não o da última ação da maestra. Desde [[decisions/filha-herdeira-da-maestra]]
 // a filha roda como o mesmo usuário da maestra e LÊ o mesmo log: o usuário do SO não a separa
 // mais, o nascimento sim. Só a leitura POSITIVA de operária tira a chamada do alcance
 // (`contratoDaSessao`): payload sem transcript, transcript que não se lê ou que passa do teto de

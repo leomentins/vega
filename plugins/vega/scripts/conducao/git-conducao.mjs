@@ -275,12 +275,13 @@ export function exigirPosseComConserto({ repo, ciclo, consertos = null, sessao =
 
 /**
  * A passagem aberta: a última marca `passagem` de `marcas` (de `lerMarcas`)
- * sem `confirmada` nem `desistida` depois dela, ou `null`.
+ * sem `confirmada` nem `desistida` depois dela, ou `null`. A que uma troca de
+ * comando alcançou (`passadaPelaTroca`, marcas.mjs) está fechada: quem assumiu é a herdeira.
  * Em passagem, `abrir` e a publicação recusam (`exigirForaDaPassagem`).
  */
 export function passagemAberta(marcas) {
   const ultima = marcas.findLast((m) => m.tipo === "passagem" || m.tipo === "confirmada" || m.tipo === "desistida");
-  return ultima?.tipo === "passagem" ? ultima : null;
+  return ultima?.tipo === "passagem" && !ultima.passadaPelaTroca ? ultima : null;
 }
 
 function exigirForaDaPassagem(repo, oQue, ciclo = null) {
@@ -1620,6 +1621,8 @@ export function passadaAnterior(repo, task, tentativa, ciclo = null) {
     .find(([c, s, t]) => s === assunto && !deOutroCiclo(t, ciclo) && !alheios.has(c))?.[2];
   if (!tr || !/^Conducao-Rodada:[ \t]*maquina[ \t]*$/m.test(tr)) return null;
   const valor = (k) => new RegExp(`^${k}:[ \\t]*(.*?)[ \\t]*$`, "m").exec(tr)?.[1] || null;
+  const continua = valor(verbos.TRAILER_PASSADA_CONTINUA);
+  if (continua) return { task, continua };
   return { task, conserto: valor(verbos.TRAILER_PASSADA_CONSERTO), carimbo: valor(verbos.TRAILER_PASSADA_CARIMBO) };
 }
 
@@ -1652,7 +1655,16 @@ export function anexarAoBrief(brief, { pagina = null, nao = null, empurraNoMeio 
       "- Reaplique os seus próprios commits (`git fetch` da referência acima, `git cherry-pick` da faixa dela) sobre o marcador novo e resolva o conflito ali; depois siga o contrato como sempre.",
       "",
     );
-  if (passada) {
+  if (passada?.continua)
+    secoes.push(
+      "## a passada de máquina da tentativa anterior",
+      `> A tentativa anterior foi uma passada de máquina que parou com lista pendente, sem nada a consertar. A nota dela: \`${passada.continua}\`.`,
+      "- Esta tentativa **continua a lista** de onde a nota parou, antes de chamar o operador; não recomeça do início.",
+      `- Achou e consertou: commit, carimbo, push e \`${passada.task ?? "<TASK>"}-PASSADA <sha8> <nonce>\`. Parou de novo com lista pendente: o mesmo aviso, com \`Passada continua: <o que falta>\` na nota nova.`,
+      "- Lista esgotada e nada mecânico para consertar: siga o rito do gate até o operador, como numa rodada normal.",
+      "",
+    );
+  else if (passada) {
     const vizinho = Boolean(passada.conserto?.includes("@"));
     secoes.push(
       "## a passada de máquina da tentativa anterior",
@@ -1861,7 +1873,8 @@ function acharMarcadorRefeito({ repo, marcador, ponta, task, tentativa, nonce })
   const mb = tentar(repo, ["merge-base", "HEAD", ponta]);
   if (mb.status !== 0 || !mb.saida) return null;
   const baseComum = mb.saida;
-  const lista = tentar(repo, ["rev-list", "--reverse", "--parents", `${baseComum}..${ponta}`]);
+  // Só o primeiro pai (VEGA-45 T53): o merge da main traz commits mais antigos que o marcador, e a lista por data os poria antes dele.
+  const lista = tentar(repo, ["rev-list", "--reverse", "--first-parent", "--parents", `${baseComum}..${ponta}`]);
   if (lista.status !== 0) return null;
   const linha = linhas(lista.saida)[0];
   if (!linha) return null;
@@ -3817,6 +3830,8 @@ function registrarPassadaDeMaquina({ repo, ciclo, task, r, sessao, approval, a }
   const lerArquivo = (p) => rodar(repo, ["show", `HEAD:${p}`]);
   const acharDe = (sha) => (sha ? carimbo.achar({ sha, arquivosDoHead, lerArquivo }) : null);
   let achado = null;
+  let continua = null;
+  const notaAnterior = passadaAnterior(repo, task, r.tentativa, ciclo)?.continua ?? null;
   if (conserto) {
     achado = acharDe(conserto);
     if (!achado) achado = acharDe(verbos.shaDoCherryPick(rodar(repo, ["log", "-1", "--format=%B", conserto])));
@@ -3824,9 +3839,12 @@ function registrarPassadaDeMaquina({ repo, ciclo, task, r, sessao, approval, a }
     const vizinho = consertoVizinhoDaFaixa({ repo, ciclo, task, mudancas, arquivosDoHead, lerArquivo });
     // O conserto que outra passada da task já registrou não é conserto desta.
     if (vizinho && !marcasDeRodada(repo, task, ciclo).some((m) => m.conserto === vizinho.conserto)) ({ conserto, carimbo: achado } = vizinho);
+    if (!vizinho) continua = verbos.notaQueContinua({ mudancas, existe: (p) => arquivosDoHead.includes(p), lerArquivo, anterior: notaAnterior });
   }
   const veredito = achado ? verbos.vereditoDoCarimbo(lerArquivo(achado)) : "";
-  verbos.exigirPassadaDeMaquina({ task, tentativa: r.tentativa, conserto, carimbo: achado, veredito });
+  // Duas seguidas pela mesma nota: sem nota nova não há prova de que a lista andou.
+  verbos.exigir(!continua || notaAnterior !== continua, "rodada-maquina-sem-avanco", `${task} tentativa ${r.tentativa}: ${continua} é a mesma nota da passada anterior; a que continua a lista escreve nota nova, com o que percorreu`);
+  if (!continua) verbos.exigirPassadaDeMaquina({ task, tentativa: r.tentativa, conserto, carimbo: achado, veredito });
   // Approval de rodada anterior, intocado: a marca guarda o número dele, e o rito não deixa recuar.
   const rodadaDoApproval = a && Number.isInteger(a.rodada) ? a.rodada : undefined;
   const marcas = marcasDeRodada(repo, task, ciclo);
@@ -3838,10 +3856,10 @@ function registrarPassadaDeMaquina({ repo, ciclo, task, r, sessao, approval, a }
   }
   const sessaoFilha = verbos.sessaoDaFilha({ task, sessao, r, daConducao: sessoesDeQuemConduz(repo, ciclo) });
   const sha = commitVazio(repo, ciclo, `Conducao: ${task} tentativa ${r.tentativa} rodada`, {
-    trailers: verbos.trailersDaRodada({ task, r, sessaoFilha, rodada: "maquina", rodadaDoApproval, passada: { conserto, carimbo: achado } }),
+    trailers: verbos.trailersDaRodada({ task, r, sessaoFilha, rodada: "maquina", rodadaDoApproval, passada: continua ? { continua } : { conserto, carimbo: achado } }),
   });
   rodar(repo, ["update-ref", "-d", r.ref]);
-  return comCopia(repo, ciclo, { acao: "rodada-registrada", ...base, rodada: "maquina", conserto, carimbo: achado, veredito, sha });
+  return comCopia(repo, ciclo, { acao: "rodada-registrada", ...base, rodada: "maquina", ...(continua ? { continua } : { conserto, carimbo: achado, veredito }), sha });
 }
 
 /**

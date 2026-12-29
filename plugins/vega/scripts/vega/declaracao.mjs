@@ -19,12 +19,9 @@
  *                                          `conducao/adaptador.mjs`; aqui só se exige objeto
  *   immutable_docs      [caminho]        — OPCIONAL: documentos com seções imutáveis, que
  *                                          `immutable-sections-guard.js` protege no commit
- *   lean_scope_docs     [caminho | { path, entry?, unit? }]
- *                                        — OPCIONAL: documentos cuja entrada nova o
- *                                          `lean-entry-check.js` mede contra a vizinhança
- *   lean_record_scopes  [{ dir, contract, fields?, unit? }]
- *                                        — OPCIONAL: pastas de registro medidas contra o teto
- *                                          do tipo, lido de `contract` (`properties.<campo>.maxLength`)
+ *   lean_scope_docs, lean_record_scopes  — APOSENTADOS: a trava que os lia saiu em 26/12/2026.
+ *                                          Aceitos e ignorados, para a declaração de um
+ *                                          consumidor que ainda os traz seguir válida
  *   saidas_geradas      [{ caminho, comando }]
  *                                        — OPCIONAL: arquivos que um comando do projeto regera
  *                                          (caminho exato, nunca glob nem pasta); a conducao os
@@ -58,7 +55,6 @@ export const ARQUIVO = path.join(PASTA, "declaracao.json");
 export const ESQUEMAS = Object.freeze([1]);
 export const PAPEIS = Object.freeze(["fonte", "consumidor"]);
 export const DESTINOS = Object.freeze(["banco", "git"]);
-export const UNIDADES = Object.freeze(["lines", "chars"]);
 const SEMVER = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 
 export class ErroDeclaracao extends Error {
@@ -96,61 +92,11 @@ function lista(v, onde) {
   return v;
 }
 
-function unidade(v, onde) {
-  if (v === undefined) return null;
-  if (!UNIDADES.includes(v)) throw new ErroDeclaracao(`${onde}: esperado ${UNIDADES.join(" ou ")} (veio ${JSON.stringify(v)})`);
-  return v;
-}
-
 function documentosImutaveis(v) {
   const docs = lista(v, "immutable_docs").map((p, i) => caminho(p, `immutable_docs[${i}]`));
   const repetido = docs.find((p, i) => docs.indexOf(p) !== i);
   if (repetido !== undefined) throw new ErroDeclaracao(`immutable_docs: documento repetido (${repetido})`);
   return Object.freeze(docs);
-}
-
-function escoposDeDocumento(v) {
-  return Object.freeze(
-    lista(v, "lean_scope_docs").map((d, i) => {
-      const onde = `lean_scope_docs[${i}]`;
-      if (typeof d === "string") return Object.freeze({ path: caminho(d, onde), entry: null, unit: null });
-      objeto(d, onde);
-      soCampos(d, ["path"], onde, ["entry", "unit"]);
-      let entry = null;
-      if (d.entry !== undefined) {
-        if (typeof d.entry !== "string" || !d.entry) throw new ErroDeclaracao(`${onde}.entry: esperada expressão regular`);
-        try {
-          new RegExp(d.entry);
-        } catch (e) {
-          throw new ErroDeclaracao(`${onde}.entry: expressão inválida (${e.message})`);
-        }
-        entry = d.entry;
-      }
-      return Object.freeze({ path: caminho(d.path, `${onde}.path`), entry, unit: unidade(d.unit, `${onde}.unit`) });
-    }),
-  );
-}
-
-function escoposDeRegistro(v) {
-  return Object.freeze(
-    lista(v, "lean_record_scopes").map((s, i) => {
-      const onde = `lean_record_scopes[${i}]`;
-      objeto(s, onde);
-      soCampos(s, ["dir", "contract"], onde, ["fields", "unit"]);
-      let fields = ["titulo", "corpo"];
-      if (s.fields !== undefined) {
-        if (!Array.isArray(s.fields) || s.fields.length === 0 || s.fields.some((f) => typeof f !== "string" || !f))
-          throw new ErroDeclaracao(`${onde}.fields: esperada lista de nomes de campo`);
-        fields = s.fields;
-      }
-      return Object.freeze({
-        dir: caminho(s.dir, `${onde}.dir`),
-        contract: caminho(s.contract, `${onde}.contract`),
-        fields: Object.freeze([...fields]),
-        unit: unidade(s.unit, `${onde}.unit`) ?? "chars",
-      });
-    }),
-  );
 }
 
 const GLOB = /[*?[\]{}]/;
@@ -242,8 +188,6 @@ export function validar(bruto) {
     listas,
     conducao,
     immutable_docs: documentosImutaveis(d.immutable_docs),
-    lean_scope_docs: escoposDeDocumento(d.lean_scope_docs),
-    lean_record_scopes: escoposDeRegistro(d.lean_record_scopes),
     saidas_geradas: saidasDeclaradas(d.saidas_geradas),
     raiz_do_grafo: raizDeclarada(d.raiz_do_grafo),
     worktrees_de_ciclo: worktreesDeclaradas(d.worktrees_de_ciclo),

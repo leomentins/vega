@@ -1,6 +1,6 @@
 # Instalar a condução — plugin, declaração do projeto e os hooks
 
-> O plugin traz o núcleo da condução (`scripts/conducao/`), a skill (`skills/conducao/`) e quatro
+> O plugin traz o núcleo da condução (`scripts/conducao/`), as skills (`skills/conducao/` e `skills/troca/`) e quatro
 > hooks (`hooks/`), registrados pelo próprio plugin em `hooks/hooks.json`. Nada do projeto mora
 > aqui: o que é de cada projeto vem da declaração do adaptador, o campo `conducao` de
 > `.vega/declaracao.json` na raiz do repositório conduzido. Os dois guards com modo nascem em `shadow`: registram e não recusam
@@ -14,7 +14,7 @@ claude plugin marketplace add leomentins/vega
 claude plugin install vega@vega --scope project
 ```
 
-A skill fica em `/vega:conducao`. Os verbos rodam por `node <raiz do plugin>/scripts/conducao/conducao.mjs`.
+As skills ficam em `/vega:conducao` e `/vega:troca` (troca de comando; só em projeto que declara `posse`). Os verbos rodam por `node <raiz do plugin>/scripts/conducao/conducao.mjs`.
 
 ## 2. Declarar o projeto
 

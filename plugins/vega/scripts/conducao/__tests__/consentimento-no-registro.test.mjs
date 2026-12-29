@@ -15,7 +15,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -45,7 +45,9 @@ const CICLO = "X-1";
 const ABERTA = "2026-11-17T10:00:00.000Z";
 const RESPONDIDA = "2026-11-17T10:05:00.000Z";
 const SESSAO_OP = "sessao-op";
-const TRANSCRIPT = "/tmp/transcript-de-teste.jsonl";
+// Arquivo de verdade, vazio: a prova compara a identidade do arquivo (VEGA-38 T61); o conteúdo vem do leitor injetado.
+const TRANSCRIPT = path.join(pastaTemporaria("consentimento-transcript-"), "transcript-de-teste.jsonl");
+writeFileSync(TRANSCRIPT, "");
 const P_HUMANA = "p-00000000000000a1";
 const P_AGENTE = "p-00000000000000b2";
 const P_DIGITADO_SEM_PROVA = "p-00000000000000c3";

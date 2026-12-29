@@ -85,7 +85,7 @@ async function decidirNoCorpo(stdin, modos = {}, env = {}) {
     env: { ...process.env, ...env },
     raiz: RAIZ,
     arquivoDoLog: log,
-    modos: { modelo: "hard", coordenadas: "advisory", ...modos },
+    modos: { modelo: "hard", ...modos },
   });
   let linhas = [];
   try {
@@ -159,38 +159,13 @@ test("linha 2: model abaixo do piso Opus do perfil recusa em uma linha; igual, a
   ]);
 });
 
-test("linha 3: gênero fora da lista avisa com os válidos; espécie desconhecida vale pelo gênero e cala", async () => {
-  const sessao = (linha) => ({ prompt: `x ${VOLTA}\nCoordenadas: ${linha}`, model: "sonnet" });
-  const invalida = (re) => avisa(re, "coordenada-invalida");
+test("linha 3: a linha das coordenadas não é cobrada: ausente, incompleta ou com gênero ruim, cala", async () => {
+  const sessao = (linha) => ({ prompt: `x ${VOLTA}\n${linha}`, model: "sonnet" });
   await casos([
-    ["gênero ruim na sessão", SESSAO, sessao("estrago=reversivel · o_que_toca=harness"), invalida(/estrago: gênero inexistente "reversivel" \(valem: desfaz_no_git, nao_volta, do_medico\)/)],
-    ["gênero ruim no subagente", AGENT, { subagent_type: "general-purpose", ...sessao("estrago=desfaz_no_git · o_que_toca=repo") }, invalida(/o_que_toca: gênero inexistente "repo"/)],
-    ["campo que falta", SESSAO, sessao("estrago=desfaz_no_git"), invalida(/o_que_toca: faltando o valor/)],
-    ["dois campos, só o gênero", SESSAO, sessao("estrago=desfaz_no_git · o_que_toca=harness"), cala],
-    ["separada por vírgula", SESSAO, sessao("estrago=desfaz_no_git, o_que_toca=harness"), cala],
-    ["espécie inventada", SESSAO, sessao("estrago=desfaz_no_git/ramo_hotfix · o_que_toca=harness/hook"), cala],
-    ["etapa ruim não se lê à mão", SESSAO, sessao("estrago=desfaz_no_git · etapa=xpto · o_que_toca=harness"), cala],
+    ["sem a linha", SESSAO, sessao(""), cala],
+    ["gênero ruim", SESSAO, sessao("Coordenadas: estrago=reversivel · o_que_toca=repo"), cala],
+    ["campo que falta", AGENT, { subagent_type: "general-purpose", ...sessao("Coordenadas: estrago=desfaz_no_git") }, cala],
   ]);
-});
-
-test("linha 3: aviso que não se calcula vai ao log e não vira recusa", async () => {
-  const raiz = repoDeTeste(undefined, `\nexport const despachoDoProjeto = { especies: { o_que_toca: { harness: 7 } }, tipoPorClasse: {}, escadaDoHost: (host) => (${JSON.stringify(ESCADA_DE_TESTE)})[host] };\n`);
-  const arquivoDoLog = path.join(raiz, "g.log");
-  const stdin = { tool_name: SESSAO, tool_input: { prompt: `x ${VOLTA}\nCoordenadas: estrago=desfaz_no_git · o_que_toca=harness`, model: "sonnet" } };
-  const s = await g.executar(JSON.stringify(stdin), { env: { ...process.env }, raiz, arquivoDoLog, modos: { modelo: "hard", coordenadas: "advisory" } });
-  assert.equal(s.code, 0, s.stderr);
-  assert.match(readFileSync(arquivoDoLog, "utf8"), /coordenadas-ilegiveis/);
-  rmSync(raiz, { recursive: true, force: true });
-});
-
-test("linha 4: sem a linha das coordenadas avisa só na sessão avulsa; o modo off cala", async () => {
-  await casos([
-    ["sessão avulsa", SESSAO, { prompt: `x ${VOLTA}`, model: "sonnet" }, avisa(/falta a linha `Coordenadas: estrago=<gênero> · o_que_toca=<gênero>`/, "sem-coordenadas")],
-    ["subagente sem perfil", AGENT, { subagent_type: "general-purpose", prompt: "x", model: "sonnet" }, cala],
-  ]);
-  const { dir, tp } = transcript(OPUS);
-  cala(await decidirNoCorpo({ tool_name: SESSAO, transcript_path: tp, tool_input: { prompt: `x ${VOLTA}`, model: "sonnet" } }, { coordenadas: "off" }), "off");
-  rmSync(dir, { recursive: true, force: true });
 });
 
 test("linha 5: sessão avulsa que não cita @parent avisa; com ele, em qualquer frase, cala", async () => {
@@ -412,7 +387,7 @@ test("T22: a pergunta da troca de modelo sobe no aviso do despacho, sem recusar;
   for (const [comPergunta, espera] of [[true, true], [false, false]]) {
     const raiz = repoComCalibracao(comPergunta);
     const arquivoDoLog = path.join(raiz, "g.log");
-    const s = await g.executar(JSON.stringify(stdin), { env: { ...process.env }, raiz, arquivoDoLog, modos: { modelo: "hard", coordenadas: "off" } });
+    const s = await g.executar(JSON.stringify(stdin), { env: { ...process.env }, raiz, arquivoDoLog, modos: { modelo: "hard" } });
     assert.equal(s.code, 0, s.stderr);
     const contexto = s.stdout ? (JSON.parse(s.stdout).hookSpecificOutput.additionalContext ?? "") : "";
     assert.equal(/\[troca-de-modelo\]/.test(contexto), espera, contexto);

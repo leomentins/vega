@@ -1858,7 +1858,7 @@ export const NUNCA_PELO_CARIMBO = Object.freeze([
   "**/*-gate.mjs",
   "**/*-gate.cjs",
   // Fechamento de F3: o guard com o papel no meio do nome (`gap3-sql-guard-dml-extension.js`,
-  // `frontmatter-guard-serena.js`; casa também teste de guard, do lado seguro) e a lib que o
+  // `frontmatter-guard-memory.js`; casa também teste de guard, do lado seguro) e a lib que o
   // `publicacao-gate.js` usa para liberar a publicação — publicação segue perguntando (D-VEGA19-58).
   "**/*-guard-*.js",
   "**/*-guard-*.mjs",

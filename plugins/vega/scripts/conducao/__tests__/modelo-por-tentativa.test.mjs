@@ -48,3 +48,9 @@ test("log antigo, sem `modelos` e sem v, é lido e cai em desconhecido", () => {
   assert.deepEqual(r.total.desconhecido, { tasks: 1, primeiraTentativa: 1, duasOuMais: 0, abertas: 0 });
   assert.match(texto(r), /desconhecido: 1 tasks · 1 na 1ª/);
 });
+
+test("abrir guarda as tasks fora da calibração e passa o esquema v1", () => {
+  const ls = abrir([{ task: "T1", tentativa: 1, nonce: "a1", modelo: "m" }, { task: "T2", tentativa: 1, nonce: "b2", modelo: "m", foraDaCalibracao: true }]);
+  ls.forEach(validarLinha);
+  assert.equal(ls.find((l) => l.linha === "evento").atributos.foraDaCalibracao, "T2");
+});

@@ -183,6 +183,7 @@ export function marcasDoLog(bruto, ciclo = null) {
 export function lerMarcas(repo, ref = "HEAD", ciclo = null) {
   const alheios = shasAlheios(repo, ref);
   const antes = marcasAntesDaTroca(repo, ciclo);
+  const passadas = marcasAntesDaTroca(repo, ciclo, { semVolta: true });
   return marcasDoLog(
     git(repo, [
       "log",
@@ -196,7 +197,7 @@ export function lerMarcas(repo, ref = "HEAD", ciclo = null) {
     ciclo,
   )
     .filter((m) => !alheios.has(m.sha))
-    .map((m) => (antes.has(m.sha) ? { ...m, antesDaTroca: true } : m));
+    .map((m) => (antes.has(m.sha) ? { ...m, antesDaTroca: true, ...(passadas.has(m.sha) ? { passadaPelaTroca: true } : {}) } : m));
 }
 
 /**
@@ -204,25 +205,36 @@ export function lerMarcas(repo, ref = "HEAD", ciclo = null) {
  * assumida, no HEAD do `assumir`. A marca ancestral de um marco foi gravada pela condutora de antes
  * (`antesDaTroca`), talvez de outra conta, onde a operária dela não é alcançável. Ref local, e não
  * marca no ramo: o `assumir` não escreve no ramo, e o espelho não a leva.
+ *
+ * Quem assume é sessão nova, que é o que a passagem à herdeira garante: o encerramento e a passagem
+ * aberta que o marco alcança contam como passados (`passadaPelaTroca`, lido por `resumoDaPassagem` e
+ * `passagemAberta`; hotfix vega-troca-de-comando, NEXS-26, 25/12/2026: sem isso a condutora que
+ * assumiu na fronteira recebia o `passar` da fase encerrada e pedia uma segunda condutora). Exceção:
+ * a posse que volta à árvore de onde saiu (`volta`) é da mesma sessão, e o marco dela, com o sufixo
+ * `-volta`, só esconde as operárias. O marco é local do clone: noutro clone sem ele, a condução pede
+ * a passagem, o lado seguro.
  */
 const prefixoDaTroca = (ciclo) => `refs/estacao-local/${ciclo}/troca/`;
+const SUFIXO_DA_VOLTA = "-volta";
 
 /**
  * Grava o marco no HEAD de `repo`: `true`, ou `false` quando a posse já tem o dela. Só cria, nunca
  * anda: o `assumir` repetido pela mesma dona esconderia as operárias que ela mesma abriu. A `posse`
- * (o `lock_id`) entra só pelo hash, porque é o nonce da cerca.
+ * (o `lock_id`) entra só pelo hash, porque é o nonce da cerca. `volta`: a posse voltou à árvore que
+ * já a teve neste ciclo.
  */
-export function gravarTroca(repo, ciclo, posse) {
+export function gravarTroca(repo, ciclo, posse, { volta = false } = {}) {
   const ref = `${prefixoDaTroca(ciclo)}${createHash("sha256").update(String(posse)).digest("hex").slice(0, 16)}`;
-  if (git(repo, ["for-each-ref", "--format=%(refname)", ref])) return false;
-  git(repo, ["update-ref", "-m", "assumir: marco da troca", ref, "HEAD", ""]);
+  if (git(repo, ["for-each-ref", "--format=%(refname)", ref, `${ref}${SUFIXO_DA_VOLTA}`])) return false;
+  git(repo, ["update-ref", "-m", "assumir: marco da troca", volta ? `${ref}${SUFIXO_DA_VOLTA}` : ref, "HEAD", ""]);
   return true;
 }
 
-/** Os shas das marcas da condução alcançadas por algum marco da troca do ciclo (`Set`; vazio sem marco). */
-function marcasAntesDaTroca(repo, ciclo) {
+/** Os shas das marcas da condução alcançadas por algum marco da troca do ciclo (`Set`; vazio sem marco); `semVolta` ignora os da volta. */
+function marcasAntesDaTroca(repo, ciclo, { semVolta = false } = {}) {
   if (!ciclo) return new Set();
-  return new Set(git(repo, ["rev-list", "--extended-regexp", "--grep=^Conducao: ", `--glob=${prefixoDaTroca(ciclo)}*`]).split("\n").filter(Boolean));
+  const fora = semVolta ? [`--exclude=${prefixoDaTroca(ciclo)}*${SUFIXO_DA_VOLTA}`] : [];
+  return new Set(git(repo, ["rev-list", "--extended-regexp", "--grep=^Conducao: ", ...fora, `--glob=${prefixoDaTroca(ciclo)}*`]).split("\n").filter(Boolean));
 }
 
 /**

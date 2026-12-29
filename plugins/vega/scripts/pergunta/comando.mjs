@@ -67,7 +67,7 @@
  * com a superada na conta), sem mudar o assunto (VEGA-39 T19).
  *
  * Achado e divida (T12; AC-VEGA19-3, AC-VEGA19-4; D-VEGA19-6, D-VEGA19-23): `abrir` com `achado: true`
- * so aceita opcoes que nomeiam destinos de `.agents/decisao/destino-de-achado.md`; a resposta dela
+ * so aceita opcoes que nomeiam destinos de `.agents/decisions/destino-de-achado.md`; a resposta dela
  * leva o destino da opcao escolhida (ou `--destino`, que tem de bater). `--destino debito` exige
  * `--porque` da lista curta, `--severidade` e `--gatilho`: no destino banco o verbo registra o debito
  * ligado a decisao e grava o id dele na linha `destino`; no destino git nao ha registro de debito, e

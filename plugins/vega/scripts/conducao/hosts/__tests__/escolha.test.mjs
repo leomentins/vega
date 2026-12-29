@@ -81,7 +81,7 @@ test("o guard recusa em hard o SISTOLI_HOST fora do registro e deixa passar em s
   const raiz = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).stdout.trim();
   const guard = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "hooks", "despacho-guard.js");
   const rodar = (modo) =>
-    spawnSync(process.execPath, ["-e", `require(${JSON.stringify(guard)}).executar(process.argv[1], { modos: { modelo: "${modo}", esforco: "off", coordenadas: "off" }, raiz: ${JSON.stringify(raiz)}, arquivoDoLog: require("node:os").devNull }).then((s) => { process.stdout.write(JSON.stringify([s.code, s.stderr])); })`, JSON.stringify({ tool_name: "Agent", tool_input: { prompt: "x", model: "opus" } })], { encoding: "utf8", env: { ...process.env, SISTOLI_HOST: "emacs" } });
+    spawnSync(process.execPath, ["-e", `require(${JSON.stringify(guard)}).executar(process.argv[1], { modos: { modelo: "${modo}", esforco: "off" }, raiz: ${JSON.stringify(raiz)}, arquivoDoLog: require("node:os").devNull }).then((s) => { process.stdout.write(JSON.stringify([s.code, s.stderr])); })`, JSON.stringify({ tool_name: "Agent", tool_input: { prompt: "x", model: "opus" } })], { encoding: "utf8", env: { ...process.env, SISTOLI_HOST: "emacs" } });
   const [codigo, erro] = JSON.parse(rodar("hard").stdout);
   assert.equal(codigo, 2);
   assert.match(erro, /emacs.*fora do registro/);

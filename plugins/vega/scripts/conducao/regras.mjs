@@ -314,7 +314,7 @@ export function faseFalhou(plano, estado, faseId) {
  *
  * @returns {{ modelo: string|null, esforco: string|null, tierDoDespacho?: string, motivoDoDespacho?: string, semRegra?: string }}
  */
-export function parDoDespacho(ctx, { papel, coordenadas = null, tentativa = 1, faseFalhou: falhou = false, legado = null }) {
+export function parDoDespacho(ctx, { papel, coordenadas = null, tentativa = 1, faseFalhou: falhou = false, legado = null, daTask = null }) {
   const despacho = ctx?.despacho;
   if (!despacho || typeof despacho.escadaDoHost !== "function") return { modelo: legado, esforco: null, semRegra: "o projeto não declara despachoDoProjeto" };
   // Para onde a task abre (VEGA-43 T16): o que o operador declarou para o tipo de trabalho dela ou para o ciclo;
@@ -327,9 +327,18 @@ export function parDoDespacho(ctx, { papel, coordenadas = null, tentativa = 1, f
   if (!host) return { modelo: legado, esforco: null, semRegra: "nem a entrada nem o adaptador dizem o host da condução" };
   const ehTarefa = papel === "executor";
   if (ehTarefa && !coordenadas) return { modelo: legado, esforco: null, semRegra: "a task não declara Coordenadas" };
-  const r = regraDoDespacho({ papel, coordenadas: ehTarefa ? coordenadas : undefined, tentativa, host, adaptador: despacho, faseFalhou: falhou });
+  const r = regraDoDespacho({ papel, coordenadas: ehTarefa ? coordenadas : undefined, tentativa, host, adaptador: despacho, faseFalhou: falhou, daTask });
   // A pergunta da troca de modelo (calibração no topo, D-VEGA40-14) segue com o par: quem despacha a abre.
   return { ...(host === padrao ? {} : { host }), modelo: r.modelo, esforco: r.esforco, tierDoDespacho: r.tier, motivoDoDespacho: r.motivo, ...(r.pergunta ? { perguntaDeModelo: r.pergunta } : {}) };
+}
+
+/**
+ * A regra própria que o adaptador dá à task (`despacho.regraDaTask`), ou `null`. Lê a data de abertura do
+ * plano autorizado: plano aberto antes da regra do projeto segue como estava.
+ */
+export function despachoProprioDaTask(ctx, t) {
+  if (typeof ctx?.despacho?.regraDaTask !== "function") return null;
+  return ctx.despacho.regraDaTask({ ciclo: ctx.ciclo, id: t.id, marcas: t.marcas ?? [], rito: ctx.plano?.rito ?? null }) ?? null;
 }
 
 /** O verbo que abre a pergunta da troca de modelo no registro (VEGA-43 T13, D-VEGA43-5): o `comando.mjs abrir` do corpo da fábrica (caminho dentro dele), não texto solto. */
@@ -412,7 +421,9 @@ export function regraAbrir(ctx) {
     const anterior = reabrir.get(t.id);
     // O par da regra de despacho (VEGA-40 T5); sem adaptador de despacho ou sem coordenadas, o legado.
     const m = modeloDaTask(t, fase0.modelo, tiers);
-    const par = parDoDespacho(ctx, { papel: "executor", coordenadas: coordenadasEscritas(t.coordenadas), tentativa: degrauDaTask(ctx.estado, t.id, reabrir), legado: m.modelo });
+    const propria = despachoProprioDaTask(ctx, t);
+    const daTask = propria ? { nome: propria.nome, tier: propria.tier, esforco: propria.esforco, noTopo: Boolean(propria.gatilho) && anterior?.gatilho === propria.gatilho } : null;
+    const par = parDoDespacho(ctx, { papel: "executor", coordenadas: coordenadasEscritas(t.coordenadas), tentativa: degrauDaTask(ctx.estado, t.id, reabrir), legado: m.modelo, daTask });
     if (par.semRegra) {
       if (m.semMapa) semMapa.push(t);
       if (ctx.despacho) semRegra.push([t, par.semRegra]);
@@ -426,6 +437,9 @@ export function regraAbrir(ctx) {
       esforco: par.esforco,
       ...(par.tierDoDespacho ? { tierDoDespacho: par.tierDoDespacho, motivoDoDespacho: par.motivoDoDespacho } : {}),
       ...(par.perguntaDeModelo ? { perguntaDeModelo: par.perguntaDeModelo } : {}),
+      ...(daTask ? { foraDaCalibracao: true } : {}),
+      // O comando que deixa o ambiente da task pronto, rodado depois do `abrir` e antes do `create_session`.
+      ...(propria?.preparar ? { preparar: propria.preparar } : {}),
       prazoMin: ctx.planoHead?.porId?.get(t.id)?.prazoMin ?? t.prazoMin,
       posMerge: t.posMerge,
       classe: t.classe,
@@ -1870,7 +1884,11 @@ export function regraVigia(ctx) {
     // PASSADA fora do caso por arquivo não tem rodada de máquina que a feche: é falha.
     if (avisos.some(({ a }) => a.tipo === "FALHA" || (a.tipo === "PASSADA" && !temCasoPorArquivo(ctx, t)))) {
       if (falhasDe(t.id) >= DEGRAUS_DA_ESCADA - 1) perguntasDaVigia.push(["terceira-falha", t, r, registrar(t, r)]);
-      else reabrir.set(t.id, { tentativa: r.tentativa, coberta: "nao", motivo: "falha-avisada" });
+      else {
+        const gatilho = despachoProprioDaTask(ctx, t)?.gatilho ?? null;
+        const disparou = gatilho && avisos.some(({ a }) => a.tipo === "FALHA" && a.arg === gatilho);
+        reabrir.set(t.id, { tentativa: r.tentativa, coberta: "nao", motivo: "falha-avisada", ...(disparou ? { gatilho } : {}) });
+      }
       continue;
     }
     // Sessão de outro host (T58): a morta reabre (o `andar` a encerra antes), a ilegível vai ao operador sem falha a gravar.
@@ -1961,6 +1979,7 @@ export function regraVigia(ctx) {
       nonceTentativa: r.nonce,
       ref: r.ref ?? null,
       comando: `abrir ${t.id} --tentativa ${r.tentativa} --nonce ${r.nonce}`,
+      ...(despachoProprioDaTask(ctx, t)?.preparar ? { preparar: despachoProprioDaTask(ctx, t).preparar } : {}),
       aviso: `${t.id} tentativa ${r.tentativa} está aberta sem operária na entrada: o abrir com o mesmo nonce devolve a mesma partida (jaAberta). Antes de criar, list_sessions: se a operária desta tentativa existe, só pô-la na entrada.`,
     });
   }

@@ -2,7 +2,7 @@
 // task desde o marcador da tentativa nem aviso FALHA devolvido à maestra; com um dos dois, encerra.
 // Repo git de verdade (marcador e commits) e transcript JSONL na forma do Claude Code; o hook
 // roda como subprocesso, JSON no stdin. Quem é operária sai do PEDIDO de nascimento no transcript
-// (`lib/sessao-operaria.js`), não do usuário do SO (decisao/filha-herdeira-da-maestra): o
+// (`lib/sessao-operaria.js`), não do usuário do SO (decisions/filha-herdeira-da-maestra): o
 // transcript da fixture é o ponto de troca.
 //
 // Rodar: node --test .claude/hooks/__tests__/operaria-stop-guard.test.mjs

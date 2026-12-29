@@ -361,7 +361,7 @@ export function conferirPonta({ base, ponta, marcador, shaAvisado, descende }) {
 /**
  * A tentativa refeita sobre a cópia do ramo (T36, D-VEGA42-24): a operária buscou a cópia, refez os commits
  * dela por rebase e o marcador da tentativa (commit vazio) veio junto, com sha novo. O marcador refeito é o
- * primeiro commit da faixa sobre a base comum com o HEAD (`base`): filho único dela, de árvore igual à do pai e
+ * primeiro commit da faixa, pela linha do primeiro pai, sobre a base comum com o HEAD (`base`): filho único dela, de árvore igual à do pai e
  * com o subject `Conducao: abrir T<k> tentativa <n> nonce <x>` da própria tentativa; e a base descende do pai do
  * marcador original (ou é ele): só avança, nunca recua. Qualquer outra forma ⇒ null, e a ponta que não descende
  * do marcador original pergunta como antes. `primeiro` e `baseDescendeDoPai` vêm da casca.
@@ -971,6 +971,20 @@ export function conferirRodada({ base, rodadaDoApproval, ultimaRodadaDoApproval 
 /** O conserto e o carimbo da passada de máquina, na marca `rodada` dela; o brief da n+1 os lê (`passadaAnterior`). */
 export const TRAILER_PASSADA_CONSERTO = "Conducao-Passada-Conserto";
 export const TRAILER_PASSADA_CARIMBO = "Conducao-Passada-Carimbo";
+/** A nota da passada que parou com lista pendente e nada a consertar, na marca `rodada` dela. */
+export const TRAILER_PASSADA_CONTINUA = "Conducao-Passada-Continua";
+const PASSADA_CONTINUA_RE = /^Passada continua:[ \t]*\S/m;
+
+/**
+ * A nota, escrita na própria faixa, que declara `Passada continua: <o que falta>`: a passada parou pelo tamanho da
+ * lista, sem nada a consertar, e a seguinte segue dela. `null` sem a declaração. A nota nova vem antes da `anterior`,
+ * que a faixa pode ter só retocado. Pura.
+ */
+export function notaQueContinua({ mudancas, existe, lerArquivo, anterior = null }) {
+  const notas = [...new Set(mudancas.filter((m) => m.status !== "D" && /\.md$/.test(m.caminho)).map((m) => m.caminho))].filter(existe);
+  const dizem = notas.filter((p) => PASSADA_CONTINUA_RE.test(lerArquivo(p)));
+  return dizem.find((p) => p !== anterior) ?? dizem[0] ?? null;
+}
 
 /** Trailers da marca `Conducao: T<k> tentativa <n> rodada|carimbo`; sem arquivo (por pergunta), sem `Conducao-Rodada-Approval`. */
 export function trailersDaRodada({ task, r, sessaoFilha, rodada, rodadaDoApproval, passada = null }) {
@@ -983,7 +997,7 @@ export function trailersDaRodada({ task, r, sessaoFilha, rodada, rodadaDoApprova
     ...(rodadaDoApproval === undefined ? {} : { "Conducao-Rodada-Approval": String(rodadaDoApproval) }),
     // A passada de máquina (`--rodada maquina`) nomeia o conserto e o carimbo nos trailers, nunca no
     // corpo: corpo na marca `rodada` é o não por pergunta (`naoDoOperador`).
-    ...(passada ? { [TRAILER_PASSADA_CONSERTO]: passada.conserto, [TRAILER_PASSADA_CARIMBO]: passada.carimbo } : {}),
+    ...(passada?.continua ? { [TRAILER_PASSADA_CONTINUA]: passada.continua } : passada ? { [TRAILER_PASSADA_CONSERTO]: passada.conserto, [TRAILER_PASSADA_CARIMBO]: passada.carimbo } : {}),
   };
 }
 
@@ -1048,7 +1062,8 @@ export function exigirCarimboDoConserto({ carimbos, conserto, cobre }) {
  * - a faixa tem conserto (`conserto`, null sem ele): um commit de código
  *   daqui ou, na faixa só de prosa, o `<repositório>@<sha>` de um repositório
  *   vizinho (`consertoVizinho`); passada sem conserto chama o operador, não
- *   fecha por máquina (`rodada-maquina-sem-conserto`);
+ *   fecha por máquina (`rodada-maquina-sem-conserto`), salvo a que parou com lista
+ *   pendente e o diz na nota (`notaQueContinua`), que também não tem carimbo a cobrar;
  * - o carimbo do conserto existe e aprova (`carimbo` = o caminho achado, ou
  *   null; `veredito` = a linha `veredito:` dele): `rodada-maquina-sem-carimbo`,
  *   `rodada-maquina-carimbo-nao-aprova`.

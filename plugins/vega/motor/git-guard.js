@@ -902,6 +902,131 @@ function descarteNaArvorePropria(cmd, cwd) {
   return descartes > 0;
 }
 
+// REPOSITORIO TEMPORARIO DO PROPRIO SUBAGENT (26/12/2026, hotfix vega-travas-com-prova). O reviewer
+// que monta um repo em `mktemp -d` para reproduzir um caso era barrado em `checkout`, `reset` e
+// `add .` nele: nada ali e de outra sessao. Passa so quando TODO git que o tier barraria roda, com
+// certeza, numa pasta de `mktemp -d` (desta chamada, ou o `/tmp/tmp.XXXXXXXXXX` de uma anterior).
+// Na duvida a regra vale: `cd` que pode falhar mantem a pasta anterior como possivel; heredoc,
+// laco, funcao, `eval`, `sh -c`, `xargs` e link nao se leem daqui. Fora da lista, `push` (o remoto
+// do clone e o de verdade), `worktree` (mexe no repo de origem), alias e subcomando ilegivel.
+// Modelo sem `-t` nem `/tmp/` nasce na pasta corrente, dentro da arvore: nao e temporario.
+const MKTEMP = /\$\(\s*mktemp\s+-d(?:\s+(?:-t\s+|\/tmp\/)[\w.-]*X{3,}[\w.-]*)?\s*\)/g;
+// O `.git` de uma worktree e um arquivo que aponta para o repositorio de verdade: copiar a arvore para
+// o temporario leva o apontador junto, e o git de la mexe aqui. Idem `core.worktree` e afins.
+const LEVA_O_REPO =
+  /\b(?:rsync|mv|tar|cpio|install|unzip)\b|\bcp\b[^;|&\n]*\s(?:-\w*[aRrd]\w*|--(?:recursive|archive)\b)|(?:^|[\s\/"'=])\.(?:git(?![\w.-])|\w*[*?[])|\bdotglob\b|\bgitdir\b|core\.worktree|--separate-git-dir|\bTMPDIR\b/;
+// Variavel que pode ficar vazia ou trocar de valor fora da leitura do `expansor`.
+const VARIAVEL_INCERTA = /\b(?:unset|read|declare|typeset|local|mapfile|readarray)\b|\w\+=|\bprintf\s+-v\b/;
+const TEMP_DA_CHAMADA = "/tmp/.mktemp-da-chamada-";
+const TEMP_DA_CHAMADA_EXATO = /^\/tmp\/\.mktemp-da-chamada-\d+$/;
+const TEMP_ANTERIOR = /^\/tmp\/tmp\.[A-Za-z0-9]{10}(?=\/|$)/;
+const LIVRE_NO_TEMPORARIO = new Set([
+  "reset",
+  "checkout",
+  "switch",
+  "merge",
+  "rebase",
+  "cherry-pick",
+  "restore",
+  "stash",
+  "branch",
+  "clean",
+  "add",
+  "commit",
+  "rm",
+]);
+const MEXE_NO_INDICE = new Set(["add", "commit", "rm", "mv"]);
+const SO_ATRIBUI = /^\s*(?:export\s+)?(?:[A-Za-z_]\w*=\S*\s*)+$/;
+const NUNCA_FALHA = /^\s*(?:(?:export\s+)?[A-Za-z_]\w*=\S*\s*)+$|^\s*(?:echo|printf|:)(?:\s|$)|^\s*$/;
+
+function ehTemporario(dir) {
+  if (dir.startsWith(TEMP_DA_CHAMADA)) return true;
+  const base = TEMP_ANTERIOR.exec(dir);
+  if (!base) return false;
+  try {
+    if (fs.realpathSync(dir) !== dir) return false;
+  } catch {
+    return false;
+  }
+  const arvore = sigArvore(dir);
+  return arvore.isMain !== false && (arvore.root === null || arvore.root.startsWith(base[0]));
+}
+
+function soNoRepositorioTemporario(cmd, cwd) {
+  if (process.platform === "win32" || !/mktemp|\/tmp\/tmp\./.test(cmd)) return false;
+  if (/<<|\beval\b|\bxargs\b|\bln\b|\b(?:ba|da|z)?sh\s+(?:-\S+\s+)*-\w*c\b|--(?:git-dir|work-tree)\b|\bGIT_(?:DIR|WORK_TREE|INDEX_FILE)=|\b(?:pushd|popd|chdir)\b/.test(cmd))
+    return false;
+  if (LEVA_O_REPO.test(cmd) || VARIAVEL_INCERTA.test(cmd)) return false;
+  if (process.env.TMPDIR && !/^\/(?:var\/)?tmp(?:\/|$)/.test(process.env.TMPDIR)) return false;
+  let n = 0;
+  const texto = sigSemAspas(cmd.replace(MKTEMP, () => TEMP_DA_CHAMADA + n++))
+    .replace(/(^|[\s;])#[^\n]*/g, "$1")
+    .replace(/\d*>&\d*|&>/g, " > ");
+  if (/(?:^|[\n;|&(])\s*(?:if|then|else|for|while|until|do|case|function|\{|\})(?=\s|$)|\w\s*\(\s*\)/.test(texto)) return false;
+  const expandir = expansor(texto);
+  const pilha = [];
+  let dirs = new Set([path.resolve(cwd)]);
+  let seFalhar = new Set();
+  let operacoes = 0;
+  const partes = texto.split(/(&&|\|\||[;\n|&()])/);
+  for (let i = 0; i < partes.length; i += 2) {
+    const sep = i ? partes[i - 1] : ";";
+    const depois = partes[i + 1] || ";";
+    const trecho = partes[i];
+    if (sep === "(") {
+      // `$(...)` e subshell herdam a pasta, e o `cd` de dentro nao sai
+      pilha.push([dirs, seFalhar]);
+      dirs = new Set(dirs);
+      seFalhar = new Set();
+    } else if (sep === ")") {
+      if (!pilha.length) return false;
+      [dirs, seFalhar] = pilha.pop();
+      for (const d of dirs) seFalhar.add(d);
+    } else if (sep !== "&&") {
+      dirs = new Set([...dirs, ...seFalhar]);
+      seFalhar = new Set();
+    }
+    // Atribuicao: sozinha no trecho, fora de subshell, pipe e `||`, e antes do primeiro uso.
+    for (const [, nome] of trecho.matchAll(/(?:^|\s)([A-Za-z_]\w*)=/g)) {
+      if (!SO_ATRIBUI.test(trecho)) continue;
+      const usada = new RegExp("\\$\\{?" + nome + "\\b").test(partes.slice(0, i + 1).join(""));
+      if (pilha.length || usada || /^(?:&&|\|\|?|&)$/.test(sep) || /^(?:\||&)$/.test(depois)) return false;
+    }
+    const cd = /^\s*(?:builtin\s+)?cd(?:\s+([^\s>]+))?\s*(?:>\s*\S+\s*)?$/.exec(trecho);
+    if (/(?:^|\s)cd(?=\s|$)/.test(trecho) && !cd) return false;
+    if (cd) {
+      if (/^(?:\|\|?|&)$/.test(sep) || /^(?:\||&)$/.test(depois)) return false;
+      const alvo = expandir(cd[1] || "~");
+      if (/^-|[$`*?%{\u0001]/.test(alvo)) return false;
+      const novos = new Set();
+      for (const d of dirs) {
+        const novo = path.resolve(d, alvo);
+        novos.add(novo);
+        if (!TEMP_DA_CHAMADA_EXATO.test(novo) && !fs.existsSync(novo)) seFalhar.add(d);
+      }
+      dirs = novos;
+      continue;
+    }
+    const barrado = [...SUBAGENT_BLOCKED, ...BLOCKED].some(([m]) => (typeof m === "function" ? m(trecho) : m.test(stripQuoted(trecho))));
+    if (barrado || sigAnalisar(trecho).hit) {
+      const subs = gitSubcommands(trecho);
+      if (!subs.length || subs.some(({ sub }) => !LIVRE_NO_TEMPORARIO.has(sub))) return false;
+      operacoes++;
+      const comC = [...trecho.matchAll(/\s-C\s+(\S+)/g)];
+      if (comC.length > 1) return false;
+      const alvo = comC.length ? expandir(comC[0][1]) : ".";
+      if (/[$`*?%{\u0001]/.test(alvo)) return false;
+      if (![...dirs].every((d) => ehTemporario(path.resolve(d, alvo)))) return false;
+    } else if (gitSubcommands(trecho).some(({ sub }) => MEXE_NO_INDICE.has(sub))) {
+      // nao e barrado, mas fora do temporario passa pela conta de posse do indice compartilhado
+      const alvo = expandir((/\s-C\s+(\S+)/.exec(trecho) || [])[1] || ".");
+      if (![...dirs].every((d) => ehTemporario(path.resolve(d, alvo)))) return false;
+    }
+    if (!NUNCA_FALHA.test(trecho)) for (const d of dirs) seFalhar.add(d);
+  }
+  return operacoes > 0;
+}
+
 // ultimo redirecionador explicito vence (`git -C` > `cd`), senao cwd.
 function sigDirEfetivo(scan, cwd) {
   let dir = cwd;
@@ -1107,8 +1232,8 @@ function sigMensagem(hit, root, alheio) {
           "Arquivos no índice que NÃO são desta sessão:",
           ...alheio.slice(0, 12).map((f) => "  • " + f),
           alheio.length > 12 ? "  … +" + (alheio.length - 12) : null,
-          ...(alheio.some((s) => String(s).startsWith(".agents/estado/"))
-            ? ["  ⚠ o índice alheio toca .agents/estado/ — o estado vive no banco, não nesse arquivo"]
+          ...(alheio.some((s) => String(s).startsWith(".agents/archive/estado/"))
+            ? ["  ⚠ o índice alheio toca .agents/archive/estado/ — o estado vive no banco, não nesse arquivo"]
             : []),
           "",
           "Faça assim:",
@@ -1347,6 +1472,18 @@ process.stdin.on("end", () => {
       process.exit(2);
     }
     if (!cmd.includes("git")) process.exit(0);
+
+    // repositorio de `mktemp -d` que o proprio subagent montou: nao ha trabalho de ninguem ali
+    if (isSubagent && soNoRepositorioTemporario(cmd, input.cwd || process.cwd())) {
+      logEvent(input.cwd || process.cwd(), {
+        ts: new Date().toISOString(),
+        action: "auto-allowed-repo-temporario",
+        tier: "subagent",
+        agent_type: input.agent_type,
+        cmd,
+      });
+      process.exit(0);
+    }
 
     // INDICE COMPARTILHADO (T9, D8b): modo e allow proprios, julgado antes do modo do git-guard
     // (o `off` deste nao desliga aquele, nem o contrario).

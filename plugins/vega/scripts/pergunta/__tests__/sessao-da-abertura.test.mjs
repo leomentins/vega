@@ -12,8 +12,9 @@
 //   4. a recusa do `autorizar-ciclo` diz o conserto que o agente faz sozinho;
 //   5. a autoria do mesmo turno (o gancho) lê o transcript desta sessão quando a abertura é de nuvem.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, test } from "node:test";
 
@@ -34,7 +35,9 @@ const lib = NA_FONTE ? await import(pathToFileURL(LIB).href) : null;
 
 const NUVEM = "cse_01AAAAAAAAAAAAAAAAAAAAAAAA";
 const LOCAL = "0b1c2d3e-0000-4000-8000-00000000a1b2";
-const ARQUIVO = `/tmp/transcripts/${LOCAL}.jsonl`;
+// Arquivo de verdade, vazio: a prova compara a identidade do arquivo (VEGA-38 T61); o conteúdo vem do leitor injetado.
+const ARQUIVO = path.join(pastaTemporaria("prova-transcript-"), `${LOCAL}.jsonl`);
+writeFileSync(ARQUIVO, "");
 const CICLO = "VEGA-20-dieta-da-fabrica";
 const ABERTA = "2026-11-20T10:00:00.000Z";
 const MOSTRADA = "2026-11-20T10:00:01.000Z";

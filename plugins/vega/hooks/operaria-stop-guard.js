@@ -3,7 +3,7 @@
 //
 // `Stop`, só em sessão operária: a que nasceu de um brief da condução (regra única em
 // `lib/sessao-operaria.js` — a filha roda como o mesmo usuário da maestra desde
-// [[decisao/filha-herdeira-da-maestra]], então o usuário do SO não distingue mais). A filha
+// [[decisions/filha-herdeira-da-maestra]], então o usuário do SO não distingue mais). A filha
 // conduzida termina de um de dois jeitos (brief da operária, skill
 // `conducao`): commit com o subject da task e aviso `T<k>-OK`, ou aviso `T<k>-FALHA … <nonce>`
 // devolvido à maestra na primeira linha da resposta final. Encerrar sem nenhum dos dois deixa a maestra

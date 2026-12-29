@@ -26,12 +26,15 @@
 // declaradas em F4 Step 5.3.2. Override só com `git commit --no-verify` + aprovação
 // Leo explícita (ver CLAUDE.md §O que NUNCA Fazer).
 //
-// Strategy: section tracking via line numbers (file-side). Diff hunks NÃO incluem
-// headers de seção como context quando edit está distante do header (default
-// unified=3). Por isso, parsa o arquivo para mapear "linha → seção" e cruza com
-// line numbers extraídos dos hunk headers (@@ -A,B +C,D @@).
+// Strategy (VEGA-45 T9): compara duas versoes do documento, a de `HEAD` e a staged
+// (`git show HEAD:<doc>` e `git show :<doc>`), cada uma com o seu mapa de secoes. A lista das
+// travadas vem de `HEAD`. Reprova: documento ausente do indice; item tirado de
+// `immutable_sections`; texto de secao travada (do titulo ao proximo do mesmo nivel ou acima)
+// diferente; e linha removida (no mapa de HEAD) ou acrescentada (no mapa staged) dentro dela,
+// que pega a secao mudada de lugar. O arquivo do disco nao entra: um mapa feito do texto ja
+// editado desliza quando o mesmo commit corta linha acima da secao.
 
-const { execSync } = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -74,143 +77,238 @@ const IMMUTABLE_DOCS = declaracao.immutable_docs;
 if (IMMUTABLE_DOCS.length === 0)
   morre(`\`immutable_docs\` ausente ou vazio em ${arquivoDaDeclaracao}.`);
 
-const stagedFiles = execSync("git diff --cached --name-only", {
-  encoding: "utf8",
-})
-  .split("\n")
-  .filter(Boolean);
+/**
+ * Texto do objeto, ou `null` quando ele nao existe na arvore (ou nao ha `HEAD`). Objeto que a
+ * arvore lista e o git nao entrega e erro, nunca "documento novo".
+ */
+function blob(rev, doc) {
+  if (
+    rev === "HEAD" &&
+    git(["rev-parse", "--verify", "-q", "HEAD"]).status === 1
+  )
+    return null;
+  const list =
+    rev === "HEAD"
+      ? ["ls-tree", "--name-only", "HEAD", "--", doc]
+      : ["ls-files", "--", doc];
+  if (gitOut(list).trim() === "") return null;
+  return gitOut(["show", `${rev}:${doc}`]).replace(/\r\n/g, "\n");
+}
+
+function git(args) {
+  return spawnSync("git", args, { encoding: "utf8", maxBuffer: 1 << 26 });
+}
+
+function gitOut(args) {
+  const r = git(args);
+  if (r.status !== 0)
+    morre(
+      `git ${args.join(" ")} falhou: ${String(r.stderr || r.error).trim()}`,
+    );
+  return r.stdout;
+}
+
+/** `immutable_sections` do frontmatter (lista em bloco ou `[a, b]`); `null` sem frontmatter. */
+function lockedList(text) {
+  const fm = text.match(/^---\n([\s\S]*?)\n---\n/);
+  if (!fm) return null;
+  const lines = fm[1].split("\n");
+  const start = lines.findIndex((l) => /^immutable_sections\s*:/.test(l));
+  if (start < 0) return [];
+  // O bloco vai ate a proxima chave na coluna 0: linha vazia e comentario no meio nao o encerram.
+  const rest = lines.slice(start + 1);
+  const next = rest.findIndex((l) => /^[^\s#-]/.test(l));
+  const block = (next < 0 ? rest : rest.slice(0, next)).filter(
+    (l) => !/^\s*(#|$)/.test(l),
+  );
+  const value = lines[start].replace(/^immutable_sections\s*:/, "").trim();
+  const clean = (v) => v.trim().replace(/^['"]|['"]$/g, "");
+  // Forma que este leitor nao le seria "nada travado": recusa.
+  const unreadable = () =>
+    morre("`immutable_sections` numa forma que o guard nao le — refusing.");
+  const inline = value.match(/^\[(.*)\]$/);
+  if (inline && block.length === 0)
+    return inline[1].split(",").map(clean).filter(Boolean);
+  if (value !== "" || block.length === 0) unreadable();
+  return block.map((l) => clean(l.match(/^\s*-\s+(.*)$/)?.[1] ?? unreadable()));
+}
+
+/** As ancoras da lista; item sem ancora, ou ancora sem titulo no texto, e trava que nada trava. */
+function anchorsOf(sections, text, doc) {
+  const anchors = sections.map((s) => {
+    const anchor = s.match(/^§?([A-Z](?:\.[0-9A-Z]+)*)(?=[\s:]|$)/)?.[1];
+    if (!anchor)
+      morre(
+        `${doc}: item "${s}" de immutable_sections sem ancora de secao — refusing.`,
+      );
+    return anchor;
+  });
+  const titles = headings(text.split("\n")).map((h) => h?.anchor);
+  for (const a of anchors)
+    if (!titles.some((t) => t === a || t?.startsWith(`${a}.`)))
+      morre(
+        `${doc}: §${a} esta em immutable_sections e nenhum titulo do documento a abre — refusing.`,
+      );
+  return anchors;
+}
+
+// Titulo de secao: `### §A.3 ...`, `### M.1 — ...`, `## PARTE H — ...`. Qualquer outro titulo
+// (`## DIVERGÊNCIAS ABERTAS`) nao tem ancora, mas encerra a secao do mesmo nivel ou abaixo.
+const HEADING = /^(#{1,6})[ \t]+(.*)$/;
+const ANCHOR = /^(?:PARTE[ \t]+)?§?([A-Z](?:\.[0-9A-Z]+)*)(?=[ \t.:]|$)/;
+
+/** Para cada linha que e titulo (fora de cerca de codigo), o nivel e a ancora; o resto, `null`. */
+function headings(lines) {
+  let fence = null; // a cerca aberta: so fecha a mesma marca, com o mesmo tamanho ou mais, sozinha
+  return lines.map((line) => {
+    const [, mark, info] = line.match(/^\s*(`{3,}|~{3,})(.*)$/) ?? [];
+    if (mark) {
+      if (!fence) fence = mark;
+      else if (
+        mark[0] === fence[0] &&
+        mark.length >= fence.length &&
+        info.trim() === ""
+      )
+        fence = null;
+    }
+    const h = fence ? null : line.match(HEADING);
+    return h ? { depth: h[1].length, anchor: h[2].match(ANCHOR)?.[1] } : null;
+  });
+}
+
+/** Para cada linha, a ancora travada em que ela cai (ou `null`). Indice 0 = linha 1. */
+function lockedMap(text, anchors) {
+  const lines = text.split("\n");
+  let current = null;
+  let depth = 0;
+  const map = headings(lines).map((h) => {
+    if (h) {
+      if (current && h.depth <= depth) current = null;
+      const { anchor } = h;
+      if (
+        !current &&
+        anchor &&
+        anchors.some((a) => anchor === a || anchor.startsWith(`${a}.`))
+      ) {
+        current = anchor;
+        depth = h.depth;
+      }
+    }
+    return current;
+  });
+  return { lines, map };
+}
+
+/** O texto de cada secao travada; a linha em branco do fim nao conta. */
+function sectionTexts({ lines, map }) {
+  const out = new Map();
+  map.forEach(
+    (anchor, i) =>
+      anchor && out.set(anchor, `${out.get(anchor) ?? ""}${lines[i]}\n`),
+  );
+  for (const [anchor, text] of out) out.set(anchor, text.trimEnd());
+  return out;
+}
 
 /** Violacoes de UM documento protegido. `[]` = nada a acusar neste doc. */
-function conferirDoc(BLUEPRINT_PATH) {
-  if (!fs.existsSync(BLUEPRINT_PATH)) return []; // rollback / doc ainda nao existe — pass
-  if (!stagedFiles.includes(BLUEPRINT_PATH)) return []; // nao staged — pass
-
-  // CRLF normalize — Windows-safe regex match
-  const blueprint = fs
-    .readFileSync(BLUEPRINT_PATH, "utf8")
-    .replace(/\r\n/g, "\n");
-  const fmMatch = blueprint.match(/^---\n([\s\S]*?)\n---\n/);
-  if (!fmMatch) {
-    morre(`${BLUEPRINT_PATH}: frontmatter ausente — refusing.`);
-  }
-  const fm = fmMatch[1];
-
-  // Parse `immutable_sections:` — block list form (F4 YAML emit pattern)
-  let sections = [];
-  const blockMatch = fm.match(/^immutable_sections:\s*\n((?:\s+-\s.*\n?)+)/m);
-  if (blockMatch) {
-    sections = blockMatch[1]
-      .split("\n")
-      .map((line) => line.match(/^\s+-\s+(.*?)\s*$/))
-      .filter(Boolean)
-      .map((m) => m[1].replace(/^['"]|['"]$/g, ""));
-  } else {
-    // Inline fallback: `immutable_sections: [a, b]`
-    const inlineMatch = fm.match(/^immutable_sections:\s*\[(.*?)\]\s*$/m);
-    if (inlineMatch) {
-      sections = inlineMatch[1]
-        .split(",")
-        .map((s) => s.trim().replace(/^['"]|['"]$/g, ""))
-        .filter(Boolean);
-    }
+function conferirDoc(doc) {
+  const staged = blob("", doc);
+  if (staged === null)
+    morre(
+      `${doc}: documento declarado em immutable_docs ausente do indice — refusing.`,
+    );
+  const head = blob("HEAD", doc);
+  if (head === staged) return []; // intocado
+  if (head === null) {
+    const list = lockedList(staged) ?? [];
+    anchorsOf(list, staged, doc); // documento novo: a lista dele ja nasce valendo
+    return [];
   }
 
+  const sections = lockedList(head);
+  if (sections === null)
+    morre(`${doc}: frontmatter ausente em HEAD — refusing.`);
+  const stagedSections = lockedList(staged) ?? [];
+  anchorsOf(stagedSections, staged, doc); // item novo que nao trava nada nao entra
   if (sections.length === 0) return []; // No locked sections declared — pass
+  const anchors = anchorsOf(sections, head, doc);
 
-  // Extract section anchor prefix (e.g., "§A.3 Hierarquia" → "A.3")
-  const anchors = sections
-    .map((s) => {
-      const m = s.match(/^§?([A-Z](?:\.\d+)*)/);
-      return m ? m[1] : null;
-    })
-    .filter(Boolean);
+  const violations = [];
+  for (const s of sections)
+    if (!stagedSections.includes(s))
+      violations.push({
+        section: s,
+        line: "item tirado de immutable_sections",
+      });
 
-  // Build line→section map from file content (HEAD version, not staged blob).
-  // For each blueprint line, determine which section anchor (if any) it belongs to.
-  // A section starts at its header line and continues until the next header at same/higher level.
-  const blueprintLines = blueprint.split("\n");
-  const lineSection = new Array(blueprintLines.length + 1).fill(null); // 1-indexed
-  let curAnchor = null;
-  let curDepth = 0;
-  for (let i = 0; i < blueprintLines.length; i++) {
-    const line = blueprintLines[i];
-    const headerMatch = line.match(/^(#{1,4})\s+§?([A-Z](?:\.\d+)*)\b/);
-    if (headerMatch) {
-      const depth = headerMatch[1].length;
-      const newAnchor = headerMatch[2];
-      // If a new header is at depth equal to or shallower than the current section,
-      // the old section ends. If it's deeper, the old section continues (it's a subsection).
-      if (curAnchor === null || depth <= curDepth) {
-        curAnchor = newAnchor;
-        curDepth = depth;
-      } else {
-        // deeper subsection — keep parent section context but track subsection anchor too
-        curAnchor = newAnchor;
-        curDepth = depth;
-      }
-    }
-    lineSection[i + 1] = curAnchor; // 1-indexed
-  }
+  const before = lockedMap(head, anchors);
+  const after = lockedMap(staged, anchors);
+  const textBefore = sectionTexts(before);
+  const textAfter = sectionTexts(after);
+  for (const anchor of new Set([...textBefore.keys(), ...textAfter.keys()]))
+    if (textBefore.get(anchor) !== textAfter.get(anchor))
+      violations.push({
+        section: `§${anchor}`,
+        line: "o texto da secao mudou",
+      });
 
-  const isImmutable = (anchor) =>
-    anchor && anchors.some((a) => anchor === a || anchor.startsWith(a + "."));
-
-  // Parse diff hunks. For each +/- line, derive its file-side line number and
-  // look up which section it falls in via lineSection map.
-  const diff = execSync(`git diff --cached -- "${BLUEPRINT_PATH}"`, {
-    encoding: "utf8",
-  });
-  const diffLines = diff.split("\n");
-
+  const diff = gitOut([
+    "diff",
+    "--cached",
+    "-U0",
+    "--no-color",
+    "--no-ext-diff",
+    "--",
+    doc,
+  ]);
   let oldLine = 0;
   let newLine = 0;
-  const violations = [];
-
-  for (const line of diffLines) {
-    const hunkHeader = line.match(
-      /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/,
-    );
-    if (hunkHeader) {
-      oldLine = parseInt(hunkHeader[1], 10);
-      newLine = parseInt(hunkHeader[2], 10);
+  let inHunk = false;
+  for (const line of diff.split("\n")) {
+    const hunk = line.match(/^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/);
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      inHunk = true;
       continue;
     }
-    if (!oldLine && !newLine) continue;
-    if (line.startsWith("+++") || line.startsWith("---")) continue;
-
+    if (!inHunk || line.slice(1).trim() === "") {
+      // Linha em branco: conta a posicao, nao acusa (o texto da secao ja foi comparado).
+      if (inHunk && line.startsWith("-")) oldLine++;
+      else if (inHunk && line.startsWith("+")) newLine++;
+      continue;
+    }
     if (line.startsWith("+")) {
-      // added line — check section on NEW side (post-edit blob).
-      // Approximation: use HEAD's lineSection map (we already loaded HEAD blueprint above).
-      // For pre-commit on staged INSERT, the added line in NEW file is at newLine in NEW blob,
-      // which corresponds to between (oldLine-1) and (oldLine) in OLD blob. We probe lineSection
-      // at (oldLine - 1) since that's the line immediately preceding the insertion in HEAD.
-      const probeLine = Math.max(1, oldLine - 1);
-      const anchor = lineSection[probeLine];
-      if (isImmutable(anchor)) {
+      const anchor = after.map[newLine - 1];
+      if (anchor)
         violations.push({
           section: `§${anchor}`,
-          line: `+${line.slice(1, 100)} (near HEAD line ${probeLine})`,
+          line: `+${line.slice(1, 100)} (linha staged ${newLine})`,
         });
-      }
       newLine++;
     } else if (line.startsWith("-")) {
-      // removed line — exists at oldLine in HEAD
-      const anchor = lineSection[oldLine];
-      if (isImmutable(anchor)) {
+      const anchor = before.map[oldLine - 1];
+      if (anchor)
         violations.push({
           section: `§${anchor}`,
-          line: `-${line.slice(1, 100)} (HEAD line ${oldLine})`,
+          line: `-${line.slice(1, 100)} (linha de HEAD ${oldLine})`,
         });
-      }
       oldLine++;
-    } else if (line.startsWith(" ")) {
-      oldLine++;
-      newLine++;
     }
   }
 
-  return violations.map((v) => ({ ...v, doc: BLUEPRINT_PATH, sections }));
+  return violations.map((v) => ({ ...v, doc, sections }));
 }
+
+// Documento que a declaracao de `HEAD` protege nao sai da lista no commit que o muda.
+const DECLARATION = ".vega/declaracao.json";
+const declaredAtHead =
+  JSON.parse(blob("HEAD", DECLARATION) ?? "{}").immutable_docs ?? [];
+const dropped = declaredAtHead.filter((doc) => !IMMUTABLE_DOCS.includes(doc));
+if (dropped.length > 0)
+  morre(
+    `${dropped.join(", ")}: estava em immutable_docs de HEAD e saiu de ${arquivoDaDeclaracao} — refusing.`,
+  );
 
 const todas = IMMUTABLE_DOCS.flatMap((doc) => conferirDoc(doc));
 

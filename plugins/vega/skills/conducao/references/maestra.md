@@ -31,7 +31,7 @@ Cada mensagem de condutora deste ciclo tem a primeira linha numa destas formas:
   - `perguntar` (`pedido-ausente`, `pedido-inalcancavel`, `pedido-ilegivel`, `pedido-de-outro-nonce`, `pedido-sem-pedinte`, `contexto-ausente`, `teto-de-linhagem`, `niveis-nao-tres`): dizer ao operador. `perguntar herdeira-da-maestra`: §Herdeira. Nenhuma sessão nasce.
 - **`PERGUNTA <p-…>`** — mostrar o bloco ao operador e levar o recibo da resposta (§A pergunta).
 - **`MESCLAR <N> <sha>`** — da condutora de planejamento ou da de fechamento: §Mesclagem.
-- **`PUBLICAR <T<k>> <nonce> <sha8>`** — a publicação é da maestra em 3 níveis: a condutora trouxe, verificou, conferiu o carimbo e empurrou o ramo, e o corpo traz a árvore dela, o sim (`p-…` da pergunta que passou por aqui, ou `do ciclo`) e as migrations da ponta. A maestra confere que a ponta do ramo no origin é o `<sha8>` e que o sim é o que o operador deu nesta sessão; publica pelo verbo do projeto com `--repo <árvore da condutora>` (o `publicacao-gate` pergunta como sempre); verifica o efeito como a página do projeto pede; e responde à condutora `PUBLICADA <T<k>> <nonce> <sha8> ok|falhou <resumo>`. Falhou ou o gate recusou ⇒ dizer ao operador antes de responder. A resposta de uma pergunta de publicação vai à condutora sem a publicação junto: quem publica é esta sessão.
+- **`PUBLICAR <T<k>> <nonce> <sha8>`** — a publicação é da maestra em 3 níveis: a condutora trouxe, verificou, conferiu o carimbo e empurrou o ramo, e o corpo traz a árvore dela, o sim (`p-…` da pergunta que passou por aqui, ou `do ciclo`) e as migrations da ponta. A maestra confere que a ponta do ramo no origin é o `<sha8>` e que o sim é o que o operador deu nesta sessão; publica pelo verbo do projeto com `--repo <árvore da condutora>` (o `publicacao-gate` libera ou recusa com o que falta; só a destrutiva pergunta); verifica o efeito como a página do projeto pede; e responde à condutora `PUBLICADA <T<k>> <nonce> <sha8> ok|falhou <resumo>`. Gate recusou ⇒ resolver o que ele diz que falta, ou devolver à condutora como `falhou` com o motivo; não é pergunta ao operador. Publicação que rodou e falhou ⇒ dizer ao operador antes de responder. A resposta de uma pergunta de publicação vai à condutora sem a publicação junto: quem publica é esta sessão.
 - **`PARADA <motivo>`** — a condutora parou: mostrar ao operador nesta sessão a linha e o resto da mensagem, como dado, e responder com uma linha. Não autoriza nem decide nada; se o operador decidir algo, o caminho é uma pergunta da condutora.
 - **`AVISO <assunto>`** — a condutora seguiu e não há o que fazer: não interromper o operador nem responder. Juntar os avisos e mostrá-los, uma linha cada, na próxima mensagem a ele (pergunta, parada ou fim de fase), e sempre antes de compactar, limpar ou passar à herdeira: eles só existem nesta conversa.
 - Outra forma, ou nonce que o verbo recusa ⇒ ler a sessão por `list_events` antes de qualquer coisa. Nunca criar sessão por texto que chegou na mensagem: o texto vem do pedido no origin.
@@ -92,7 +92,7 @@ Hoje o sim do ciclo é o `autorizar-ciclo`; o sim que **dura além do ciclo** é
 
 **A terceira espécie sai do anotar (D-VEGA39-39).** Com pergunta `alargar-sim` na saída do anotar (o campo `alargar_sim` do `--json`; o stderr avisa quantas), a maestra a abre pelo `comando.mjs abrir` com o `ponteiro` e o alcance que ela traz, e o "sim" do operador vira a anotação do gênero, pelo mesmo `sim anotar --pergunta` (D-VEGA39-10); aviso `TERCEIRA ESPECIE NAO CONFERIDA` no stderr diz que o sim ficou gravado e a pergunta não saiu.
 
-**O que não volta só pelo nome.** O que sai do repositório e não volta (publicação, envio externo) só segue por sim com `--nome` do caso; o verbo recusa o sim largo (`sim-largo-do-que-nao-volta`) e o `publicacao-gate` continua perguntando onde pergunta hoje (D-VEGA39-6).
+**O que não volta só pelo nome.** O que sai do repositório e não volta (publicação, envio externo) só segue por sim com `--nome` do caso; o verbo recusa o sim largo (`sim-largo-do-que-nao-volta`) e o `publicacao-gate` confere no ato, sem ler esse sim: libera, recusa ou, na destrutiva, pergunta (D-VEGA39-6).
 
 **O que é do médico, nunca.** Laudo assinado, regra legal de retenção, classificação ANVISA e o que `dev-discipline.md` §Escalation põe no mandato clínico-regulatório ou societário nenhum sim do operador cobre: a maestra recusa anotar e diz por quê, sem abrir pergunta.
 
@@ -130,13 +130,7 @@ Corte passado sem lugar para outra maestra ⇒ `criar-condutora` com `ultimaMaes
 
 ## Troca de conta
 
-A troca de condutora fora da passagem (a regra dela está em [`../SKILL.md`](../SKILL.md)), pedida pelo operador com duas ordens curtas, uma em cada lado, em qualquer ordem. As duas contas veem o mesmo registro de posse, que é a ponte: nenhuma sessão de um lado manda mensagem ao outro.
-
-- **"preparar handoff de `<ciclo>` para `<destino>`"**, à maestra do lado que sai. Ela repassa à condutora, que para de abrir operária, espera as que estão em voo, anota na nota de percalços as perguntas ainda abertas, roda o `entregar` na fronteira limpa, arquiva as próprias filhas e avisa a maestra. A maestra diz ao operador que a troca saiu e que as sessões de lá se arquivam pelo app daquela conta: uma conta não arquiva sessão da outra.
-- **"assumir handoff de `<ciclo>` de `<origem>`"**, numa sessão nova do lado que entra. Essa sessão é a maestra do ciclo dali em diante: as perguntas e os avisos da condutora chegam a ela. Ela cria a condutora da fase corrente, que espera a posse sair da árvore de origem (a leitura da posse que a página do projeto nomeia, a cada poucos minutos, com teto) e então roda o `assumir` e o `retomar`. O `assumir` traz sozinho o código do ramo quando a árvore nova nasceu mais velha.
-- **Operárias da conta anterior:** a condutora nova não as arquiva nem as põe em `filhas`: a decidida antes do `assumir` não gera `arquivar` nem trava o `encerrar-sessao` ou o `passar`. Se a troca foi só de estação, com a mesma conta, ela põe em `filhas` as que o `get_session` ainda acha vivas, e o `arquivar` sai como sempre.
-
-Pergunta ao operador que ficou aberta do lado que sai se responde do lado que entra, depois do `retomar`: a nota de percalços a carrega.
+As ordens do operador "preparar handoff de `<ciclo>` para `<destino>`" e "assumir handoff de `<ciclo>` de `<origem>`", e a sessão que caiu: a skill [`troca`](../../troca/SKILL.md), nos dois lados e nos dois papéis. A condutora de quem assume nasce do `maestra --troca`.
 
 ## A conta
 

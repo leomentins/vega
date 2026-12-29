@@ -242,12 +242,12 @@ export function naoETexto(buf) {
   }
 }
 
-const PREFIXOS_SENSIVEIS = [[".agents", "ciclo"], [".agents", "estado"], [".serena", "memories"]];
+const PREFIXOS_SENSIVEIS = [[".agents", "ciclo"], [".agents", "estado"], [".agents", "archive"], [".serena", "memories"]];
 const SEGMENTOS_SENSIVEIS = new Set(["notes", "sensivel"]);
 
 /**
  * Lugar possível de dado de paciente (D-HN29-16, D-HN29-21): sob `.agents/ciclo/`,
- * `.agents/estado/`, `.serena/memories/`, ou com segmento de diretório `notes`/`sensivel` em
+ * `.agents/archive/` e o antigo `.agents/estado/`, `.serena/memories/`, ou com segmento de diretório `notes`/`sensivel` em
  * qualquer altura. Por segmento e sem caixa. Separado do `classifyPath` do gate de commit,
  * que não recusa `.agents/ciclo/` e cuja decisão não muda.
  */

@@ -2,7 +2,7 @@
 /**
  * hooks-do-motor.mjs — HN-29 T8.
  *
- * Os hooks do motor (`git-guard.js`, `lean-entry-check.js`, `auto-bump-updated.js`) moram
+ * Os hooks do motor (`git-guard.js`, `auto-bump-updated.js`) moram
  * NA ARVORE, em `.claude/skills/vega/motor/`. Vieram do pino `3a830a06` do plugin
  * `harness-core` 0.1.6 e mudam na fonte desde entao (HN-29 T12, T42). Este modulo e quem os lista, diz o caminho deles na arvore e
  * os executa — o papel que o resolvedor do pino tinha quando o codigo
@@ -20,7 +20,7 @@
  *
  * ## Por que TODA recusa sai `2`, e nunca `1` (ruling de Leo, 10/09/2026)
  *
- * Os tres hooks sao registrados como `PreToolUse`/`PostToolUse` em `.claude/settings.json`,
+ * Os hooks sao registrados como `PreToolUse`/`PostToolUse` em `.claude/settings.json`,
  * e o host Claude chama este arquivo direto, sem despachante que traduza codigo em veredito.
  * Nessa posicao **so `exit 2` bloqueia**; qualquer outro nao-zero e erro nao-bloqueante e a
  * ferramenta PROSSEGUE. Entao hook ausente, `MODULE_NOT_FOUND`, sinal, ou saida que nao
@@ -37,7 +37,6 @@ import { fileURLToPath } from "node:url";
 /** Hooks do motor, alcancados pelo canal dos quatro hosts (AC-HN38-7). */
 export const HOOKS_DO_NUCLEO = [
   "git-guard.js",
-  "lean-entry-check.js",
   "auto-bump-updated.js",
 ];
 

@@ -241,3 +241,95 @@ test("tentativa sem rebase segue trazida como hoje", (t) => {
   assert.equal(s2.modo, "cherry-pick", JSON.stringify(s2));
   assert.equal(s2.marcadorOriginal, undefined);
 });
+
+// Hotfix conducao-trazer-ascendencia (VEGA-45 T53, 27/12/2026): a operária refez a tentativa sobre a cópia e trouxe a
+// origin/main por merge. Os commits da main são mais antigos que o marcador refeito e saíam primeiro na lista por data.
+/** Main com um commit de data antiga, já no origin; a filha refaz a tentativa sobre a cópia, sem avisar ainda. */
+function ambienteComMain(t) {
+  const a = ambienteDaEntrega(t);
+  const raizDoRamo = a.f("rev-list", "--max-parents=0", "refs/remotes/origin/ciclo-teste");
+  const antigo = (dir, ...args) =>
+    execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_AUTHOR_DATE: "2026-01-02T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-02T00:00:00Z" } });
+  a.f("checkout", "-q", "--detach", raizDoRamo);
+  a.escrever(a.filha, { "da-main.txt": "main\n" });
+  a.f("add", "-A");
+  antigo(a.filha, "commit", "-q", "-m", "a main anda");
+  a.f("push", "-q", "origin", "HEAD:refs/heads/main");
+  a.f("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main");
+  a.andar("outra.txt");
+  a.empurrarCopia();
+  a.f("fetch", "-q", "origin", `+${a.ref}:refs/remotes/tentativa`, `+${a.copia}:refs/remotes/copia`);
+  const mesclarMain = () => a.f("merge", "-q", "--no-ff", "--no-edit", "-m", "Merge origin/main", "refs/remotes/origin/main");
+  const trabalhar = () => {
+    a.escrever(a.filha, { "feito.txt": "filha\n" });
+    a.f("add", "-A");
+    a.f("commit", "-q", "-m", `${CICLO_REAL}-F1/T1 — trabalho`);
+  };
+  /** A tentativa refeita sobre `base`, com o marcador de subject `subject` (o da própria tentativa por padrão). */
+  const refazer = ({ base = "refs/remotes/copia", subject = "Conducao: abrir T1 tentativa 1 nonce nonceT36" } = {}) => {
+    a.f("checkout", "-q", "--detach", base);
+    a.f("commit", "-q", "--allow-empty", "-m", subject);
+  };
+  const trazerT1 = () => trazer({ repo: a.maestra, ciclo: CICLO_REAL, task: "T1", tentativa: 1 });
+  return { ...a, mesclarMain, trabalhar, refazer, trazerT1, raizDoRamo };
+}
+
+test("tentativa refeita que trouxe a main por merge e trazida: o marcador se acha pela ascendencia, nao pela data", (t) => {
+  const a = ambienteComMain(t);
+  a.refazer();
+  const marcador = a.f("rev-parse", "HEAD");
+  a.mesclarMain();
+  a.trabalhar();
+  a.entregar();
+  const saida = a.trazerT1();
+  assert.equal(saida.modo, "fast-forward", JSON.stringify(saida));
+  assert.equal(saida.marcador, marcador);
+  assert.equal(a.g("rev-parse", "HEAD"), a.f("rev-parse", "HEAD"));
+  assert.equal(readFileSync(path.join(a.maestra, "da-main.txt"), "utf8"), "main\n");
+});
+
+test("com a main no meio, marcador de outra task, tentativa ou nonce segue recusado", (t) => {
+  for (const subject of ["Conducao: abrir T2 tentativa 1 nonce nonceT36", "Conducao: abrir T1 tentativa 2 nonce nonceT36", "Conducao: abrir T1 tentativa 1 nonce outro"]) {
+    const a = ambienteComMain(t);
+    a.refazer({ subject });
+    a.mesclarMain();
+    a.trabalhar();
+    a.entregar();
+    const saida = a.trazerT1();
+    assert.equal(saida.motivo, "ponta-nao-descende-do-marcador", `${subject}: ${JSON.stringify(saida)}`);
+  }
+});
+
+test("com a main no meio, ponta sem marcador e base que recua seguem recusadas", (t) => {
+  const sem = ambienteComMain(t);
+  sem.f("checkout", "-q", "--detach", "refs/remotes/copia");
+  sem.mesclarMain();
+  sem.trabalhar();
+  sem.entregar();
+  assert.equal(sem.trazerT1().motivo, "ponta-nao-descende-do-marcador");
+  // O marcador refeito sobre a raiz do ramo, antes da abertura da tentativa: a base recuou.
+  const recua = ambienteComMain(t);
+  recua.refazer({ base: recua.raizDoRamo });
+  recua.mesclarMain();
+  recua.trabalhar();
+  recua.entregar();
+  assert.equal(recua.trazerT1().motivo, "ponta-nao-descende-do-marcador");
+});
+
+test("marcador refeito nao abre a porta a commit de fora que nao esta na main", (t) => {
+  const a = ambienteComMain(t);
+  a.f("checkout", "-q", "--detach", a.raizDoRamo);
+  a.escrever(a.filha, { "de-fora.txt": "fora\n" });
+  a.f("add", "-A");
+  a.f("commit", "-q", "-m", "commit de fora");
+  const fora = a.f("rev-parse", "HEAD");
+  a.refazer();
+  a.mesclarMain();
+  a.f("merge", "-q", "--no-ff", "--no-edit", "-m", "Merge de fora", fora);
+  a.trabalhar();
+  a.entregar();
+  const saida = a.trazerT1();
+  assert.equal(saida.acao, "perguntar", JSON.stringify(saida));
+  assert.equal(saida.motivo, "faixa-fora-do-marcador");
+  assert.deepEqual(saida.fora, [fora]);
+});

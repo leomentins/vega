@@ -168,6 +168,7 @@
             "esforco": { "$ref": "#/$defs/token" },
             "modelos": { "$ref": "#/$defs/token" },
             "esforcos": { "$ref": "#/$defs/token" },
+            "foraDaCalibracao": { "$ref": "#/$defs/token" },
             "modeloServido": { "$ref": "#/$defs/token" },
             "modeloDoTurno": { "$ref": "#/$defs/token" },
             "esforcoServido": { "$ref": "#/$defs/token" },

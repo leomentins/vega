@@ -1,12 +1,13 @@
 "use strict";
 // despacho-guard — PreToolUse do corpo da fábrica. Recusa DUAS coisas (despacho sem modelo e modelo
-// abaixo do piso do perfil) e avisa TRÊS (gênero de coordenada fora da lista, sessão avulsa sem a linha
-// das coordenadas, sessão avulsa sem caminho de volta à mãe). Ferramentas: `Agent` (e o nome antigo
-// `Task`) e `mcp__claude-code-remote__create_session`.
+// abaixo do piso do perfil) e avisa UMA (sessão avulsa sem caminho de volta à mãe). Ferramentas: `Agent`
+// (e o nome antigo `Task`) e `mcp__claude-code-remote__create_session`.
 // nasceu: VEGA-40 T4 — a decisão do `despacho-tier-guard` da Sistoli (decisões 15a/16a/17a/18a do
 // operador, 13/11/2026) sobe ao corpo.
 // mudou: 25/12/2026, D1 = 1a do operador (hotfix `vega-despachos-h2`) — a cobrança de esforço e o modo
 // dela saem; esforço só se escreve quando se quer diferente do que a filha herda. Muda D-VEGA40-4, -8 e -10.
+// mudou: 26/12/2026 (hotfix `vega-travas-com-prova`) — o aviso das coordenadas e o modo dele saem: 1.929
+// avisos em 30 dias, e 441 de 600 sessões avisadas repetiram.
 // sai quando: o host recusar sozinho o despacho sem `model` e o modelo abaixo do piso do perfil.
 //
 // MODELO. O modelo sai da CLASSE DA TAREFA, nunca de quem despacha:
@@ -21,10 +22,6 @@
 // REPASSE (D-VEGA40-10). `create_session` avulsa cujo prompt não cita `@parent` recebe aviso. O texto da
 // condução (operária, condutora, fechamento, maestra, etapa) é isento, pela marca medida de cada um
 // (`MARCAS_DA_CONDUCAO`). `Agent` fica fora: o subagente devolve ao chamador no mesmo turno.
-//
-// COORDENADAS. Sessão avulsa leva a linha com dois campos, `estrago` e `o_que_toca`; valor de gênero fora da
-// lista avisa com os válidos, e espécie desconhecida vale pelo gênero. Agente com perfil e texto da condução
-// ficam fora.
 //
 // A ENTRADA NÃO SE REESCREVE (hotfix `despacho-sem-updatedinput`, 19/12/2026). O guard nunca devolve
 // `updatedInput`: o modelo em que o despachado nasce e o `despacho_id` vão a quem despacha, por
@@ -43,9 +40,8 @@
 // `lib/modo-do-guarda.js` (`shadow`); a linha vai ao log.
 //
 // MODOS. Do modelo: `hard` recusa (exit 2) · `off` desliga o hook inteiro · outro valor (`soft`, `shadow`)
-// loga `recusaria` e sai 0. Das coordenadas: `off` cala · outro valor avisa. Repasse e troca de modelo só
-// avisam, sem modo. A casca da Sistoli (`.claude/hooks/despacho-tier-guard.js`, só no Cursor) passa os
-// dois e o arquivo do log.
+// loga `recusaria` e sai 0. Repasse e troca de modelo só avisam, sem modo. A casca da Sistoli
+// (`.claude/hooks/despacho-tier-guard.js`, só no Cursor) passa o modo e o arquivo do log.
 //
 // FALHA ABERTA só em erro interno, stdin ilegível, tipo desconhecido e modelo de quem despacha
 // ilegível nos casos que dependem dele. Nunca crash. Este módulo é CJS e a regra é ESM: a regra
@@ -223,7 +219,7 @@ function tierDoModelo(modelo, tiers = TIERS_PADRAO) {
   return ESCADA[f] > ESCADA[fc] ? "acima do critico" : null;
 }
 
-/** Tier de executor de `.agents/decisao/executor-tier-policy.md` (Fable · Opus · Sonnet/Haiku). */
+/** Tier de executor de `.agents/decisions/executor-tier-policy.md` (Fable · Opus · Sonnet/Haiku). */
 function executorDoModelo(modelo) {
   const f = familia(modelo);
   if (f === "fable") return "Fable";
@@ -340,7 +336,7 @@ function linhaDeNascimento(modelo, tiers = TIERS_PADRAO, despachoId = null) {
   if (!tier || !exec) return null;
   return (
     `${MARCA} \`${modelo}\` — tier de despacho \`${tier}\` (host claude) · tier de executor ` +
-    `${exec} em \`.agents/decisao/executor-tier-policy.md\`.` +
+    `${exec} em \`.agents/decisions/executor-tier-policy.md\`.` +
     (despachoId ? ` Despacho \`${despachoId}\`.` : "") +
     " O prompt segue como foi escrito (o guard não o reescreve)."
   );
@@ -352,11 +348,6 @@ function linhaDeNascimento(modelo, tiers = TIERS_PADRAO, despachoId = null) {
  */
 const COORDENADAS_RE =
   /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Coordenadas:(?:\*\*)?[ \t]*(\S.*)$/m;
-
-function temCoordenadas(input) {
-  const p = input && typeof input === "object" ? input.prompt : null;
-  return typeof p === "string" && COORDENADAS_RE.test(p);
-}
 
 /** As coordenadas escritas no prompt, `{ estrago: "…", … }`, ou `null` sem a linha. */
 function coordenadasDoPrompt(input) {
@@ -395,35 +386,6 @@ async function lerCoordenadasDaMao(escritas, especies) {
     else motivos.push(r.motivo);
   }
   return { coordenadas, motivos };
-}
-
-/**
- * Aviso das coordenadas do despacho à mão: sessão sem a linha, ou gênero fora da lista (o motivo traz os
- * válidos). `null` para agente com perfil, texto da condução e subagente sem a linha.
- */
-async function avisoDeCoordenadas({ ferramenta: bruta, input, temPerfil, especies }) {
-  const ferramenta = normalizar(bruta);
-  if (ferramenta !== FERRAMENTA_AGENT && ferramenta !== FERRAMENTA_SESSAO)
-    return null;
-  if (temPerfil || papelDaConducao(input && input.prompt)) return null;
-  if (!temCoordenadas(input))
-    return ferramenta === FERRAMENTA_SESSAO
-      ? {
-          motivo: "sem-coordenadas",
-          texto:
-            "DESPACHO-COORDENADAS aviso — falta a linha `Coordenadas: estrago=<gênero> · o_que_toca=<gênero>`.",
-        }
-      : null;
-  const { motivos } = await lerCoordenadasDaMao(
-    coordenadasDoPrompt(input) || {},
-    especies,
-  );
-  return motivos.length
-    ? {
-        motivo: "coordenada-invalida",
-        texto: `DESPACHO-COORDENADAS aviso — ${motivos.join("; ")}.`,
-      }
-    : null;
 }
 
 // ── leitura (impura) ──────────────────────────────────────────────────────────────────────────
@@ -626,7 +588,7 @@ function modoDoAdaptador(nome, raiz, env) {
   }
 }
 
-/** Os dois modos: os que a casca passou, senão os do adaptador, senão os padrões. */
+/** O modo do modelo: o que a casca passou, senão o do adaptador, senão `shadow`. */
 function resolverModos(recebidos, raiz, env, declarado) {
   const r = recebidos || {};
   const lido = (nome) =>
@@ -636,12 +598,7 @@ function resolverModos(recebidos, raiz, env, declarado) {
     const m = lido("despacho-tier-guard");
     modelo = (m && m.valor) || "shadow";
   }
-  let coordenadas = r.coordenadas;
-  if (!coordenadas) {
-    const m = lido("despacho-coordenadas");
-    coordenadas = m && m.valor === "off" ? "off" : "advisory";
-  }
-  return { modelo, coordenadas };
+  return { modelo };
 }
 
 function gravar(arquivo, evento) {
@@ -659,7 +616,7 @@ function gravar(arquivo, evento) {
 /**
  * Corre o guard sobre o payload cru. Devolve `{ code, stdout, stderr }`.
  * opcoes: `env` · `raiz` (do projeto; padrão `CLAUDE_PROJECT_DIR` ou cwd) · `modos`
- * (`{ modelo, coordenadas }`, da casca) · `arquivoDoLog` · `tiers` (da casca).
+ * (`{ modelo }`, da casca) · `arquivoDoLog` · `tiers` (da casca).
  */
 async function executar(bruto, opcoes = {}) {
   const env = opcoes.env || process.env;
@@ -802,29 +759,6 @@ async function executar(bruto, opcoes = {}) {
     texto(input.model) && !ehInherit(input.model)
       ? null
       : linhaDeNascimento(nasce, tiers, despachoId);
-  const avisoCoord =
-    modos.coordenadas === "off"
-      ? null
-      : await avisoDeCoordenadas({
-          ferramenta,
-          input,
-          temPerfil:
-            ferramenta === FERRAMENTA_AGENT &&
-            frontmatterModelo !== SEM_PERFIL,
-          especies: projeto.despacho && projeto.despacho.especies,
-        }).catch((e) => {
-          // aviso que não se calcula não pode virar recusa por erro interno
-          log({ acao: "coordenadas-ilegiveis", erro: String((e && e.message) || e).slice(0, 300) });
-          return null;
-        });
-  if (avisoCoord)
-    log({
-      acao: "avisou",
-      motivo: avisoCoord.motivo,
-      modo: "advisory",
-      ferramenta,
-      tipo,
-    });
   // A pergunta da troca de modelo (calibração no topo do esforço, D-VEGA40-14) não se perde no despacho:
   // o guard a avisa a quem despacha, que a abre pelo `pergunta/comando.mjs abrir`. Só avisa; nunca recusa.
   let avisoModelo = null;
@@ -846,7 +780,6 @@ async function executar(bruto, opcoes = {}) {
   }
   const contexto = [
     avisoRepasse,
-    avisoCoord && avisoCoord.texto,
     avisoModelo,
     notaDeNascimento,
   ]
@@ -1028,10 +961,8 @@ module.exports = {
   ultimoModelo,
   modeloDeQuemDespacha,
   mensagem,
-  temCoordenadas,
   coordenadasDoPrompt,
   tentativaDoPrompt,
-  avisoDeCoordenadas,
   parDaRegra,
   executar,
   rodarComoHook,

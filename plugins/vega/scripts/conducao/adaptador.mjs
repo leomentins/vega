@@ -1015,7 +1015,9 @@ function carregarCodigo(caminho) {
 /**
  * Export nomeada `despachoDoProjeto` (VEGA-40 T2): `{ tipoPorClasse, escadaDoHost(host), especies?,
  * hostDaConducao? }` (`hostDaConducao`, VEGA-40 T5: o host que serve as sessões que a condução cria),
- * o próprio do projeto que a regra de despacho do corpo lê; ausente vale `null` (a condução cria
+ * `regraDaTask?({ ciclo, id, marcas, rito }) → { nome, tier, esforco, gatilho?, preparar? } | null` (o par de
+ * partida próprio de uma task, fora da calibração da classe; `gatilho` é o motivo de `FALHA` que sobe ao
+ * `critico`; `preparar` é o comando que a condução roda antes de criar a sessão), o próprio do projeto que a regra de despacho do corpo lê; ausente vale `null` (a condução cria
  * sessão com o modelo do tier ou da fase, sem esforço); forma errada recusa.
  */
 function despachoDoModulo(bruto, onde) {
@@ -1025,6 +1027,7 @@ function despachoDoModulo(bruto, onde) {
   objeto(o.tipoPorClasse, `${onde}.despachoDoProjeto.tipoPorClasse`);
   if (o.hostDaConducao !== undefined && (typeof o.hostDaConducao !== "string" || !o.hostDaConducao.trim()))
     throw new ErroAdaptador(`${onde}.despachoDoProjeto.hostDaConducao: esperado texto`);
+  if (o.regraDaTask !== undefined) funcao(o.regraDaTask, `${onde}.despachoDoProjeto.regraDaTask`);
   return o;
 }
 

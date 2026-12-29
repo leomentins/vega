@@ -120,14 +120,26 @@ function lerCoordenadas(coordenadas, especies) {
  * → `{ esforco, motivo } | null`, lida das linhas medidas (`calibracao.mjs`, sem estado). Vale antes da semente,
  * só quando a classe da tarefa dá o tipo (um `tipo` declarado tem semente própria) e o esforço é um degrau da
  * escada do host; a tentativa sobe a partir dele.
+ *
+ * Regra própria da task (`daTask`, só do executor): o adaptador pode dar a uma task o par de partida dela,
+ * `{ nome, tier, esforco }`. Vale no lugar do tier do estrago e do esforço da classe, e a calibração da classe
+ * não a move; a escada por tentativa segue por cima. `noTopo` (o gatilho escrito do adaptador disparou) põe a
+ * tentativa no `critico` já, sem somar o degrau da 2ª.
+ * @param {{ nome: string, tier: string, esforco: string, noTopo?: boolean }|null} [p.daTask]
  * @returns {{ tier: string, modelo: string, esforco: string|null, motivo: string, pergunta?: object }}
  */
-export function regraDoDespacho({ papel, coordenadas, tentativa = 1, host, adaptador, faseFalhou = false, tipo } = {}) {
+export function regraDoDespacho({ papel, coordenadas, tentativa = 1, host, adaptador, faseFalhou = false, tipo, daTask = null } = {}) {
   if (!PAPEIS.includes(papel)) throw new Error(`regraDoDespacho: papel inexistente ${JSON.stringify(papel)} (valem: ${PAPEIS.join(", ")})`);
   if (!adaptador || typeof adaptador.escadaDoHost !== "function") throw new Error("regraDoDespacho: adaptador sem escadaDoHost(host)");
   if (!Number.isInteger(tentativa) || tentativa < 1) throw new Error(`regraDoDespacho: tentativa inválida ${JSON.stringify(tentativa)}`);
   if (tentativa > MAX_TENTATIVA) throw new Error(`regraDoDespacho: tentativa ${tentativa} não existe; a parada sai na terceira falha`);
   if (tipo !== undefined && !Object.hasOwn(ESFORCO_DO_TIPO, tipo)) throw new Error(`regraDoDespacho: tipo de trabalho inexistente ${JSON.stringify(tipo)}`);
+
+  if (daTask) {
+    if (papel !== "executor") throw new Error("regraDoDespacho: a regra própria da task só vale para o executor");
+    if (!TIERS.includes(daTask.tier)) throw new Error(`regraDoDespacho: regra própria com tier inexistente ${JSON.stringify(daTask.tier)}`);
+    if (!NIVEIS.includes(daTask.esforco)) throw new Error(`regraDoDespacho: regra própria com esforço inexistente ${JSON.stringify(daTask.esforco)}`);
+  }
 
   const coord = lerCoordenadas(coordenadas, adaptador.especies);
   const ehDeTarefa = papel === "executor" || papel === "subagente" || papel === "estagio";
@@ -141,6 +153,9 @@ export function regraDoDespacho({ papel, coordenadas, tentativa = 1, host, adapt
   } else if (papel === "condutora") {
     tier = faseFalhou ? "critico" : "parecer";
     motivos.push(faseFalhou ? "condutora com a fase falhada na conferência sobe ao critico (D-VEGA40-6)" : "condutora nasce no parecer (D-VEGA40-6)");
+  } else if (daTask) {
+    tier = daTask.noTopo ? "critico" : daTask.tier;
+    motivos.push(daTask.noTopo ? `regra própria ${daTask.nome}: o gatilho dela põe a tentativa no critico` : `regra própria ${daTask.nome}: nasce no ${tier}`);
   } else if (ESTRAGO_QUE_SOBE.includes(coord.estrago)) {
     tier = "critico";
     motivos.push(`${papel} com estrago ${coord.estrago} nasce no critico (D-VEGA40-5)`);
@@ -155,13 +170,14 @@ export function regraDoDespacho({ papel, coordenadas, tentativa = 1, host, adapt
   const tipoFinal = tipo ?? tipoDaClasse ?? TIPO_DO_PAPEL[papel];
   if (!Object.hasOwn(ESFORCO_DO_TIPO, tipoFinal)) throw new Error(`regraDoDespacho: tipo de trabalho inexistente ${JSON.stringify(tipoFinal)} (da ${tipoDaClasse ? `classe ${classe}` : `papel ${papel}`})`);
   const origemDoTipo = tipo ? "declarado" : tipoDaClasse ? `classe ${classe}` : `papel ${papel}`;
-  motivos.push(`tipo ${tipoFinal} (${origemDoTipo}): esforço de partida ${ESFORCO_DO_TIPO[tipoFinal]} (D-VEGA40-8)`);
+  const semente = daTask ? daTask.esforco : ESFORCO_DO_TIPO[tipoFinal];
+  motivos.push(daTask ? `esforço de partida ${semente} da regra própria, sem a calibração da classe` : `tipo ${tipoFinal} (${origemDoTipo}): esforço de partida ${semente} (D-VEGA40-8)`);
 
   const mapa = adaptador.escadaDoHost(host);
   const daConta = hostEscolheOModelo(mapa);
 
   let degraus = 0;
-  if (papel === "executor" && tentativa === 2) {
+  if (papel === "executor" && tentativa === 2 && !daTask?.noTopo) {
     degraus = 1;
     motivos.push("tentativa 2: um degrau de esforço no mesmo modelo");
   } else if (papel === "executor" && tentativa === 3) {
@@ -190,8 +206,8 @@ export function regraDoDespacho({ papel, coordenadas, tentativa = 1, host, adapt
   if (!escada.length) {
     motivos.push(`o host ${host} não oferece esforço em ${nomeDoModelo}${celula.effort_fonte ? `: ${celula.effort_fonte}` : ""}`);
   } else {
-    let nivelDePartida = ESFORCO_DO_TIPO[tipoFinal];
-    if (classe && tipo === undefined && typeof adaptador.calibracao === "function") {
+    let nivelDePartida = semente;
+    if (!daTask && classe && tipo === undefined && typeof adaptador.calibracao === "function") {
       const c = adaptador.calibracao({ classe, tier, modelo, host, escada, semente: nivelDePartida });
       // A regra é síncrona: calibração assíncrona seria descartada calada.
       if (c && typeof c.then === "function") throw new Error("regraDoDespacho: adaptador.calibracao devolveu promessa; a regra é síncrona (leia as linhas medidas antes)");

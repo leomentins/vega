@@ -144,6 +144,21 @@ function classeDaCoordenada(oQueToca) {
 }
 
 /**
+ * As tasks que abriram com regra própria (`regraDaTask` do adaptador): o `abrir` as grava no log em
+ * `foraDaCalibracao` (`T15+T16`). O par delas não veio da classe, então o desfecho não mede a classe.
+ * @returns {Set<string>} `<ciclo>\u0000<task>`
+ */
+export function tasksForaDaCalibracao(logsPorCiclo) {
+  const fora = new Set();
+  for (const [ciclo, linhas] of Object.entries(logsPorCiclo ?? {}))
+    for (const l of linhas ?? []) {
+      const v = l?.linha === "evento" ? l.atributos?.foraDaCalibracao : null;
+      if (typeof v === "string") for (const task of v.split("+")) if (task) fora.add(`${ciclo}\u0000${task}`);
+    }
+  return fora;
+}
+
+/**
  * As entregas medidas: uma por task com desfecho, na ordem do primeiro despacho. O modelo, o host e
  * a classe são os da PRIMEIRA tentativa (é dela que o desfecho fala).
  * @param {object[]} linhas as linhas por despacho (corpo ou colunas do banco)
@@ -153,6 +168,7 @@ function classeDaCoordenada(oQueToca) {
  * @returns {{ classe: string, host: string, modelo: string, deuCerto: boolean, ciclo: string, task: string, quando: string|null }[]}
  */
 export function entregasMedidas(linhas, desfechos = {}, { logsPorCiclo = null } = {}) {
+  const fora = tasksForaDaCalibracao(logsPorCiclo);
   const ligacao = logsPorCiclo ? ligacaoPorNonce(logsPorCiclo) : {};
   const brutas = (linhas ?? [])
     .filter((l) => l && typeof l === "object")
@@ -178,6 +194,7 @@ export function entregasMedidas(linhas, desfechos = {}, { logsPorCiclo = null } 
   });
   const entregas = [];
   for (const { n, quando, ordem } of porTask.values()) {
+    if (fora.has(`${n.ciclo}\u0000${n.task}`)) continue;
     const d = desfechos?.[n.ciclo]?.[n.task];
     const classe = classeDaCoordenada(n.coordenadas?.o_que_toca);
     // O modelo PEDIDO (o alias do mapa, como a regra pergunta); o servido só quando o host fica com o pedido.

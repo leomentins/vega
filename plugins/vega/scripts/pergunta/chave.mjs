@@ -5,8 +5,7 @@
  * A chave escondida (`<!-- decisao Dk = <ciclo>/<fase>/<task>/<código> · origem <papel> -->`, regra 5
  * do contrato de formato) saía `-/-/-/N · origem avulsa` em 66% das chaves medidas de 16 a 23/11:
  * quem abre a pergunta quase nunca a passava. Aqui mora a dedução pelo ramo, que o `comando.mjs
- * abrir` usa para completar a chave e o gancho `pergunta-sem-registro.mjs` usa para saber se o
- * turno estava dentro de um ciclo conhecido. Sem dependência além do `git`: o gancho Stop a importa.
+ * abrir` usa para completar a chave. Sem dependência além do `git`.
  */
 import { spawnSync } from "node:child_process";
 

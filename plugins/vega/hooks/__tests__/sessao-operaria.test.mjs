@@ -1,5 +1,5 @@
 // Testes de `lib/sessao-operaria.js` — a regra única que separa a operária da maestra quando as
-// duas rodam como o mesmo usuário (decisao/filha-herdeira-da-maestra). Os dois hooks que a usam
+// duas rodam como o mesmo usuário (decisions/filha-herdeira-da-maestra). Os dois hooks que a usam
 // têm suíte própria; aqui fica o que é só da leitura: o pedido de nascimento decide, a leitura para
 // nele, atravessa borda de bloco e caractere multibyte, e falha fechada vira "não é operária".
 //

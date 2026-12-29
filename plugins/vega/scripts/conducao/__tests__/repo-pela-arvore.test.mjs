@@ -298,6 +298,47 @@ test("3 níveis: sem banda nem lane na árvore da maestra, o adotar vai sem flag
   assert.doesNotMatch(r.texto, /lane transferir/);
 });
 
+test("maestra --troca: a condutora entra pelo assumir, nunca por adotar com tomar-posse", (t) => {
+  const { args } = comMaestra(t);
+  const sem = maestra(args);
+  const r = maestra({ ...args, troca: true });
+  assert.equal(r.acao, "criar-condutora");
+  assert.match(r.texto, new RegExp(`a\\. troca\\.mjs assumir --ciclo ${CICLO} `));
+  assert.doesNotMatch(r.texto, /b\. |lane transferir|tomar-posse --ciclo/);
+  assert.ok(r.texto.indexOf("troca.mjs assumir") < r.texto.indexOf("Pré-voo"));
+  // Sem a flag, o ciclo já autorizado diz que o texto de primeira não faz a troca; com ela, nada a avisar.
+  assert.match(sem.avisoDaTroca, /--troca/);
+  assert.equal(r.avisoDaTroca, undefined);
+  assert.throws(() => maestra({ ...args, troca: true, nonce: "0123456789abcdef" }), /--troca .* não vai com --nonce/);
+  // A quebra da posse só entra no texto com a fala do operador, e só na troca.
+  assert.doesNotMatch(r.texto, /assumir --ciclo \S+ --forcar/);
+  const forcada = maestra({ ...args, troca: true, forcarComSim: "pode forçar" });
+  assert.match(forcada.texto, new RegExp(`assumir --ciclo ${CICLO} --forcar .*"pode forçar"`));
+  assert.doesNotMatch(forcada.texto, /nunca --forcar/);
+  assert.throws(() => maestra({ ...args, troca: true, forcarComSim: " " }), /texto do operador/);
+  assert.throws(() => maestra({ ...args, forcarComSim: "pode" }), /só vai com --troca/);
+  assert.throws(() => maestra({ ...args, troca: true, forcarComSim: "--ciclo" }), /texto do operador/);
+});
+
+test("maestra --troca: o ramo local velho não decide a fase; vale a ponta do origin", (t) => {
+  const { arvore, args, g } = comMaestra(t);
+  const velha = g("rev-parse", "HEAD");
+  g("commit", "-q", "--allow-empty", "-m", "Conducao: F1 sessao encerrada", "-m", "Conducao-Encerrada: F1\nConducao-Depois: passar");
+  g("push", "-q", "origin", `HEAD:refs/heads/${RAMO}`);
+  g("switch", "-q", "--detach", velha);
+  g("update-ref", `refs/heads/${RAMO}`, velha);
+  const r = maestra({ ...args, troca: true });
+  assert.equal(r.acao, "criar-condutora", JSON.stringify(r));
+  assert.notEqual(r.fase, "F1", "a F1 está encerrada na ponta do origin");
+  assert.equal(r.avisoDaPonta, undefined);
+  assert.equal(g("rev-parse", `refs/heads/${RAMO}`), velha, "o ramo local não se mexe");
+  // Origin mudo: a local, com aviso.
+  g("remote", "set-url", "origin", path.join(arvore, "nao-existe.git"));
+  const mudo = maestra({ ...args, troca: true });
+  assert.equal(mudo.fase, "F1");
+  assert.match(mudo.avisoDaPonta, /o origin não respondeu/);
+});
+
 test("3 níveis: árvore da maestra suja, ramo em outra árvore ou posse na maestra: pergunta, sem soltar", (t) => {
   const { arvore, condutora, args, ramoEm } = comMaestra(t);
   writeFileSync(path.join(arvore, "sujo.txt"), "x\n");

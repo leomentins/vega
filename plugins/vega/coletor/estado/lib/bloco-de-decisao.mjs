@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // .claude/scripts/estado/lib/bloco-de-decisao.mjs
 // Hotfix coleta-decisoes-do-operador (28/10/2026) — le um bloco de decisao no formato de
-// [[decisao/leo-gate-output-format]] e pareia com a resposta do operador. Puro: sem banco, sem
+// [[decisions/leo-gate-output-format]] e pareia com a resposta do operador. Puro: sem banco, sem
 // arquivo, sem import: vai com o extrator de conversas para o plugin (`.vega/lista-corpo.txt`). Quem usa: o
 // hook `decisao-do-operador.mjs` (ao vivo) e `decisoes/extrair-conversas.mjs` (a chave e a tabela de opcoes).
 //
@@ -93,7 +93,7 @@ export function segmentosDaChave(resto) {
   return { origem, coordenadas: Object.keys(coordenadas).length ? coordenadas : null, desconhecidos };
 }
 
-// Formato final (contrato `decisao/output-format`, proposta #586): `<ciclo>/<fase>/<task>/<codigo>`,
+// Formato final (contrato `decisions/output-format`, proposta #586): `<ciclo>/<fase>/<task>/<codigo>`,
 // quatro posicoes fixas com `-` na vazia; `origem` de vocabulario fechado. Chave fora da forma e
 // origem fora do vocabulario ainda gravam (a chave crua), marcadas `forma: "livre"` — nao se perdem.
 export const ORIGENS_DA_CHAVE = Object.freeze(["maestra", "condutora", "filha", "neta", "hotfix", "docs", "shaping", "planejamento", "fechamento", "avulsa"]);

@@ -95,7 +95,6 @@ test("a trava recusa a ferramenta proibida com o gancho bom e com o gancho quebr
   assert.match(ok.stdout, /"permissionDecision":"allow"/);
 });
 
-const AVISOS = new Set(["licao-guard.js", "route-orphan-check.js", "read-reuse-advisor.js"]);
 // Sem o campo: os de `soft`/`shadow` e os que dividem grupo com eles e nunca levaram o campo.
 const SEM_PROMOCAO = new Set(["serena-hooks", "gap1-mgmt-api-sql-guard.js", "gap2-ef-deploy-auth-guard.js", "gap3-sql-guard-dml-extension.js", "conducao-nonce-guard.js"]);
 
@@ -106,7 +105,7 @@ function faltasDoOnFailure(grupos) {
     if (g.onFailure !== undefined) faltas.push(`campo no grupo ${g.matcher}, que o host ignora`);
     for (const h of g.hooks) {
       const nome = h.command.includes("serena-hooks") ? "serena-hooks" : nomeDoGancho(h);
-      const solto = AVISOS.has(nome) || SEM_PROMOCAO.has(nome);
+      const solto = SEM_PROMOCAO.has(nome);
       const esperado = solto ? undefined : "block";
       if (h.onFailure !== esperado) faltas.push(`${nome}: onFailure ${h.onFailure}, esperado ${esperado}`);
     }
@@ -127,18 +126,18 @@ test("o onFailure de trava está no gancho, que é onde o host lê", { skip: for
   assert.equal(faltasDoOnFailure([soNoGrupo]).length, 2);
 });
 
-const SERENA = path.join(REPO, ".claude", "hooks", "frontmatter-guard-serena.js");
+const MEMORIA = path.join(REPO, ".claude", "hooks", "frontmatter-guard-memory.js");
 
-/** O guard da serena sobre um Write, com `raiz` como árvore de trabalho. */
-function rodarSerena(script, raiz, arquivo, content) {
+/** O guard da automemória sobre um Write, com `raiz` como árvore de trabalho. */
+function rodarMemoria(script, raiz, arquivo, content) {
   const env = { ...process.env, CWD_OVERRIDE: raiz };
   const entrada = { tool_name: "Write", tool_input: { file_path: arquivo, content } };
   return spawnSync(process.execPath, [script], { cwd: raiz, input: JSON.stringify(entrada), encoding: "utf8", env });
 }
 
-test("as três travas que faltavam levam o campo e a da serena não recusa em árvore sem dependências", { skip: fora }, () => {
+test("as três travas que faltavam levam o campo e a da automemória não recusa em árvore sem dependências", { skip: fora }, () => {
   const ganchos = lerJson(SETTINGS).hooks.PreToolUse.flatMap((g) => g.hooks);
-  for (const nome of ["sql-guard.js", "sql-teto-horario.js", "frontmatter-guard-serena.js"]) {
+  for (const nome of ["sql-guard.js", "sql-teto-horario.js", "frontmatter-guard-memory.js"]) {
     const h = ganchos.find((x) => x.command.includes(`/.claude/hooks/${nome}`));
     assert.equal(h?.onFailure, "block", nome);
   }
@@ -146,26 +145,27 @@ test("as três travas que faltavam levam o campo e a da serena não recusa em á
   // Árvore sem `node_modules`: só o guard e o que ele importa por caminho, fora do repositório.
   const nua = pastaTemporaria("aceitacao-sem-deps-");
   mkdirSync(path.join(nua, ".claude", "hooks", "lib"), { recursive: true });
-  for (const arq of ["frontmatter-guard-serena.js", path.join("lib", "read-mode-file.js")]) cpSync(path.join(REPO, ".claude", "hooks", arq), path.join(nua, ".claude", "hooks", arq));
-  const copia = path.join(nua, ".claude", "hooks", "frontmatter-guard-serena.js");
-  const memoria = rodarSerena(copia, nua, path.join(nua, ".serena", "memories", "x.md"), "sem frontmatter");
+  for (const arq of ["frontmatter-guard-memory.js", path.join("lib", "read-mode-file.js")]) cpSync(path.join(REPO, ".claude", "hooks", arq), path.join(nua, ".claude", "hooks", arq));
+  const copia = path.join(nua, ".claude", "hooks", "frontmatter-guard-memory.js");
+  const nota = (base) => path.join(base, ".claude", "projects", "proj", "memory", "x.md");
+  const memoria = rodarMemoria(copia, nua, nota(nua), "sem frontmatter");
   assert.equal(memoria.status, 0, memoria.stderr);
   assert.match(JSON.parse(memoria.stdout).systemMessage, /gray-matter não carregou/);
-  const alheio = rodarSerena(copia, nua, path.join(nua, "x.txt"), "a");
+  const alheio = rodarMemoria(copia, nua, path.join(nua, "x.txt"), "a");
   assert.equal(alheio.status, 0, alheio.stderr);
   assert.equal(alheio.stdout, "", "fora do escopo, nem aviso");
 
   // Com as dependências, o guard do repositório segue conferindo.
-  const raiz = pastaTemporaria("aceitacao-serena-");
+  const raiz = pastaTemporaria("aceitacao-memoria-");
   mkdirSync(path.join(raiz, ".claude", "state"), { recursive: true });
-  for (const modo of ["frontmatter-guard-serena-mode", "ajv-validator-mode"]) writeFileSync(path.join(raiz, ".claude", "state", modo), "hard\n");
-  cpSync(path.join(REPO, ".claude", "state", "memory-shard-schema.json"), path.join(raiz, ".claude", "state", "memory-shard-schema.json"));
-  const alvo = path.join(raiz, ".serena", "memories", "x.md");
-  const valida = "---\nid: memoria/pattern/x\ntype: memoria\nsubtype: pattern\nslug: x\ncreated: 2026-12-23\nupdated: 2026-12-23\nstatus: vigente\n---\ncorpo\n";
-  const boa = rodarSerena(SERENA, raiz, alvo, valida);
+  writeFileSync(path.join(raiz, ".claude", "state", "ajv-validator-mode"), "hard\n");
+  cpSync(path.join(REPO, ".claude", "state", "memory-shard-automemory-schema.json"), path.join(raiz, ".claude", "state", "memory-shard-automemory-schema.json"));
+  const alvo = nota(raiz);
+  const valida = '---\nname: "x"\ndescription: "x"\nmetadata:\n  node_type: memory\n  type: feedback\n  status: vigente\n  verified: "2026-12-23"\n---\ncorpo\n';
+  const boa = rodarMemoria(MEMORIA, raiz, alvo, valida);
   assert.equal(boa.status, 0, boa.stderr);
   assert.equal(boa.stdout, "");
-  assert.equal(rodarSerena(SERENA, raiz, alvo, "sem frontmatter").status, 2);
+  assert.equal(rodarMemoria(MEMORIA, raiz, alvo, "sem frontmatter").status, 2);
 });
 
 /** Preload que faz o guarda lançar dentro de `corpo` (`at <corpo> `), só nesse quadro da pilha. */

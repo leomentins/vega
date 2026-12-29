@@ -1,10 +1,10 @@
 # Janela de contexto
 
-Toda sessão da condução corta o contexto antes de degradar, e corta numa fronteira limpa. O teto é onde a sessão já deveria ter cortado, nunca onde ela começa a pensar no corte: os avisos chegam antes, em faixas. **Abaixo da última faixa (400k numa janela de 1M) não se corta por janela.** No papel com autocompact registrado, a compactação automática é o corte (§Autocompact). Nos outros, a partir dela a sessão avalia o corte limpo: procura a próxima fronteira limpa e corta nela.
+Toda sessão da condução corta o contexto antes de degradar, e corta numa fronteira limpa. O teto é onde a sessão já deveria ter cortado, nunca onde ela começa a pensar no corte: o aviso chega antes, na última faixa. **Abaixo da última faixa (400k numa janela de 1M) não se corta por janela.** No papel com autocompact registrado, a compactação automática é o corte (§Autocompact). Nos outros, a partir dela a sessão avalia o corte limpo: procura a próxima fronteira limpa e corta nela.
 
 ## Faixas e teto
 
-| Janela | Faixas de aviso | Avalia o corte a partir de | Teto |
+| Janela | Faixas | Avisa e avalia o corte a partir de | Teto |
 | --- | --- | --- | --- |
 | 1M | 250k · 300k · 400k | 400k | 500k |
 | 200k | 50k · 60k · 80k (proporcional) | 80k | 100k |
@@ -15,15 +15,15 @@ Os números são do projeto, num arquivo só (na Sistoli, `.claude/state/janela-
 
 ## O sensor
 
-Um hook do projeto lê, no transcript da própria sessão, o uso da última resposta do modelo (entrada + cache lido + cache criado) e avisa **uma vez por faixa**, por `additionalContext`. Abaixo da primeira faixa, silêncio. Nunca bloqueia; transcript ausente ou ilegível sai calado. O contexto que desce (compactação) rearma as faixas que ficaram acima dele.
+Um hook do projeto lê, no transcript da própria sessão, o uso da última resposta do modelo (entrada + cache lido + cache criado) e avisa **uma vez na última faixa e uma no teto**, por `additionalContext`. Abaixo da última faixa, silêncio: o aviso que só dizia "seguir" saiu em 26/12/2026. As faixas de baixo servem à classificação pedida pelo CLI. Nunca bloqueia; transcript ausente ou ilegível sai calado. O contexto que desce (compactação) rearma as faixas que ficaram acima dele.
 
 O aviso traz: janela atual e faixa, papel, crescimento por unidade fechada e por chamada, a projeção de onde a unidade atual fecha e quantas cabem até o teto, e o corte do papel.
 
 ## Autocompact da maestra de 3 níveis e da condutora
 
-**Condutora:** com `papeis.condutora.experimentoAutocompact` vigente, vale o mesmo aviso neutro, e ela não passa o comando à herdeira por causa da janela, nem abaixo nem acima do `teto`; a passagem no fim da fase não muda. O registro é do papel: alcança também a de shaping e a de planejamento.
+**Condutora:** com `papeis.condutora.experimentoAutocompact` vigente, o sensor não a avisa, e ela não passa o comando à herdeira por causa da janela, nem abaixo nem acima do `teto`; a passagem no fim da fase não muda. O registro é do papel: alcança também a de shaping e a de planejamento.
 
-**Maestra:** enquanto `papeis.maestra.experimentoAutocompact` (`{ teto, valeAte }` no config) está vigente (sem `valeAte`, ou com ele nulo, não há prazo; com data, até ela), o aviso da **maestra de 3 níveis** não traz as linhas `Decisão`, `Fronteira limpa` e `Corte`, nem a oferta de compactar, limpar ou abrir herdeira: a compactação automática é o corte. Sobra uma linha neutra (`autocompact em <teto> em vigor; nada a decidir`) e a linha explícita **"Não repassar ao operador"** — a maestra não fala de contexto, janela, compactação nem herdeira com ele (o operador mandou quatro vezes: VEGA-40, VEGA-41, VEGA-42 e NEXS-32; e a quinta, em 23/12/2026, tirou o prazo: D33e do ATRM-71). Vale abaixo e acima do `teto`. Papel sem a chave, ou prazo vencido: o aviso é o de sempre. A decisão do verbo `maestra` no teto fica em [`maestra.md`](maestra.md) §Herdeira; o hook só cala a cobrança.
+**Maestra:** enquanto `papeis.maestra.experimentoAutocompact` (`{ teto, valeAte }` no config) está vigente (sem `valeAte`, ou com ele nulo, não há prazo; com data, até ela), o sensor não avisa a **maestra de 3 níveis**: a compactação automática é o corte. **Não repassar ao operador:** a maestra não fala de contexto, janela, compactação nem herdeira com ele (o operador mandou quatro vezes: VEGA-40, VEGA-41, VEGA-42 e NEXS-32; e a quinta, em 23/12/2026, tirou o prazo: D33e do ATRM-71). Vale abaixo e acima do `teto`. Papel sem a chave, ou prazo vencido: o aviso é o de sempre. A decisão do verbo `maestra` no teto fica em [`maestra.md`](maestra.md) §Herdeira; o hook só cala.
 
 ## O número da maestra de 3 níveis
 
@@ -35,7 +35,7 @@ Por isso, em 3 níveis, o verbo `maestra` lê o transcript local da própria ses
 
 A unidade é o que o papel fecha sem deixar nada aberto. Com o crescimento médio por unidade (`g`) e o contexto em que a unidade atual começou, a projeção dá onde ela fecha (`fim`) e quantas cabem depois dela até o teto (`⌊(teto − fim) / g⌋`).
 
-- **Faixas abaixo de 400k** (250k, 300k): aviso só informativo, com a projeção. Seguir; não cortar por janela.
+- **Abaixo de 400k:** sem aviso. Seguir; não cortar por janela.
 - **A partir de 400k**, no papel sem autocompact registrado: avaliar o corte limpo — procurar a próxima fronteira limpa e cortar nela, sem abrir unidade nova. Se `fim` passa do teto, a fronteira é o próximo ponto limpo dentro da unidade atual; senão, o fechamento dela.
 - **Passou do teto**, também sem autocompact registrado: cortar na próxima fronteira, sem abrir unidade nova.
 

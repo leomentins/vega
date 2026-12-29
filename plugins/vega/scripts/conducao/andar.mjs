@@ -191,6 +191,8 @@ function abrirFora(a, tarefa, destino, hosts, abrirNoDestino, aoAbrir, aoIntenta
   let chamada;
   try {
     const outro = exigirAdaptador(hosts[destino]);
+    // O preparo da task é da máquina de quem conduz e pode levar minutos: sem ele a sessão nasceria sem o ambiente.
+    if (tarefa.preparar) throw new Error(`a ${tarefa.task} pede \`${tarefa.preparar}\` antes da sessão, e o andar não o roda: abrir pelo host da lista`);
     preparo = abrirNoDestino(tarefa, destino);
     const { modelo, esforco } = tarefa;
     // A intenção vai ao log antes do `abrir` (T58): sem ela gravada não abre, e sem a sessão dela a vigia pergunta.
