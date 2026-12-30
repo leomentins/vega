@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { ErroAdaptador, PROJETO_DE_TESTE, esperandoAVezDoProjeto, validarCodigo } from "../adaptador.mjs";
-import { comVezDoAdaptador, problemasDaEntrada, proximo } from "../conducao.mjs";
+import { comTetoDoAdaptador, comVezDoAdaptador, problemasDaEntrada, proximo } from "../conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const CICLO = "TESTE-1-vez";
@@ -37,6 +37,7 @@ afterEach(() => {
   while (repos.length) rmSync(repos.pop(), { recursive: true, force: true });
   delete globalThis.__esperandoAVez;
   delete globalThis.__chamadasDaVez;
+  delete globalThis.__liveChildren;
 });
 
 function task(id) {
@@ -88,7 +89,7 @@ function repo({ comVez, mede = null }) {
   },
 `
     : "";
-  if (mede !== null) vez += `  capacidade() { return { filhasNovas: ${mede} }; },\n`;
+  if (mede !== null) vez += `  capacidade(o) { globalThis.__liveChildren = o?.liveChildren; return { filhasNovas: ${mede} }; },\n`;
   writeFileSync(path.join(dir, ".altair", "mentira.mjs"), `import base from ${JSON.stringify(pathToFileURL(CODIGO_DO_TESTE).href)};\nexport default { ...base,\n${vez}};\n`);
   mkdirSync(path.join(dir, path.dirname(CAMINHO)), { recursive: true });
   writeFileSync(path.join(dir, CAMINHO), CANONICO);
@@ -145,8 +146,8 @@ describe("o proximo marca vez pelas sessões que o adaptador diz esperar", () =>
     assert.equal(globalThis.__chamadasDaVez, 1);
   });
 
-  test("com o teto medido a memória manda: a vez marcada não abre vaga além de filhasNovas (ruling de Leo 02/11/2026, 8a)", () => {
-    // filhasNovas é medido sobre a memória que já inclui as filhas esperando: abrir além dele arrisca o OOM do slice.
+  test("com o teto medido a vez não soma vaga: nada abre além de filhasNovas (ruling de Leo 02/11/2026, 8a)", () => {
+    // Quem espera a vez está na fila de build, e a medição conta a fila e a CPU: abrir além dela atropela as duas.
     // A vez marca antes do teto, e o teto medido (vivas + filhasNovas) não conta quem espera: as vagas são filhasNovas.
     globalThis.__esperandoAVez = () => ["session_b"];
     const entrada = { filhas: FILHAS.map((f) => ({ ...f })) };
@@ -154,12 +155,19 @@ describe("o proximo marca vez pelas sessões que o adaptador diz esperar", () =>
     const com = proximo({ repo: repo({ comVez: true, mede: 1 }), ciclo: CICLO, entrada: structuredClone(entrada) });
     assert.equal(abertas(sem), 1, JSON.stringify(sem));
     assert.equal(abertas(com), abertas(sem), JSON.stringify(com));
-    assert.equal(globalThis.__chamadasDaVez, 1, "a vez foi lida: neutra pela conta, não por faltar");
+    assert.deepEqual(globalThis.__liveChildren, ["session_a", "session_b"], "a medição sabe as filhas vivas da condução");
+    assert.equal(globalThis.__chamadasDaVez, 1, "a vez foi lida: não soma vaga pela conta, não por faltar");
     // O teto fixado à mão vence a medição, e aí a vez vale: uma a mais.
     const fixado = proximo({ repo: repo({ comVez: true, mede: 1 }), ciclo: CICLO, entrada: { ...structuredClone(entrada), tetoPonte: 2 } });
     assert.equal(abertas(fixado), 1, JSON.stringify(fixado));
     const fixadoSem = proximo({ repo: repo({ comVez: false, mede: 1 }), ciclo: CICLO, entrada: { ...structuredClone(entrada), tetoPonte: 2 } });
     assert.equal(abertas(fixado), abertas(fixadoSem) + 1);
+  });
+
+  test("a medição não recebe filha arquivada, caída nem morta", () => {
+    const filhas = [...FILHAS, { sessao: "session_f", estado: "RUNNING", statusBucket: "FAILED" }, { sessao: "session_m", estado: "RUNNING", leitura: "morto" }, { sessao: "session_x", estado: "ARCHIVED" }];
+    comTetoDoAdaptador(repo({ comVez: false, mede: 1 }), { filhas });
+    assert.deepEqual(globalThis.__liveChildren, ["session_a", "session_b"]);
   });
 
   test("comVezDoAdaptador: marca só a sessão listada, não sobrescreve vez da entrada, não muda a entrada de quem chama", () => {

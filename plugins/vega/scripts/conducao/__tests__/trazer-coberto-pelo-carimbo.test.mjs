@@ -24,7 +24,7 @@ import { caminhoDoContrato, trazer } from "../git-conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
-const CONTRATO_REL = "../../../skills/conducao/references/contrato.md";
+const CONTRATO_REL = "../../../skills/conduct/references/contrato.md";
 const CONTRATO = readFileSync(path.resolve(AQUI, CONTRATO_REL), "utf8");
 const CANONICO = ".agents/ciclo/vega/X-1/canonico.md";
 const ULTIMO = "a".repeat(40);
@@ -38,7 +38,7 @@ const CODIGO = {
 };
 const HOOK = ".claude/hooks/um-hook.js";
 const FORA = ".claude/hooks/outro-hook.js";
-const CONTRATO_NA_FONTE = ".claude/skills/vega/skills/conducao/references/contrato.md";
+const CONTRATO_NA_FONTE = ".claude/skills/vega/skills/conduct/references/contrato.md";
 const COM_GIT = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: AQUI, encoding: "utf8" }).status === 0;
 const REGRA = ".claude/rules/uma-regra.md";
 const VEGA = ".vega/sistoli.mjs";

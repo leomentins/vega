@@ -21,10 +21,12 @@
  *   e os campos próprios de cada regra, no comentário dela.
  */
 
+import { dependentsOf } from "./stop-scope.mjs";
 import { HOST_PADRAO, hostDeDestino, tipoDaTask } from "./hosts/escolha.mjs";
 import { BOTOES } from "./botoes.mjs";
-import { CASOS, RESTRICAO_PERGUNTA, linhaDeConsentimentos, pedidoDeCaso, sensivelAditivaNaOrdem, simDaPublicacaoDoCiclo } from "./consentimento.mjs";
-import { casaAlgum, publicaNaConducao } from "./ler-plano.mjs";
+import { CASOS, RESTRICAO_PERGUNTA, linhaDeConsentimentos, pedidoDeCaso, publicacaoAutorizada, sensivelAditivaNaOrdem } from "./consentimento.mjs";
+import { casaAlgum, namesNotShown, namesQuestionFields, publicaNaConducao } from "./ler-plano.mjs";
+import { databaseGate, planErrors, undeclaredPending } from "./migration-order.mjs";
 import { TABELA_DE_DESTINATARIOS } from "./pergunta.mjs";
 import { camposDaPergunta, destinatarioDaPerguntaDaFilha } from "../pergunta/destinatarios.mjs";
 import { blocoDaTask } from "./verbos.mjs";
@@ -167,12 +169,28 @@ export function declaraFilhas(entrada) {
 }
 
 /**
- * A task publica e o ciclo ainda não tem o caso `publicacao-do-ciclo`: a
- * primeira publicação do ciclo pede o sim; as seguintes, não (D-VEGA37-52).
+ * A publicação da task não está no plano que o operador autorizou: só essa pede
+ * o sim (VEGA-38 T29). A declarada no plano segue, e quem confere na hora é o
+ * gate do projeto. A que o plano põe no Pós-merge do fechamento não sai na
+ * condução: não pede sim aqui.
  */
 function pedeSimParaPublicar(ctx, t) {
-  // A publicação que o plano põe no Pós-merge do fechamento não sai na condução: não pede sim aqui.
-  return publicaNaConducao(t) && !simDaPublicacaoDoCiclo({ consentimentos: ctx.consentimentos ?? [], ciclo: ctx.ciclo });
+  // O plano do HEAD também: a linha mudada por re-plano não move o plano congelado, e o que ele trouxe
+  // para dentro da condução conta (VEGA-38 T67).
+  return [t, ctx.planoHead?.porId.get(t.id)].some((x) => publicaNaConducao(x) && !publicacaoAutorizada(ctx.publicacoesAutorizadas, x));
+}
+
+/** O que a ação que publica diz sobre a recusa do gate: volta a quem conduz, nunca vira pergunta. */
+export const RECUSA_DO_GATE =
+  "recusa do gate volta a quem conduz com o que falta: consertar e repetir a publicação; não é pergunta ao operador nem recusar-publicacao";
+
+/** Os campos de publicação de uma ação (`trazer`, `fazer-condutora`) sobre a task `t`. */
+function camposDaPublicacao(ctx, t) {
+  return {
+    publicacao: t.publicacao,
+    simParaPublicar: pedeSimParaPublicar(ctx, t),
+    ...(publicaNaConducao(t) ? { recusaDoGate: RECUSA_DO_GATE } : {}),
+  };
 }
 
 /**
@@ -208,10 +226,8 @@ export function regraTrazer(ctx) {
       sha: ok.a.arg,
       sessao: ok.f.sessao ?? null,
       ref: r.ref,
-      // Subpasso Publicar: o sim da fase não cobre a publicação (F4.17); a primeira do
-      // ciclo pede o sim, e o caso `publicacao-do-ciclo` cobre as seguintes (D-VEGA37-52).
-      publicacao: t.publicacao,
-      simParaPublicar: pedeSimParaPublicar(ctx, t),
+      // Subpasso Publicar: só a publicação fora do plano autorizado pede o sim.
+      ...camposDaPublicacao(ctx, t),
       // Passada de máquina: depois do trazer, nada de Verificação nem conferência — a rodada de máquina,
       // fora do teto de falhas, e a n+1 começa por outra passada (rito do gate por arquivo).
       ...(passada
@@ -263,8 +279,8 @@ export function modeloDaTask(t, modeloDaFase, tiers = {}) {
 }
 
 /** O par de uma condutora para a ação de criação: `modelo`, `esforco` e, com a regra, o tier e o motivo. */
-export function parDaCondutora(ctx, { legado = null, faseFalhou: falhou = false } = {}) {
-  const par = parDoDespacho(ctx, { papel: "condutora", faseFalhou: falhou, legado });
+export function parDaCondutora(ctx, { legado = null, faseFalhou: falhou = false, papel = "condutora" } = {}) {
+  const par = parDoDespacho(ctx, { papel, faseFalhou: falhou, legado });
   return {
     modelo: par.modelo,
     esforco: par.esforco,
@@ -298,7 +314,7 @@ export function degrauDaTask(estado, task, reabrir = null) {
   return Math.min(falhas + aGravar + 1, DEGRAUS_DA_ESCADA);
 }
 
-/** A fase falhou na conferência: alguma task dela tem falha contada (D-VEGA40-6, a condutora sobe ao critico). */
+/** A fase falhou na conferência: alguma task dela tem falha contada (D37a: a condutora sobe um degrau de esforço). */
 export function faseFalhou(plano, estado, faseId) {
   const fase = plano?.fases?.find((f) => f.id === faseId);
   return Boolean(fase?.tasks?.some((id) => (estado?.falhas?.get?.(id) ?? 0) > 0));
@@ -534,7 +550,7 @@ const SIM_DA_PUBLICACAO_QUE_ALTERA = "publicacao-que-altera";
  * As tasks da fase `f` (do plano `p`) cujo sim próprio é só publicar alterando o existente
  * (hotfix vega-task-sensivel-publicacao-sem-pergunta, 28/11/2026, resposta do operador "nao precisava
  * ter pedido"): sob o sim do ciclo, abrir a task não publica nada, e a publicação de verdade pergunta
- * no trazer (a primeira do ciclo, `simParaPublicar`) e no gate do projeto. O caminho clínico segue
+ * no trazer (a fora do plano autorizado, `simParaPublicar`) e no gate do projeto. O caminho clínico segue
  * perguntando (`sensiveisDaFase`).
  */
 function alteramNaFase(p, f) {
@@ -663,7 +679,7 @@ function textoDoCarimbo({ ciclo, repo, fase, desde, sha, destinos, nonce }) {
   return [
     `Revisar a faixa ${desde.slice(0, 8)}..${sha.slice(0, 8)} do ciclo ${ciclo} (${fase}) e gravar o carimbo dela, antes do push antecipado do conserto do CI. Árvore de origem: ${repo ?? "o repositório do ciclo"}.`,
     `1. git fetch origin '+refs/conducao/${ciclo}/copia:refs/remotes/conducao/${ciclo}/copia' && git checkout --detach refs/remotes/conducao/${ciclo}/copia`,
-    `2. Rodar os revisores pela /matriz-canonica sobre a faixa e gravar o carimbo do commit ${sha} no destino do projeto (${destinos}), commitando só o carimbo.`,
+    `2. Rodar os revisores do dispatch.md do projeto sobre a faixa e gravar o carimbo do commit ${sha} no destino do projeto (${destinos}), commitando só o carimbo.`,
     `3. git push origin 'HEAD:${ref}', sem força. Nada de empurrar o ramo do ciclo nem publicar.`,
     `4. send_message com session_id "@parent" e, na primeira linha, CARIMBO-OK ${sha.slice(0, 8)} ${nonce}; a resposta final abre com a mesma linha.`,
   ].join("\n");
@@ -689,7 +705,8 @@ function passoDoCiDevido(ctx, faseId) {
     return acao("abrir-carimbo", `carimbo:${sha}`, 0, {
       ...campos,
       nome: `${tickerDoCiclo(ciclo)} · ${faseId} · carimbo · t1`,
-      ...parDaCondutora(ctx, { legado: null }),
+      // Quem carimba revisa, não conduz: o par é o da etapa (parecer, medium), nunca o baixo de quem conduz.
+      ...parDaCondutora(ctx, { legado: null, papel: "etapa" }),
       nonceDaFilha: n,
       texto: textoDoCarimbo({ ciclo, repo, fase: faseId, desde, sha, destinos, nonce: n }),
     });
@@ -705,10 +722,12 @@ function passoDoCiDevido(ctx, faseId) {
   });
 }
 
+// old-mode:start
 /** O conserto do vermelho passa à frente das tasks da fase em curso. Lê: `ciDevido`, `entrada`, `filhas`. */
 export function regraCiDevido(ctx) {
   return emCurso(ctx) ? passoDoCiDevido(ctx, ctx.fase.id) : null;
 }
+// old-mode:end
 
 /**
  * O veredito que fecha fase e ciclo (T15, 5-a). Projeto com CI (`temCi`, o
@@ -743,8 +762,9 @@ function fechamentoDaFase(plano, fase) {
  * `replanos` são os commits (`{ sha, subject }`) que mexeram no canonico entre
  * a última autorização e o HEAD — null quando o canonico mudou de caminho;
  * decidem a herança da autorização pelo re-plano de ruling (F4.17).
- * `consentimentos` são os casos do ciclo no git (`lerConsentimentos`): o
- * `publicacao-do-ciclo` tira o `simParaPublicar` das publicações seguintes.
+ * `consentimentos` são os casos do ciclo no git (`lerConsentimentos`).
+ * `publicacoesAutorizadas` (task → `{ origem, publicacao }`) são as publicações
+ * do plano que o operador autorizou: só o que não está lá pede `simParaPublicar`.
  *
  * `reabrir` (task → `{ tentativa, coberta, motivo }` da tentativa que caiu)
  * nasce vazio e é a `regraVigia` que o preenche; `vooAtivo`, `servidor`,
@@ -765,7 +785,7 @@ export function contextoDaDecisao(params, injetados) {
   // O sim do operador ao ciclo (`autorizar-ciclo`, ruling de 27/10/2026): vale para
   // toda fase enquanto nenhuma task mudar de classe ou sensibilidade em relação
   // ao plano congelado nele, e cobre as tasks sensíveis dela (D18a, 16/11/2026). Os gates
-  // seguem pedindo: a primeira publicação do ciclo, task de fase herdada que toca caminho
+  // seguem pedindo: a publicação fora do plano autorizado, task de fase herdada que toca caminho
   // clínico ou publica alterando o existente (`simProprio`, uma vez por task), perguntas da vigia.
   const cicloCobre = Boolean(
     autorizacaoDoCiclo && planoHead && planoHeadBlob && !mudancasQuePerguntam(autorizacaoDoCiclo.plano, planoHead).length,
@@ -775,6 +795,9 @@ export function contextoDaDecisao(params, injetados) {
   const replanoSoDeRuling =
     !planoHeadBlob || planoHeadBlob === planoBlob || (Array.isArray(replanos) && replanos.length > 0 && replanos.every((c) => rulingDoReplano(c.subject, ciclo, reconhecer)));
   const semMudarAlcance = !planoHead || !mudancasDeAlcance(plano, planoHead).length;
+  // VEGA-38 T30: nome que o sim do ciclo não mostrou. Re-plano que o acrescenta não herda: pergunta.
+  const shownNames = autorizacoes.flatMap((a) => a.some ?? []);
+  const newNames = planoHead && autorizacaoDoCiclo && planoHeadBlob !== planoBlob ? namesNotShown(planoHead, shownNames) : [];
 
   const autorizadas = new Set(autorizacoes.map((a) => a.fase));
   // Fase autorizada mais de uma vez: só ela pode estar reaberta (T27). Plano
@@ -783,12 +806,14 @@ export function contextoDaDecisao(params, injetados) {
   const vezesAutorizada = new Map();
   for (const a of autorizacoes) if (!a.herdada) vezesAutorizada.set(a.fase, (vezesAutorizada.get(a.fase) ?? 0) + 1);
   const reautorizada = (id) => (vezesAutorizada.get(id) ?? 0) > 1 && !encerradas.has(id);
-  const iPrimeira = plano.fases.findIndex((f) => autorizadas.has(f.id));
+  // Modo novo (VEGA-38 T21): a fase é a da linha, feita ou não, e nada "antes dela" conta como feito.
+  const own = params.linePhaseId ?? null;
+  const iPrimeira = plano.fases.findIndex((f) => (own ? f.id === own : autorizadas.has(f.id)));
 
   // Fases antes da primeira autorizada ficaram fora da condução (feitas à mão).
-  const foraDaConducao = new Set(plano.fases.slice(0, Math.max(iPrimeira, 0)).flatMap((f) => f.tasks));
+  const foraDaConducao = new Set(own ? [] : plano.fases.slice(0, Math.max(iPrimeira, 0)).flatMap((f) => f.tasks));
   const feita = (t) => estado.feitas.has(t) || foraDaConducao.has(t);
-  const fase = iPrimeira < 0 ? null : plano.fases.slice(iPrimeira).find((f) => f.tasks.some((t) => !feita(t))) ?? null;
+  const fase = iPrimeira < 0 ? null : own ? plano.fases[iPrimeira] : plano.fases.slice(iPrimeira).find((f) => f.tasks.some((t) => !feita(t))) ?? null;
   const tasks = fase ? fase.tasks.map((id) => plano.porId.get(id)) : [];
 
   // O sim do operador à fase (F4.17, ruling de 23/10/2026): a última autorização é
@@ -817,17 +842,29 @@ export function contextoDaDecisao(params, injetados) {
   // A task parada numa pergunta aberta ao operador (`emEspera`, `comPerguntasAbertas` de
   // conducao.mjs) não está pronta, e quem depende dela também não (ela não está feita).
   const emEspera = params.emEspera instanceof Set ? params.emEspera : new Set();
+  // Modo novo: quem depende de task parada não abre, nem quando ela já foi conferida (re-plano dela).
+  const blocked = new Set(params.newMode === true && emEspera.size ? dependentsOf(plano, emEspera) : []);
+  // Modo novo: a task de junção recusada não é feita nem abre de novo; a condutora a conserta.
+  const refused = params.juncaoRecusada ?? new Map();
   const todasProntas = () =>
-    tasks.filter((t) => !feita(t.id) && !emEspera.has(t.id) && (!estado.emVoo.has(t.id) || reabrir.has(t.id)) && !t.fechamento && t.deps.every(feita));
+    tasks.filter((t) => !feita(t.id) && !refused.has(t.id) && !emEspera.has(t.id) && !blocked.has(t.id) && (!estado.emVoo.has(t.id) || reabrir.has(t.id)) && !t.fechamento && t.deps.every(feita));
   // T43: task que publica não sai com CI devido em aberto — o ramo carimbado passa no
   // `publicacao-gate` sem CI, e quem segurava era a espera entre fases (§2.2#44).
   const divida = estadoDaDivida({ ciDevido: params.ciDevido, entrada, temCi: params.temCi });
-  const seguraPeloCi = (t) => Boolean(divida) && divida.estado !== "paga" && publicaNaConducao(t);
-  const prontas = () => todasProntas().filter((t) => !seguraPeloCi(t));
+  const seguraPeloCi = (t) => (params.seguraPublicacao === true || (Boolean(divida) && divida.estado !== "paga")) && publicaNaConducao(t);
+  // A mudança de banco é uma por vez no ciclo (VEGA-38 T25); `banco` só vem no modo novo.
+  const banco = params.banco ?? null;
+  const gate = banco ? databaseGate(banco.plan, banco.state, { done: new Set([...banco.state.conferred, ...banco.state.done, ...(estado.feitas ?? [])]), skip: new Set([...emEspera, ...blocked]) }) : null;
+  const heldByDatabase = (t) => gate?.heldBy(t.id) ?? null;
+  // Modo novo (VEGA-38 T55): a pendente conta como feita para ela, nunca para quem depende da publicação.
+  const unpublished = estado.publicacaoPendente ?? new Set();
+  const waitsPublication = (t) => t.deps.some((d) => unpublished.has(d));
+  const prontas = () => todasProntas().filter((t) => !seguraPeloCi(t) && !heldByDatabase(t) && !waitsPublication(t));
 
   return {
     ...params,
     emEspera,
+    blocked,
     ...injetados,
     filhas,
     aprovacoes,
@@ -838,6 +875,8 @@ export function contextoDaDecisao(params, injetados) {
     cicloCobre,
     replanoSoDeRuling,
     semMudarAlcance,
+    shownNames,
+    newNames,
     autorizadas,
     reautorizada,
     iPrimeira,
@@ -867,6 +906,9 @@ export function contextoDaDecisao(params, injetados) {
       return prontas().filter((t) => t.estacao === "condutora");
     },
     seguraPeloCi,
+    get seguradasPeloBanco() {
+      return todasProntas().map(heldByDatabase).filter(Boolean);
+    },
     get seguradasPeloCi() {
       return todasProntas().filter(seguraPeloCi);
     },
@@ -893,7 +935,7 @@ function perguntaDoPlano(ctx, faseId, ids, tasksMudadas, campos = {}) {
     const versoes = [planoHead?.porId.get(d.task), plano.porId.get(d.task)].filter(Boolean);
     return versoes.length > 0 && versoes.every((x) => x.fase === faseId);
   });
-  const pelaResposta = campos.motivo || !soDestaFase ? null : respostaQueReplanejou(ctx);
+  const pelaResposta = campos.motivo || !soDestaFase || ctx.newNames?.length ? null : respostaQueReplanejou(ctx);
   if (pelaResposta) {
     const sensiveis = sensiveisDaFase(planoHead, { id: faseId });
     const mudaram = tasksQueMudaramDeClasse(plano, planoHead);
@@ -921,6 +963,8 @@ function perguntaDoPlano(ctx, faseId, ids, tasksMudadas, campos = {}) {
     ...(diffPlano ? { diffPlano } : {}),
     tasksMudadas,
     mudaramDeClasse: tasksQueMudaramDeClasse(plano, planoHead),
+    // Só o que nenhum sim mostrou ainda do que some do banco.
+    ...namesQuestionFields(planoHead ? namesNotShown(planoHead, ctx.shownNames) : []),
     // Tentativa trazida e ainda sem conferência: o passo da maestra e a
     // conferência dela vêm depois da reautorização (skill §3).
     trazidas: ids
@@ -960,7 +1004,7 @@ function respostaQueReplanejou(ctx) {
 function replanoQueSegueSozinho(ctx, f, campos = {}) {
   const { acao, ciclo, plano, planoHead, planoHeadBlob, planoBlob, replanos, anteriores, reconhecer, autorizacoes, trazidas, planoHeadTexto } = ctx;
   const { replanoSozinho, diferencaDoPlano, mudancasQuePerguntam, mudancasDeAlcance, reciboDoAgente, nomeDoOperador } = ctx;
-  if (typeof replanoSozinho !== "function" || !Array.isArray(replanos) || !replanos.length || !replanos.every((c) => c.motivo)) return null;
+  if (ctx.newNames?.length || typeof replanoSozinho !== "function" || !Array.isArray(replanos) || !replanos.length || !replanos.every((c) => c.motivo)) return null;
   const restricao = linhaDeConsentimentos(planoHeadTexto ?? "");
   const restrita =
     restricao.estado === "varias" || restricao.estado === "ilegivel" || restricao.pares.get(CASOS.replanoSozinho) === RESTRICAO_PERGUNTA || restricao.repetidos.has(CASOS.replanoSozinho);
@@ -984,6 +1028,7 @@ function replanoQueSegueSozinho(ctx, f, campos = {}) {
     return acao("perguntar", `replano:${f.id}`, 0, {
       motivo: "replano-repetido",
       fase: f.id,
+      tasksMudadas: diferencaDoPlano(plano, planoHead),
       replanoMotivo: r.motivo,
       ponteiro: `replano:${sha8}`,
       replanos: replanos.map((c) => ({ sha: c.sha, replanoMotivo: c.motivo })),
@@ -1028,16 +1073,17 @@ function replanoQueSegueSozinho(ctx, f, campos = {}) {
  * reautoriza a fase `f` pelo sim que já valia (`autorizacao`, sha da marca com o sim), sem pergunta:
  * a ação é `herdar-autorizacao` com origem `preautorizado`, o caso `replano` registrado e o aviso ao
  * operador (`ponteiro` `replano:<sha8>`). Seguem perguntando, fora daqui: a publicação
- * (`simParaPublicar`), a task com sim próprio (a herança cobre como o sim do ciclo, D18a), a
+ * fora do plano autorizado (`simParaPublicar`), a task com sim próprio (a herança cobre como o sim do ciclo, D18a), a
  * conferência e a vigia. Sem commit de re-plano, com merge entre eles, sem autorização de origem, ou com a linha
  * `**Consentimentos:**` que devolve `replano` à pergunta (ou ilegível), null: a pergunta de antes.
  */
 function replanoPreautorizado(ctx, f, autorizacao, campos = {}) {
   const { acao, ciclo, plano, planoHead, planoHeadBlob, planoBlob, replanos, reconhecer, planoHeadTexto, planoTexto, diferencaDoPlano, tasksQueMudaramDeClasse, trazidas } = ctx;
-  if (!autorizacao || !planoHead || !planoHeadBlob || !Array.isArray(replanos) || !replanos.length) return null;
+  if (!autorizacao || !planoHead || !planoHeadBlob || !Array.isArray(replanos) || !replanos.length || ctx.newNames?.length) return null;
   // Merge que traz o canonico de fora (merge de main, C24) não é re-plano do ciclo: segue perguntando,
   // salvo o que o verbo `juntar-main` fez (trailer `Conducao-Junta-Main`: a junção é passo da condução, VEGA-42 T13).
-  if (replanos.some((c) => c.merge && !c.juntaMain)) return null;
+  // O merge à mão que só trocou endereço no plano também não é re-plano (VEGA-38 T75).
+  if (replanos.some((c) => c.merge && !c.juntaMain && !c.endereco?.ok)) return null;
   // Tentativa trazida e não conferida na fase: a conferência dela é do operador, sob o plano que ele vê.
   const idsDaFase = new Set([...(plano.fases.find((x) => x.id === f.id)?.tasks ?? []), ...(planoHead.fases.find((x) => x.id === f.id)?.tasks ?? [])]);
   if (trazidas instanceof Map && [...trazidas.keys()].some((id) => idsDaFase.has(id))) return null;
@@ -1073,6 +1119,12 @@ function replanoPreautorizado(ctx, f, autorizacao, campos = {}) {
   });
 }
 
+/** A pergunta que um merge à mão causou diz por que ele não passou como troca de endereço (VEGA-38 T75). */
+function comMotivoDoMerge(ctx, pergunta) {
+  const recusado = (ctx.replanos ?? []).find((c) => c.endereco && !c.endereco.ok);
+  return recusado && pergunta.acao === "perguntar" ? { ...pergunta, motivoDoMerge: recusado.endereco.motivo } : pergunta;
+}
+
 /**
  * Fase reaberta por task nova (T27, D-VEGA22-34): a fase autorizada com o
  * último fechamento conferido e sem `Conducao-Encerrada` que ganha, no plano
@@ -1093,7 +1145,7 @@ function reabrirFase(ctx, cand) {
     .filter((t) => t.fase === cand.id);
   if (!nascidas.length) return null;
   const ids = planoHead.fases.find((f) => f.id === cand.id)?.tasks ?? [];
-  // O `/intra-plan` exige que toda fase termine em fechamento.
+  // O `/replan` exige que toda fase termine em fechamento.
   const semFechamento = !nascidas.some((t) => t.fechamento);
   // T43: com fechamento novo, o re-plano que cabe na regra herda a autorização e só avisa.
   const sozinho = semFechamento ? null : replanoQueSegueSozinho(ctx, cand, { reaberta: true });
@@ -1105,7 +1157,7 @@ function reabrirFase(ctx, cand) {
   // Ruling de 23/11/2026: o re-plano commitado reautoriza sozinho; a fase sem fechamento segue perguntando.
   const marca = (ctx.autorizacoes ?? []).findLast((a) => a.fase === cand.id);
   const pre = semFechamento || pergunta.acao !== "perguntar" ? null : replanoPreautorizado(ctx, cand, marca ? (marca.herdada ?? marca.sha) : null, { reaberta: true });
-  return pre ?? pergunta;
+  return pre ?? comMotivoDoMerge(ctx, pergunta);
 }
 
 /**
@@ -1141,12 +1193,14 @@ export function regraFaseForaDoPlano(ctx) {
  */
 export function regraFecharCiclo(ctx) {
   const { ciclo, acao, repo, plano, entrada, encerradas, autorizadas, iPrimeira, fase, textoDoFechamento } = ctx;
-  if (iPrimeira < 0 || fase) return null;
+  if (iPrimeira < 0 || fase || ctx.linePhaseId) return null;
   const conduzidas = plano.fases.slice(iPrimeira).filter((f) => autorizadas.has(f.id)).map((f) => f.id);
   const proposta = entrada.proposta && typeof entrada.proposta === "object" ? entrada.proposta : null;
   const campos = { fase: "ciclo", ultimaFase: plano.fases.at(-1).id, conduzidas, ci: entrada.ci ?? null, proposta };
   if (proposta?.state === "MERGED") return acao("esperar", "fechar:ciclo", 0, { ...campos, motivo: "mesclado" });
   if (encerradas.has("ciclo")) return acao("esperar", "fechar:ciclo", 0, { ...campos, motivo: motivoDoCtx(ctx) });
+  const awaiting = waitingPublication(ctx, plano.fases.flatMap((f) => f.tasks));
+  if (awaiting) return awaiting;
   const ultima = plano.fases.at(-1);
   const reaberta = reabrirFase(ctx, ultima) ?? semFechamentoNovo(ctx, ultima, "fechar:ciclo", { ultimaFase: ultima.id });
   if (reaberta) return reaberta;
@@ -1168,7 +1222,7 @@ export function regraFecharCiclo(ctx) {
   return acao("fechar-ciclo", "fechar:ciclo", 0, {
     ...campos,
     texto: textoDoFechamento({ ciclo, repo, sessao, conduzidas, exigirEncerramentos }),
-    // A condutora de fechamento passa pela regra (D-VEGA40-6): nasce no parecer, nunca com `modelo: null`.
+    // A condutora de fechamento passa pela regra de despacho, nunca com `modelo: null`.
     criar: acao("criar-condutora", "condutora:fechamento", 0, { fase: "fechamento", nome: nomeDaCondutora(ciclo, "fechamento"), ...parDaCondutora(ctx, { legado: null }), tentativa: 1, sessaoLimpa: true, texto: prompt }),
   });
 }
@@ -1190,6 +1244,7 @@ export function regraFecharCiclo(ctx) {
  */
 export function regraEncerrarSessao(ctx) {
   const { ciclo, acao, repo, plano, estado, entrada, encerradas, autorizadas, iPrimeira, fase, cicloCobre, textoDaProximaSessao } = ctx;
+  if (ctx.linePhaseId) return closePhaseLine(ctx);
   if (!fase || autorizadas.has(fase.id)) return null;
   const iFase = plano.fases.indexOf(fase);
   const anterior = iFase > iPrimeira ? plano.fases[iFase - 1] : null;
@@ -1230,6 +1285,24 @@ export function regraEncerrarSessao(ctx) {
   });
 }
 
+/**
+ * Modo novo (VEGA-38 T21): a condutora da fase é a mesma do começo ao fim, e só encerra quando uma
+ * rodada verde do CI contém o fechamento dela. Não há passagem: a sessão acaba aí.
+ */
+function closePhaseLine(ctx) {
+  const { acao, fase, feita, entrada, encerradas, greenContainsClosing } = ctx;
+  // O re-plano que acrescenta task à fase segura o encerramento: quem decide é a regra do re-plano.
+  const replanned = ctx.planoHead?.fases.find((f) => f.id === fase?.id)?.tasks ?? [];
+  if (!fase || !fase.tasks.every(feita) || !replanned.every(feita)) return null;
+  const campos = { fase: fase.id, ci: entrada.ci ?? null };
+  if (encerradas.has(fase.id)) return acao("esperar", `encerrar:${fase.id}`, 0, { ...campos, motivo: "fase-encerrada" });
+  const awaiting = waitingPublication(ctx, fase.tasks);
+  if (awaiting) return awaiting;
+  if (ctx.temCi !== false && !greenContainsClosing) return acao("esperar", `encerrar:${fase.id}`, 0, { ...campos, motivo: "ci-pendente", ciMotivo: "sem-rodada-verde-com-o-fechamento" });
+  return acao("encerrar-sessao", `encerrar:${fase.id}`, 0, { ...campos, depois: "fim" });
+}
+
+// old-mode:start
 // ── a ordem da troca (VEGA-37 T16, D-VEGA37-18, D-VEGA37-19) ────────────────
 //
 // A troca de condutora, na fronteira de fase ou no meio dela, segue a ordem do
@@ -1360,7 +1433,7 @@ export function regraPassagem(ctx) {
       const tentativa = falhas + 1;
       const trazer = { ramo: a.ramo ?? null, passagem: a.sha, tentativa, nonce: nonce(ciclo, `herdeira:${a.sha}`, tentativa, a.sha) };
       const texto = textoDaHerdeira({ ciclo, fase: h.fase, sessao: entrada.sessaoMaestra ?? null, nota: a.nota ?? null, trazer, niveis: ctx.niveis ?? 2 });
-      // A herdeira passa pela regra (D-VEGA40-6): parecer, critico quando a fase dela falhou na conferência.
+      // A herdeira passa pela regra de despacho, com o degrau a mais quando a fase dela falhou na conferência.
       const par = parDaCondutora(ctx, { legado: h.modelo, faseFalhou: faseFalhou(plano, ctx.estado, h.fase) });
       return acao("criar-condutora", `herdeira:${a.sha}`, tentativa, { ...campos, fase: h.fase, faseDaPassagem: a.fase, nome: h.nome, ordinal: h.ordinal, ...par, tentativa, texto, trazer, prazoMin: prazoConfirmacaoMin });
     }
@@ -1453,6 +1526,8 @@ export function regraPassarNaFronteira(ctx) {
   return acao("passar", `passar:${anterior.id}`, falhas, { fase: anterior.id, faseSeguinte: fase.id, molde: "references/nota-de-passagem.md", tentativa: falhas + 1 });
 }
 
+// old-mode:end
+
 /**
  * Nome da condutora pela fase (D-VEGA37-2, D-VEGA37-18): `<ciclo> · F<n>`, e
  * a herdeira que entra no meio da mesma fase leva o contador de herdeira,
@@ -1491,9 +1566,12 @@ export function nomeDaOperaria(ciclo, fase, task, tentativa) {
 export function regraAutorizarFase(ctx) {
   const { acao, plano, planoHead, planoHeadBlob, planoBlob, diffPlano, entrada, autorizadas, fase, cicloCobre, replanoSoDeRuling, semMudarAlcance, autorizacaoDoCiclo, tasksQueMudaramDeClasse, mudancasQuePerguntam } = ctx;
   if (!fase || autorizadas.has(fase.id)) return null;
+  // Modo novo: a fase só abre quando tem o que fazer; o resto espera a outra fase entregar.
+  if (ctx.linePhaseId && !ctx.tasks.some((t) => !ctx.feita(t.id) && t.deps.every(ctx.feita)))
+    return acao("esperar", fase.id, 0, { motivo: "fase-sem-task-pronta", fase: fase.id });
   const sensiveis = sensiveisDaFase(planoHead ?? plano, fase);
   const abertura = casosDeAbertura(ctx, planoHead ?? plano, fase);
-  if (cicloCobre && (replanoSoDeRuling || semMudarAlcance))
+  if (cicloCobre && (replanoSoDeRuling || semMudarAlcance) && !ctx.newNames?.length)
     return acao("herdar-autorizacao", `herdar:${fase.id}`, 0, {
       fase: fase.id,
       origem: "ciclo",
@@ -1524,12 +1602,12 @@ export function regraAutorizarFase(ctx) {
   const idsDaFase = planoHead?.fases.find((x) => x.id === fase.id)?.tasks ?? [];
   const divergencias = autorizacaoDoCiclo && planoHead ? mudancasQuePerguntam(autorizacaoDoCiclo.plano, planoHead) : [];
   const divergeNaFase = divergencias.some((m) => idsDaFase.includes(m.task));
-  // A fase com publicação herda do mesmo jeito quando o ciclo já tem o caso `publicacao-do-ciclo`
-  // (D-VEGA37-52): a primeira publicação já teve o sim, e a desta fase segue pelo gate do projeto
+  // A fase com publicação herda do mesmo jeito quando toda publicação dela está no plano que o
+  // operador autorizou (VEGA-38 T29): o sim já a viu, e quem confere na hora é o gate do projeto
   // (hotfix vega-heranca-fase-com-publicacao, NEXS-32 D114, ruling do operador de 20/12/2026: "não
   // precisava ter esperado eu responder pra abrir fase, sendo que já tinha sim").
   const publica = faseTemPublicacao(planoHead, fase);
-  const publicacaoConsentida = publica && Boolean(simDaPublicacaoDoCiclo({ consentimentos: ctx.consentimentos ?? [], ciclo: ctx.ciclo }));
+  const publicacaoConsentida = publica && idsDaFase.map((id) => planoHead.porId.get(id)).every((t) => !t || !pedeSimParaPublicar(ctx, t));
   if (autorizacaoDoCiclo && planoHead && planoHeadBlob && planoHeadBlob === planoBlob && (!publica || publicacaoConsentida) && !divergeNaFase)
     return acao("herdar-autorizacao", `herdar:${fase.id}`, 0, {
       fase: fase.id,
@@ -1540,7 +1618,7 @@ export function regraAutorizarFase(ctx) {
       tasksMudadas: [],
       replanos: [],
       aviso: `${fase.id} começa pelo sim do ciclo de ${autorizacaoDoCiclo.sha.slice(0, 8)}: ${
-        publicacaoConsentida ? "publicação do ciclo já consentida, a desta fase segue pelo gate do projeto" : "fase sem publicação"
+        publicacaoConsentida ? "publicação no plano autorizado, segue pelo gate do projeto" : "fase sem publicação"
       }, plano igual ao da última autorização (ruling de 24/11/2026)${
         divergencias.length ? `; divergem do plano do sim, em fase anterior: ${divergencias.map((m) => m.task).join(", ")}` : ""
       }${
@@ -1551,7 +1629,7 @@ export function regraAutorizarFase(ctx) {
       ...comAbertura([], abertura),
     });
   const mudaram = planoHead ? tasksQueMudaramDeClasse(plano, planoHead) : [];
-  return acao("perguntar", fase.id, 0, {
+  return comMotivoDoMerge(ctx, acao("perguntar", fase.id, 0, {
     motivo: "autorizar-ciclo",
     fase: fase.id,
     planoNovo: planoHeadBlob,
@@ -1560,8 +1638,10 @@ export function regraAutorizarFase(ctx) {
     mudaramDeClasse: mudaram,
     // O sim desta fase cobre as tasks sensíveis dela: vão pelo nome na pergunta.
     ...(sensiveis.length ? { sensiveis } : {}),
+    // O que some do banco e nenhum sim mostrou ainda, por fase (VEGA-38 T30).
+    ...namesQuestionFields(planoHead ? namesNotShown(planoHead, ctx.shownNames) : []),
     ci: entrada.ci ?? null,
-  });
+  }));
 }
 
 // ── dentro da fase ──────────────────────────────────────────────────────────
@@ -1572,7 +1652,7 @@ export function regraAutorizarFase(ctx) {
  * fase sob o plano novo. Blob diferente com o plano parseado igual (§13,
  * nota, typo) segue calado.
  *
- * Herança (F4.17): re-plano que o operador invocou pelo `/intra-plan` — todo commit
+ * Herança (F4.17): re-plano que o operador invocou pelo `/replan` — todo commit
  * que mexeu no canonico desde a autorização é de ruling —, sem task mudando
  * de classe e sem trazida pendente na fase, não reautoriza: a maestra grava a
  * autorização herdada e a condução segue. Qualquer outra mudança pergunta. A
@@ -1590,7 +1670,9 @@ export function regraReplano(ctx) {
   const { ciclo, acao, plano, planoHead, planoHeadBlob, planoBlob, replanos, reconhecer, fase, daFase, cicloCobre, semMudarAlcance, ultimaAutorizacao, autorizacaoDoCiclo } = ctx;
   const { diferencaDoPlano, mudancasQuePerguntam, rulingDoReplano } = ctx;
   if (!emCurso(ctx) || !planoHead || !planoHeadBlob || planoHeadBlob === planoBlob) return null;
-  const tasksMudadas = diferencaDoPlano(plano, planoHead);
+  const changed = diferencaDoPlano(plano, planoHead);
+  const mine = ctx.linePhaseId ? new Set([...fase.tasks, ...(planoHead.fases.find((f) => f.id === fase.id)?.tasks ?? [])]) : null;
+  const tasksMudadas = mine ? changed.filter((m) => mine.has(m.task)) : changed;
   if (!tasksMudadas.length) return null;
   // T43: o re-plano com `Replano-Motivo` que cabe na regra segue sozinho e só avisa.
   const sozinho = daFase ? replanoQueSegueSozinho(ctx, fase) : null;
@@ -1608,7 +1690,7 @@ export function regraReplano(ctx) {
   const porRuling = rulings.length > 0 && rulings.every(Boolean);
   const peloCiclo = daFase && cicloCobre && Array.isArray(replanos) && replanos.length > 0 && semMudarAlcance;
   const abertura = casosDeAbertura(ctx, planoHead, fase);
-  if ((porRuling || peloCiclo) && !mudou.length && !pergunta.trazidas.length)
+  if ((porRuling || peloCiclo) && !mudou.length && !pergunta.trazidas.length && !ctx.newNames?.length)
     return acao("herdar-autorizacao", `herdar:${fase.id}`, 0, {
       fase: fase.id,
       origem: porRuling ? "replano" : "ciclo",
@@ -1639,7 +1721,7 @@ export function regraReplano(ctx) {
     const pre = replanoPreautorizado(ctx, fase, marca ? (marca.herdada ?? marca.sha) : null);
     if (pre) return pre;
   }
-  return pergunta;
+  return comMotivoDoMerge(ctx, pergunta);
 }
 
 /**
@@ -1802,7 +1884,7 @@ export function pausaDaTentativa(perguntasAbertas, task, r, agora, epoch) {
  * `feita`, `tetoFalhasAmbiente`, `silencioFilhaCaidaMin`, `epoch`. Escreve: `reabrir`.
  */
 export function regraVigia(ctx) {
-  const { acao, lerAviso, fase, tasks, voo, filhas, estado, agora, reinicioEm, feita, reabrir, tetoFalhasAmbiente, silencioFilhaCaidaMin, epoch, entrada = {}, emEspera = new Set(), aberturas = null } = ctx;
+  const { acao, lerAviso, fase, tasks, voo, filhas, estado, agora, reinicioEm, feita, reabrir, tetoFalhasAmbiente, silencioFilhaCaidaMin, epoch, entrada = {}, emEspera = new Set(), aberturas = null, newMode = false } = ctx;
   if (!emCurso(ctx)) return null;
   // Abertura fora do host padrão sem sessão conhecida (VEGA-43 T58): o `list_sessions` não a enxerga,
   // então reentregar abriria uma segunda operária. `null` quando o log nada acusa.
@@ -1851,8 +1933,21 @@ export function regraVigia(ctx) {
     if (pergunta) {
       const aviso = String(pergunta.f.aviso).trim();
       const { classe, trabalho } = camposDaPergunta(aviso);
-      const destinatario = destinatarioDaPerguntaDaFilha({ classe }, TABELA_DE_DESTINATARIOS);
-      perguntasDaVigia.push(["pergunta-da-filha", t, r, { sessao: pergunta.f.sessao ?? null, nonceTentativa: r.nonce, aviso, classe, trabalho, destinatario }]);
+      // A prova da citação morta chega pronta (as regras não chamam git) e vale só para o aviso conferido.
+      const lida = ctx.citacoesMortas?.get(t.id);
+      const citacao = lida?.aviso === aviso ? lida : null;
+      const destinatario = destinatarioDaPerguntaDaFilha({ classe, citacao }, TABELA_DE_DESTINATARIOS);
+      const provada =
+        classe === "citacao-morta" && destinatario === "condutora"
+          ? {
+              shaConferido: citacao.sha,
+              // Não é `caminhos`: o construtor da pergunta sobe o que casa `.*/rules/**`, e a regra é
+              // superfície desta exceção, já filtrada pela prova com as outras listas.
+              arquivosConferidos: citacao.caminhos,
+              avisoOperador: citacao.trocas.map((x) => `${t.id}: citação morta em ${x.arquivo} fica com a condutora. Antes: ${x.antes.trim()} · Depois: ${x.depois.trim()}`),
+            }
+          : {};
+      perguntasDaVigia.push(["pergunta-da-filha", t, r, { sessao: pergunta.f.sessao ?? null, nonceTentativa: r.nonce, aviso, classe, trabalho, destinatario, ...provada }]);
       continue;
     }
     // Espera da filha (hotfix vega-janela-quase-cheia, NEXS-32 T25/D115): pré-condição do plano que
@@ -1919,7 +2014,8 @@ export function regraVigia(ctx) {
     const vivas = delas.filter((f) => f.estado !== "ARCHIVED");
     // Esperando clique (T18): ninguém clica na filha, e a referência não anda até o prazo.
     const bloqueada = vivas.find((f) => f.statusBucket === "BLOCKED" || f.estado === "REQUIRES_ACTION");
-    if (bloqueada) {
+    // No modo novo o clique é aviso (`comAvisoDeClique`), e o prazo segue correndo.
+    if (bloqueada && !newMode) {
       perguntasDaVigia.push(["filha-esperando-clique", t, r, { sessao: bloqueada.sessao ?? null, nonceTentativa: r.nonce }]);
       continue;
     }
@@ -1952,8 +2048,10 @@ export function regraVigia(ctx) {
     }
   }
   // Verificação vermelha: o `reverter-trazido` já tirou o trabalho; falta a falha.
+  // Modo novo: a task presa numa pergunta aberta não volta a ser perguntada; a seguinte decide.
+  const presa = (t) => newMode && emEspera.has(t.id);
   for (const t of tasks) {
-    const rv = estado.revertidasSemFalha?.get(t.id);
+    const rv = presa(t) ? undefined : estado.revertidasSemFalha?.get(t.id);
     if (!rv || estado.emVoo.has(t.id)) continue;
     if (falhasDe(t.id) >= DEGRAUS_DA_ESCADA - 1) perguntasDaVigia.push(["terceira-falha", t, rv, registrar(t, rv)]);
     else reabrir.set(t.id, { tentativa: rv.tentativa, coberta: "nao", motivo: "verificacao-vermelha" });
@@ -1961,12 +2059,12 @@ export function regraVigia(ctx) {
   // Teto de 3 falhas contadas (D-VEGA40-5): com 2, a task fora de voo reabre a tentativa 3, o último degrau da escada; com 3, fica parada até o operador decidir.
   for (const t of tasks)
     // Task passada à `condutora` pelo re-plano do operador (D-VEGA42-2): quem a faz é a condutora, que não tem tentativa de filha; o teto de falhas da escada deixa de valer.
-    if (!feita(t.id) && !estado.emVoo.has(t.id) && t.estacao !== "condutora" && falhasDe(t.id) >= DEGRAUS_DA_ESCADA)
+    if (!presa(t) && !feita(t.id) && !estado.emVoo.has(t.id) && t.estacao !== "condutora" && falhasDe(t.id) >= DEGRAUS_DA_ESCADA)
       perguntasDaVigia.push(["teto-de-falhas", t, { tentativa: estado.maxTent.get(t.id) ?? 0 }, { falhas: falhasDe(t.id) }]);
   // Teto próprio da falha de ambiente (P7 do ATRM-51): não conta no de cima, mas não reabre sem fim.
   for (const t of tasks) {
     const amb = estado.falhasAmbiente?.get(t.id) ?? 0;
-    if (!feita(t.id) && !estado.emVoo.has(t.id) && t.estacao !== "condutora" && amb >= tetoFalhasAmbiente)
+    if (!presa(t) && !feita(t.id) && !estado.emVoo.has(t.id) && t.estacao !== "condutora" && amb >= tetoFalhasAmbiente)
       perguntasDaVigia.push(["teto-de-falhas-ambiente", t, { tentativa: estado.maxTent.get(t.id) ?? 0 }, { falhasAmbiente: amb }]);
   }
   if (!perguntasDaVigia.length && !cutucar.length && reentregar.length) {
@@ -2005,15 +2103,19 @@ export function regraVigia(ctx) {
  * condutora executa a task na worktree do ciclo, roda a Verificação e
  * registra com `--condutora` (`--maestra` aceito). Vem antes do `abrir`: é
  * ação curta de quem conduz, e as filhas abrem no turno seguinte.
- * `simParaPublicar`: o sim da fase não cobre a publicação (F4.17) — antes da
- * primeira publicação do ciclo, o sim do operador, num turno dele; as seguintes
- * do mesmo ciclo seguem cobertas pelo caso `publicacao-do-ciclo` (D-VEGA37-52).
+ * `simParaPublicar`: só a publicação fora do plano autorizado pede o sim do
+ * operador, num turno dele (VEGA-38 T29).
  *
- * Lê: `daCondutora`, `cobertaPelaFase`, `aprovacoes`, `consentimentos`.
+ * A task de junção recusada (modo novo) vem antes de tudo, com o remédio da recusa.
+ *
+ * Lê: `tasks`, `daCondutora`, `cobertaPelaFase`, `aprovacoes`, `publicacoesAutorizadas`, `juncaoRecusada`, `emEspera`.
  */
 export function regraFazerCondutora(ctx) {
-  const { acao, fase, daCondutora, cobertaPelaFase, aprovacoes } = ctx;
-  if (!emCurso(ctx) || !daCondutora.length) return null;
+  const { acao, fase, tasks, daCondutora, cobertaPelaFase, aprovacoes, juncaoRecusada, emEspera } = ctx;
+  if (!emCurso(ctx)) return null;
+  const broken = tasks.find((t) => juncaoRecusada?.has(t.id) && !emEspera.has(t.id));
+  if (broken) return consertoDaJuncao(ctx, broken, juncaoRecusada.get(broken.id));
+  if (!daCondutora.length) return null;
   const t = daCondutora[0];
   const sensivel = t.publicacao.length > 0 || t.protegida.length > 0;
   if (sensivel && !cobertaPelaFase && pedeSimParaAbrir(ctx, t, aprovacoes)) return perguntaSensivelDaFase(ctx, t, 0);
@@ -2022,9 +2124,25 @@ export function regraFazerCondutora(ctx) {
     fase: fase.id,
     task: t.id,
     posMerge: t.posMerge,
-    publicacao: t.publicacao,
-    simParaPublicar: pedeSimParaPublicar(ctx, t),
+    ...camposDaPublicacao(ctx, t),
     ...(semPergunta ? { avisoOperador: [avisoDeAbertura(t.id)] } : {}),
+  });
+}
+
+/** O conserto que a recusa pede, pelo motivo dela: desfazer na linha, refazer a linha ou consertar o código. */
+function consertoDaJuncao(ctx, t, { recusa, portoes }) {
+  const { acao, fase } = ctx;
+  const remedio = recusa.startsWith("dependencia:") ? "undo-delivery" : recusa === "dado-na-entrega" ? "rebuild-line" : "consertar";
+  const como = {
+    "undo-delivery": `rodar undo-delivery ${t.id} na linha e entregar o desfazimento`,
+    "rebuild-line": `rodar rebuild-line ${fase.id}`,
+    consertar: `consertar na linha, num commit com o subject da ${t.id}, rodar a Verificação e empurrar-copia; a entrega nova vai à maestra`,
+  }[remedio];
+  return acao("fazer-condutora", t.id, 0, {
+    fase: fase.id,
+    task: t.id,
+    conserto: { recusa, remedio, ...(portoes.length ? { portoes } : {}) },
+    aviso: `a junção recusou ${t.id} (${recusa}${portoes.length ? `; portões reprovados: ${portoes.join(", ")}` : ""}): ${como}`,
   });
 }
 
@@ -2035,28 +2153,83 @@ export function regraFazerCondutora(ctx) {
  * Lê: `vooAtivo`, `servidor`, `filhas`, `tetoPonte`, `tetoPadrao`, `plano.largura`.
  */
 export function regraEsperar(ctx) {
-  const { acao, fase, plano, filhas, tetoPonte, tetoPadrao, vooAtivo, servidor, daCondutora, seguradasPeloCi = [] } = ctx;
+  const { acao, fase, plano, filhas, tetoPonte, tetoPadrao, vooAtivo, servidor, daCondutora, seguradasPeloCi = [], seguradasPeloBanco = [] } = ctx;
   if (!emCurso(ctx)) return null;
+  // A espera pela ordem do banco sai com motivo próprio, mesmo com filhas em voo: a medida da fila a separa.
+  const banco = seguradasPeloBanco.length
+    ? {
+        task: seguradasPeloBanco[0].task,
+        seguradas: seguradasPeloBanco.map((h) => h.task),
+        banco: seguradasPeloBanco,
+        avisoOperador: seguradasPeloBanco.filter((h) => /^publicacao-/.test(h.porque)).map((h) => `${h.task} espera o banco: a ${h.segura} está com ${h.porque}`),
+      }
+    : null;
   if (vooAtivo.length) {
     // Prazo estendido pela vigia por andamento (conducao-prazo-com-progresso): campo aditivo, só quando houve.
     const ext = (ctx.estendidos ?? []).filter((e) => vooAtivo.some(({ t }) => t.id === e.task));
     // Espera da filha (vega-janela-quase-cheia): o aviso numa linha ao operador, sem pergunta.
     const esp = (ctx.esperas ?? []).filter((e) => vooAtivo.some(({ t }) => t.id === e.task));
-    return acao("esperar", fase.id, 0, {
-      motivo: "filhas-em-voo",
+    const campos = {
       fase: fase.id,
       emVoo: vooAtivo.map(({ t }) => t.id),
       ...(ext.length ? { prazoEstendido: ext.map((e) => e.task).join("+"), prazoEstendidoDetalhe: ext } : {}),
       ...(esp.length
-        ? { esperas: esp, avisoOperador: esp.map((e) => `${e.task} espera a pré-condição do plano se cumprir sozinha até ${e.ate} (cabe no prazo de ${e.prazoMin} min da tentativa) e reabre então, sem contar falha`) }
+        ? { esperas: esp, avisoOperador: [...(banco?.avisoOperador ?? []), ...esp.map((e) => `${e.task} espera a pré-condição do plano se cumprir sozinha até ${e.ate} (cabe no prazo de ${e.prazoMin} min da tentativa) e reabre então, sem contar falha`)] }
         : {}),
-    });
+    };
+    if (banco) return acao("esperar", fase.id, 0, { motivo: "ordem-do-banco", ...banco, ...campos });
+    return acao("esperar", fase.id, 0, { motivo: "filhas-em-voo", ...campos });
   }
+  if (!servidor.length && !daCondutora?.length && banco)
+    return acao("esperar", fase.id, 0, { ...banco, motivo: "ordem-do-banco", fase: fase.id, emVoo: [] });
   if (!servidor.length && !daCondutora?.length && seguradasPeloCi.length)
     return acao("esperar", fase.id, 0, { motivo: "ci-devido", fase: fase.id, seguradas: seguradasPeloCi.map((t) => t.id) });
   if (!servidor.length) return null;
   const { vivas, teto } = vagasDoTeto({ filhas, tetoPonte, tetoPadrao, largura: plano.largura, vooAtivo });
   return acao("esperar", fase.id, 0, { motivo: "sem-vaga", fase: fase.id, teto, vivas });
+}
+
+/** O plano pede uma ordem de migrations que não existe: dito na abertura. Lê: `banco`. */
+export function regraOrdemDoBanco(ctx) {
+  const { acao, fase, banco } = ctx;
+  if (!emCurso(ctx) || !banco) return null;
+  const errors = planErrors(banco.plan);
+  if (!errors.length) return null;
+  return acao("perguntar", fase.id, 0, { motivo: "plano-sem-ordem-do-banco", fase: fase.id, tasks: errors, detalhe: errors.map((e) => e.detalhe).join("; ") });
+}
+
+/**
+ * Migration juntada sem publicação declarada não sobe calada: a publicação que a levaria junto, ou a
+ * tela e a função que dependem dela, perguntam com o nome dela. Respondida, não se repete. Lê:
+ * `banco`, `tasks`, `feita`, `voo`, `servidor`, `daCondutora`, `entrada.perguntasAbertas`.
+ */
+export function regraBancoSemPublicacao(ctx) {
+  const { acao, fase, banco, tasks, feita, voo, entrada } = ctx;
+  if (!emCurso(ctx) || !banco) return null;
+  // A resposta cobre o que já tinha entrado quando a pergunta foi aberta (os nomes que o operador viu).
+  const seenAt = Math.max(
+    -Infinity,
+    ...(entrada.perguntasAbertas ?? [])
+      .filter((p) => p?.motivo === "migration-sem-publicacao" && p.respondidaEm != null)
+      .map((p) => (typeof p.abertaEm === "number" ? p.abertaEm * 1000 : Date.parse(p.abertaEm))),
+  );
+  const pending = undeclaredPending(banco.plan, banco.state);
+  if (!pending.some((p) => seenAt === -Infinity || Date.parse(p.at) > seenAt)) return null;
+  const moving = new Set([...voo.map(({ t }) => t.id), ...ctx.servidor.map((t) => t.id), ...ctx.daCondutora.map((t) => t.id)]);
+  // O fechamento fica fora das prontas e também publica.
+  for (const t of tasks) if (t.fechamento && tasks.every((x) => x.fechamento || feita(x.id))) moving.add(t.id);
+  const next = tasks.find(
+    (t) => !feita(t.id) && publicaNaConducao(t) && (moving.has(t.id) || t.deps.some((d) => pending.some((p) => p.task === d))),
+  );
+  if (!next) return null;
+  const files = pending.flatMap((p) => p.paths);
+  return acao("perguntar", next.id, 0, {
+    motivo: "migration-sem-publicacao",
+    fase: fase.id,
+    task: next.id,
+    migrations: files,
+    detalhe: `publicar a ${next.id} leva junto migration sem publicação declarada: ${files.join(", ")} (${pending.map((p) => p.task).join(", ")})`,
+  });
 }
 
 /** Task de workstation pronta: a condução para e o operador a roda na estação dele. Lê: `workstation`. */
@@ -2072,13 +2245,34 @@ export function regraFecharFase(ctx) {
   if (!emCurso(ctx)) return null;
   const fechamento = tasks.find((t) => t.fechamento && !feita(t.id));
   if (!fechamento || !tasks.every((t) => t.fechamento || feita(t.id))) return null;
+  // Modo novo: o fechamento que depende de task parada espera a resposta, mesmo com ela já conferida.
+  if (ctx.newMode && (ctx.blocked?.has(fechamento.id) || [fechamento, ...tasks].some((t) => ctx.emEspera?.has(t.id)))) return null;
+  // Modo novo: o que a fase usa de outra tem de estar na linha (a outra pode não ter juntado, ou ter desfeito).
+  const outside = ctx.newMode ? [...new Set(tasks.flatMap((t) => t.deps))].filter((d) => !fase.tasks.includes(d) && !feita(d)) : [];
+  if (outside.length) return acao("esperar", fase.id, 0, { motivo: "dependencia-fora-da-linha", fase: fase.id, tasks: outside });
+  const awaiting = waitingPublication(ctx, fase.tasks);
+  if (awaiting) return awaiting;
   if (seguraPeloCi(fechamento)) return acao("esperar", fase.id, 0, { motivo: "ci-devido", fase: fase.id, seguradas: [fechamento.id] });
   return acao("fechar-fase", fase.id, 0, { fase: fase.id, task: fechamento.id, ci: entrada.ci ?? null });
 }
 
+/** A fase com publicação pendente não fecha: a espera nomeada, ou `null`. */
+function waitingPublication(ctx, ids) {
+  const tasks = ids.filter((id) => ctx.estado.publicacaoPendente?.has(id));
+  return tasks.length ? ctx.acao("esperar", ctx.fase?.id ?? "fechar:ciclo", 0, { motivo: "publicacao-pendente", fase: ctx.fase?.id ?? "ciclo", tasks }) : null;
+}
+
 /** A última da lista, sempre decide: nenhuma outra regra achou saída. Lê: `tasks`, `feita`. */
 export function regraSemSaida(ctx) {
-  const { acao, fase, tasks, feita } = ctx;
+  const { acao, fase, tasks, feita, estado } = ctx;
+  // Dependente de pendente não tem o que fazer até a publicação: espera, nunca `sem-saida`.
+  const unpublished = estado?.publicacaoPendente;
+  const behind = unpublished?.size ? [...new Set(tasks.filter((t) => !feita(t.id)).flatMap((t) => t.deps).filter((d) => unpublished.has(d)))] : [];
+  if (behind.length) return acao("esperar", fase.id, 0, { motivo: "publicacao-pendente", fase: fase.id, tasks: behind });
+  const outside = ctx.linePhaseId
+    ? [...new Set(tasks.filter((t) => !feita(t.id)).flatMap((t) => t.deps).filter((d) => !fase.tasks.includes(d) && !feita(d)))]
+    : [];
+  if (outside.length) return acao("esperar", fase.id, 0, { motivo: "aguardando-outra-fase", fase: fase.id, esperaDe: outside });
   return acao("perguntar", fase.id, 0, {
     motivo: "sem-saida",
     fase: fase.id,

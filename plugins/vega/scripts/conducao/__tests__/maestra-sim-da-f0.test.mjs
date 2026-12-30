@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const REFS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "skills", "conducao", "references");
+const REFS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "skills", "conduct", "references");
 const maestra = readFileSync(path.join(REFS, "maestra.md"), "utf8");
 
 function secao(texto, titulo) {

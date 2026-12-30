@@ -22,7 +22,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
-const MODELO = path.resolve(AQUI, "..", "..", "..", "skills", "conducao", "references", "brief-operaria.md");
+const MODELO = path.resolve(AQUI, "..", "..", "..", "skills", "conduct", "references", "brief-operaria.md");
 const FIXTURE = path.resolve(AQUI, "fixtures", "projeto-de-teste", ".altair", "brief-canonico.mjs");
 const DO_PROJETO = path.resolve(AQUI, "..", "..", "..", "..", "..", "scripts", "planning-pipeline", "task-brief.mjs");
 
@@ -58,7 +58,7 @@ test("fora dos outputs pede carimbo", async () => {
     const p3 = passo3(r.texto);
     // O caso novo: tentativa que sai dos Outputs, salvo o teste que acompanha o código.
     assert.match(p3, /tentativa cujo diff toca arquivo fora dos Outputs da task que não seja o teste que acompanha o código/, `${nome}: falta o caso fora dos Outputs`);
-    assert.match(p3, /rodar os revisores pela `\/matriz-canonica` sobre a faixa da tentativa/, `${nome}: falta a revisão sobre a faixa da tentativa`);
+    assert.match(p3, /rodar os revisores do `dispatch\.md` do projeto sobre a faixa da tentativa/, `${nome}: falta a revisão sobre a faixa da tentativa`);
     assert.match(p3, /gravar o carimbo de revisão do último commit não-prosa no destino que a página do projeto nomeia/, `${nome}: falta o destino do carimbo`);
     assert.match(p3, /sem esse carimbo, o trazer da tentativa que saiu dos Outputs pergunta ao operador/, `${nome}: falta a pergunta do trazer sem carimbo`);
     // Os casos de antes seguem.

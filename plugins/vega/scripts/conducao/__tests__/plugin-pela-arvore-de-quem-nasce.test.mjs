@@ -27,14 +27,14 @@ test("a herdeira executa o plugin da árvore dela, em 2 e 3 níveis", { skip: !N
     const t = textoDaHerdeira({ ciclo: "X-1", fase: "F2", sessao: "s", nota: null, trazer: TRAZER, niveis });
     assert.ok(!t.includes(AQUI), "sem o caminho absoluto de quem cria");
     assert.ok(t.includes(`node ${raiz}/scripts/conducao/conducao.mjs trazer-ramo`));
-    assert.ok(t.includes(`pela skill ${raiz}/skills/conducao/SKILL.md`));
+    assert.ok(t.includes(`pela skill ${raiz}/skills/conduct/SKILL.md`));
   }
 });
 
 test("a condutora nova e o fechamento apontam o plugin pela árvore da sessão", { skip: !NO_REPO }, () => {
   const adotada = textoDaProximaSessao({ ciclo: "X-1", fase: "F1", repo: "/maestra/arvore", sessao: "s", adotar: { slug: "x", lane: false, migracao: false } });
   assert.ok(!adotada.includes(AQUI));
-  assert.ok(adotada.includes(`pela skill ${naArvore("<árvore>")}/skills/conducao/SKILL.md`));
+  assert.ok(adotada.includes(`pela skill ${naArvore("<árvore>")}/skills/conduct/SKILL.md`));
   const conduzida = textoDaProximaSessao({ ciclo: "X-1", fase: "F1", repo: "/arv/do/ciclo", sessao: "s" });
   assert.ok(conduzida.includes(`node ${naArvore("/arv/do/ciclo")}/scripts/conducao/conducao.mjs`));
   const fecha = textoDoFechamento({ ciclo: "X-1", repo: "/arv/do/ciclo", sessao: "s", conduzidas: ["F1"], exigirEncerramentos: ["F1"], fechamento: "/close-cycle" });

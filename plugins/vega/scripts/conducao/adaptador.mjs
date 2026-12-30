@@ -177,7 +177,7 @@ export function caminhoDoEmbutido(nome) {
 
 const CAMPOS = Object.freeze({
   raiz: ["projeto", "operadores", "estado", "log", "pergunta"],
-  opcionais: ["versao", "codigo", "pagina", "conferencia", "ci", "sessao", "publicacao", "verificacao", "guardas", "tiers", "capacidade", "semRamo", "hosts"],
+  opcionais: ["versao", "codigo", "pagina", "conferencia", "ci", "sessao", "publicacao", "verificacao", "guardas", "tiers", "capacidade", "semRamo", "hosts", "nonProductModules"],
   semRamo: ["ciclo"],
   semRamoOpcionais: ["principal"],
   hosts: ["ciclo", "tipo"],
@@ -330,6 +330,7 @@ export function validar(bruto) {
   const capacidade = validarCapacidade(d.capacidade, versao, d.codigo);
   const semRamo = validarSemRamo(d.semRamo, versao);
   const hosts = validarHosts(d.hosts);
+  const nonProductModules = validarNonProductModules(d.nonProductModules);
   return Object.freeze({
     versao,
     ...(d.codigo === undefined ? {} : { codigo: d.codigo }),
@@ -349,7 +350,19 @@ export function validar(bruto) {
     capacidade,
     semRamo,
     ...(hosts === undefined ? {} : { hosts }),
+    nonProductModules,
   });
+}
+
+/**
+ * `nonProductModules` (VEGA-38 T33): os módulos do ciclo que não são de produto; o ciclo feito só deles
+ * mescla sem perguntar (`scripts/arvore/merge-rule.mjs`). Ausente ou vazia ⇒ todo ciclo avisa.
+ */
+function validarNonProductModules(v) {
+  if (v === undefined) return Object.freeze([]);
+  if (!Array.isArray(v) || !v.every((m) => typeof m === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(m)))
+    throw new ErroAdaptador("nonProductModules: esperada lista de módulos (minúsculas, dígitos e hífen)");
+  return Object.freeze([...v]);
 }
 
 const CICLO_DE_HOST = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -955,9 +968,9 @@ const SAIDA_DA_ETAPA = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 /**
  * As etapas do planejamento (`etapasDoPlanejamento`): lista de `{ id, comando,
  * tier, saida, rodadas? }`, em ordem. `comando` é a skill que só roda digitada
- * (`/draft-review`); `tier` um dos `TIERS`; `saida` o token que libera a
- * etapa seguinte; `rodadas` (inteiro ≥ 1) o teto da etapa que roda em
- * rodadas; `empurra` (booleano, no máximo uma) a etapa que empurra o ramo e
+ * (`/spec-review`); `tier` um dos `TIERS`; `saida` o token que libera a
+ * etapa seguinte; `rodadas` marca a etapa que roda em rodadas (`true` sem
+ * teto, ou o inteiro ≥ 1 do teto); `empurra` (booleano, no máximo uma) a etapa que empurra o ramo e
  * abre a proposta — as outras commitam e não empurram. Id repetido, campo a mais ou de forma errada recusa.
  */
 function etapas(v, onde) {
@@ -975,7 +988,7 @@ function etapas(v, onde) {
       if (!COMANDO_DA_ETAPA.test(o.comando ?? "")) throw new ErroAdaptador(`${aqui}.comando: esperado /<skill>`);
       if (!TIERS.includes(o.tier)) throw new ErroAdaptador(`${aqui}.tier: esperado um de ${TIERS.join(", ")}`);
       if (!SAIDA_DA_ETAPA.test(o.saida ?? "")) throw new ErroAdaptador(`${aqui}.saida: esperado token sem espaço`);
-      if (o.rodadas !== undefined && (!Number.isInteger(o.rodadas) || o.rodadas < 1)) throw new ErroAdaptador(`${aqui}.rodadas: esperado inteiro >= 1`);
+      if (o.rodadas !== undefined && o.rodadas !== true && (!Number.isInteger(o.rodadas) || o.rodadas < 1)) throw new ErroAdaptador(`${aqui}.rodadas: esperado inteiro >= 1 ou true`);
       return Object.freeze({ id: o.id, comando: o.comando, tier: o.tier, saida: o.saida, ...(o.rodadas === undefined ? {} : { rodadas: o.rodadas }), empurra: o.empurra === true });
     }),
   );
@@ -995,6 +1008,57 @@ function especiesDoModulo(bruto, onde) {
   return Object.freeze(bruto);
 }
 
+/**
+ * A junção do projeto (VEGA-38 T22): export nomeada `juncao` (`{ conferencia: [{ comando, quando? }],
+ * presente?, codigoDoPresente? }`) e `travasDestacadas` (globs). Fora do `default`, pelo mesmo motivo de `especies`.
+ */
+function joinOfModule(mod, onde) {
+  const juncao = mod?.juncao === undefined ? null : objeto(mod.juncao, `${onde}.juncao`);
+  if (juncao) {
+    soCampos(juncao, ["conferencia"], `${onde}.juncao`, ["presente", "codigoDoPresente"]);
+    if (juncao.codigoDoPresente !== undefined) lista(juncao.codigoDoPresente, `${onde}.juncao.codigoDoPresente`);
+    if (!Array.isArray(juncao.conferencia)) throw new ErroAdaptador(`${onde}.juncao.conferencia: esperada lista`);
+    for (const [i, c] of juncao.conferencia.entries()) {
+      soCampos(objeto(c, `${onde}.juncao.conferencia[${i}]`), ["comando"], `${onde}.juncao.conferencia[${i}]`, ["quando"]);
+      if (typeof c.comando !== "string" || !c.comando.trim()) throw new ErroAdaptador(`${onde}.juncao.conferencia[${i}].comando: esperado texto`);
+      if (c.quando !== undefined) lista(c.quando, `${onde}.juncao.conferencia[${i}].quando`);
+    }
+    if (juncao.presente !== undefined && typeof juncao.presente !== "string") throw new ErroAdaptador(`${onde}.juncao.presente: esperado texto`);
+  }
+  const travas = mod?.travasDestacadas === undefined ? Object.freeze([]) : lista(mod.travasDestacadas, `${onde}.travasDestacadas`);
+  return { juncao, travasDestacadas: travas, maestraLoop: maestraLoopOfModule(mod, onde), trocasDeEndereco: addressMovesOfModule(mod, onde) };
+}
+
+/**
+ * As trocas de pasta do projeto (VEGA-38 T75): export nomeada `trocasDeEndereco()`, que devolve pares
+ * `[de, para]`; `de` terminado em `/` é prefixo. Ausente vale `null`: nenhum merge troca endereço.
+ */
+function addressMovesOfModule(mod, onde) {
+  if (mod?.trocasDeEndereco === undefined) return null;
+  const declarada = funcao(mod.trocasDeEndereco, `${onde}.trocasDeEndereco`);
+  return () => {
+    const pares = declarada();
+    if (!Array.isArray(pares) || !pares.every((p) => Array.isArray(p) && p.length === 2 && p.every((x) => typeof x === "string" && x)))
+      throw new ErroAdaptador(`${onde}.trocasDeEndereco: esperada lista de [de, para]`);
+    return pares;
+  };
+}
+
+/**
+ * As peças do projeto que o laço da maestra usa (VEGA-38 T35): export nomeada `maestraLoop`, um
+ * caminho relativo à árvore por peça. Sem ela o laço não publica nem mescla.
+ */
+function maestraLoopOfModule(mod, onde) {
+  if (mod?.maestraLoop === undefined) return null;
+  const pieces = ["stampGuard", "productionHistory", "destructiveExtractor", "report", "mergeRule", "publisher"];
+  const declared = objeto(mod.maestraLoop, `${onde}.maestraLoop`);
+  soCampos(declared, pieces, `${onde}.maestraLoop`);
+  for (const piece of pieces)
+    // Vai para linha de comando: só caminho relativo, sem subir de pasta nem caractere de shell.
+    if (typeof declared[piece] !== "string" || !/^(?!\/)(?!.*\.\.)[\w./-]+$/.test(declared[piece])) throw new ErroAdaptador(`${onde}.maestraLoop.${piece}: esperado caminho relativo`);
+  return Object.freeze({ ...declared });
+}
+
 /** Carrega (uma vez por caminho) e confere o código do adaptador em `caminho`. */
 function carregarCodigo(caminho) {
   if (!CODIGOS.has(caminho)) {
@@ -1007,7 +1071,7 @@ function carregarCodigo(caminho) {
     // VEGA-39 T5: as espécies próprias do projeto vêm da export nomeada `especies` do módulo, nunca de campo do
     // default — o adaptador do ramo segue válido sob o `validarCodigo` de `main`.
     // VEGA-40 T5: o adaptador de despacho (`despachoDoProjeto`) também é export nomeada, pelo mesmo motivo.
-    CODIGOS.set(caminho, Object.freeze({ ...validarCodigo(mod?.default, caminho), especies: especiesDoModulo(mod?.especies, caminho), registrosDeHook: registrosDoModulo(mod?.registrosDeHook, caminho), despacho: despachoDoModulo(mod?.despachoDoProjeto, caminho) }));
+    CODIGOS.set(caminho, Object.freeze({ ...validarCodigo(mod?.default, caminho), especies: especiesDoModulo(mod?.especies, caminho), registrosDeHook: registrosDoModulo(mod?.registrosDeHook, caminho), despacho: despachoDoModulo(mod?.despachoDoProjeto, caminho), ...joinOfModule(mod, caminho) }));
   }
   return CODIGOS.get(caminho);
 }
@@ -1136,16 +1200,18 @@ export function posseDoProjeto(repo, { rodar = spawnSync, prazoMs = PRAZO_DA_POS
  * `null` — declaração `"padrao"` (ou sem o campo), ou medição que diz não ter
  * o que medir (fora da máquina do projeto) — e com `null` o núcleo usa o teto
  * padrão. O teto da ponte é de quem conta as filhas: vivas + `filhasNovas`.
+ * `opcoes` vai à função como veio (o núcleo manda `liveChildren`, as sessões
+ * das filhas vivas).
  * Declarada sem a função, função que lança ou resposta de forma errada recusa
  * (`capacidade-ilegivel`): sem medição o núcleo não inventa número.
  */
-export function capacidadeDoProjeto(repo) {
+export function capacidadeDoProjeto(repo, opcoes) {
   if (lerAdaptador(repo).capacidade !== "codigo") return null;
   const medir = codigoDoAdaptador(repo).capacidade;
   if (!medir) throw new ErroAdaptador('capacidade: a declaração diz "codigo", e o código do adaptador não tem a função capacidade', "capacidade-ilegivel");
   let r;
   try {
-    r = medir();
+    r = medir(opcoes);
   } catch (e) {
     throw new ErroAdaptador(`capacidade: a medição do adaptador falhou (${e?.message ?? String(e)})`, "capacidade-ilegivel");
   }

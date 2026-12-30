@@ -67,7 +67,7 @@ function perguntaNoRegistro(e, { id = novoId(), fase = "F1", sim = SIM, literal 
   const prova = `transcript:${transcript}#u-${id}`;
   const comum = { pergunta_id: id, sessao, ciclo: CICLO, item: "D1", titulo: "sim do ciclo" };
   const linhas = [
-    { chave: chave("abertura", id), versao_esquema: 1, evento: "abertura", carimbo: ABERTA, ...comum, ponteiro: `autorizar-ciclo:${fase}`, itens: [{ numero: 1, titulo: "sim do ciclo", opcoes: [{ letra: "a", texto: sim }, { letra: "b", texto: "não, espera" }] }], ...abertura },
+    { chave: chave("abertura", id), versao_esquema: 1, evento: "abertura", carimbo: ABERTA, ...comum, ponteiro: `autorizar-ciclo:${fase}`, itens: [{ numero: 1, titulo: "sim do ciclo", recomendada: "a", opcoes: [{ letra: "a", texto: sim }, { letra: "b", texto: "não, espera" }] }], ...abertura },
     { chave: chave("resposta", id), versao_esquema: 1, evento: "resposta", carimbo: RESPONDIDA, ...comum, perguntado_em: ABERTA, resposta_literal: literal, escolha: literal.length === 1 ? literal : null, origem_resposta: "agente" },
   ];
   if (autoria !== null) {

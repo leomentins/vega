@@ -61,6 +61,7 @@
  * A forma não grava nada e não conhece destino: só valida e normaliza. A saída
  * é congelada.
  */
+import { situacaoDosItens } from "./escolhas.mjs";
 import { createHash } from "node:crypto";
 
 // Ciclo de import com o renderizador (ele lê `criarPergunta`/`ErroForma` daqui): os dois lados só
@@ -243,7 +244,7 @@ export function ligacoesDasPerguntas(eventos) {
   const ordenados = [...(Array.isArray(eventos) ? eventos : [])].filter((e) => e && typeof e.pergunta_id === "string").sort((a, b) => Date.parse(a.carimbo) - Date.parse(b.carimbo));
   for (const ev of ordenados) {
     if (ev.evento === "abertura" && !aberturas.has(ev.pergunta_id)) aberturas.set(ev.pergunta_id, ev);
-    else if (ev.evento === "resposta" && !respondidas.has(ev.pergunta_id)) respondidas.set(ev.pergunta_id, ev);
+    else if (ev.evento === "resposta" && !respondidas.has(ev.pergunta_id) && situacaoDosItens(ordenados, ev.pergunta_id).fechada) respondidas.set(ev.pergunta_id, ev);
   }
   const out = new Map();
   const de = (id) => {

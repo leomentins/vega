@@ -32,7 +32,7 @@
  *     `pergunta-repetida`              mesmo tipo e mesmo motivo já respondidos na fase;
  *     `instrucao-declarada-em-outputs` superfície de instrução (ou hook) que é arquivo declarado em Outputs;
  *     `teste-que-acompanha-o-codigo`   teste ou contrato do motor fora dos Outputs que acompanha o código declarado;
- *     `publicacao-do-ciclo`            o sim da primeira publicação do ciclo, que cobre as seguintes dele;
+ *     `publicacao-do-ciclo`            registro antigo do sim da primeira publicação do ciclo; só se lê (a cobertura é do plano autorizado);
  *     `decisao-registrada-da-task`     decisão do canonico que cita a task e o caminho trazido (D-VEGA19-33);
  *     `publicacao-que-altera-na-abertura` task que publica alterando o existente, aberta sem pergunta sob o
  *                                     sim do ciclo; gravado na entrada da fase (`herdar-autorizacao`), e a
@@ -74,15 +74,19 @@
  *   — `publicacao-do-ciclo`: `agente`, ponteiro = a marca `conferida`.
  * Marca `autorizada` antiga, sem o trailer, segue o caminho legado (git, gate
  * byte a byte + PHI), só para ciclos já fechados e para a F2 do VEGA-19.
+ * Para publicação, a marca sem pergunta provada só cobre se está na lista
+ * fechada de `legacy-yes-marks.mjs` (VEGA-38 T73).
  */
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { INSTRUCOES_AUSENTES, PROJETO_DE_TESTE, RAIZ_DO_PLUGIN, caminhoDeCodigo, caminhoDoEmbutido, codigoDoAdaptador, ehNomeEmbutido, lerAdaptador } from "./adaptador.mjs";
-import { git as rodarGit } from "./git-exec.mjs";
-import { tituloNormalizado } from "./medir-paradas.mjs";
+import { git as rodarGit, tentarGit } from "./git-exec.mjs";
+import { tituloNormalizado } from "./normalized-title.mjs";
 import { casaAlgum, casaProtegido, ErroPlano } from "./ler-plano.mjs";
 import { shasAlheios, trailers as lerTrailers } from "./marcas.mjs";
+import { isNewMode } from "./stop-scope.mjs";
 
 /** Os casos que seguem sem pergunta, mais o registro de origem do sim (`resposta-do-operador`). */
 export const CASOS = Object.freeze({
@@ -129,7 +133,7 @@ export const MOTIVOS_DE_INTEGRIDADE = Object.freeze(["faixa-com-marca-da-conduca
 
 /**
  * Tipos de pergunta que nunca seguem por repetição: a publicação não segue
- * por repetição porque tem o caso próprio (`publicacao-do-ciclo`, D-VEGA37-52).
+ * por repetição porque o que a cobre é o plano autorizado (`publicacaoAutorizada`).
  */
 export const TIPOS_QUE_NUNCA_REPETEM = Object.freeze(["publicacao", "publicar", "task-sensivel"]);
 
@@ -1169,7 +1173,18 @@ export function exigirPerguntaDoAutorizar({ repo, perguntas, pergunta_id, ciclo,
       : escolhas.some((e) => Number(e?.numero) === Number(numero) && String(e?.letra ?? "").toLowerCase() === letra);
   if (!letra || !escolheu)
     throw new ErroPlano("resposta-nao-autoriza", `a resposta de ${pergunta_id} não escolhe a opção que autoriza (${letra || "?"}): ${JSON.stringify(escolhas.map((e) => `${e?.numero ?? ""}${e?.letra ?? ""}`))}`);
-  const usos = marcasQueCitamAPergunta(repo, pergunta_id, { rodar }).filter((sha) => !marca || !sha.startsWith(marca));
+  // Na pergunta que autoriza o ciclo (`autorizar-ciclo:<fase>`), só a opção recomendada autoriza,
+  // salvo a da adoção, que nasce sem recomendada (`ehAdocaoSemRecomendada`); na
+  // resposta de uma parada (`daParada`) a escolhida segue valendo. A marca já gravada (`marca`) é
+  // releitura do sim dado antes, e não se rejulga (VEGA-38 T74).
+  if (marca === null && ab.ponteiro === `${PONTEIRO_DO_AUTORIZAR}${fase}`) {
+    const recomendada = String(itens[0]?.recomendada ?? ab.recomendada ?? "").toLowerCase();
+    if (recomendada !== letra && !ehAdocaoSemRecomendada(aparado, recomendada))
+      throw new ErroPlano("resposta-nao-autoriza", `a resposta de ${pergunta_id} escolhe ${letra}, que não é a opção recomendada (${recomendada || "nenhuma"}): só a recomendada autoriza o ciclo`);
+  }
+  // Modo novo (VEGA-38 T59): cada fase grava na linha dela, então o reuso se conta no HEAD e em todas.
+  const tips = isNewMode(repo, ciclo, { rodar }) ? [...linhasDoCiclo(repo, ciclo, { rodar }).values()] : [];
+  const usos = marcasQueCitamAPergunta(repo, pergunta_id, { rodar, tips }).filter((sha) => !marca || !sha.startsWith(marca));
   if (usos.length > 0)
     throw new ErroPlano("pergunta-reusada", `a pergunta ${pergunta_id} já autorizou ${usos[0].slice(0, 8)}: uma pergunta autoriza uma marca só`);
   // O sim veio da pergunta de uma parada: quem grava a marca é avisado (`Conducao-Pergunta-Parada`).
@@ -1244,19 +1259,59 @@ export function exigirPerguntaCitadaDaMarca({ repo, perguntas, pergunta_id, cicl
 }
 
 /**
+ * A pergunta da adoção nasce sem recomendada (`camposDaAdocao`: só o operador sabe se a task com commit
+ * terminou), e a opção que adota tem texto fixo (`textoDoSimDaAdocao`): só com as duas coisas a falta de
+ * recomendação não recusa. `sim` já aparado; `recomendada` é a da abertura.
+ */
+export function ehAdocaoSemRecomendada(sim, recomendada) {
+  return !recomendada && /^adotar T\d+–T\d+ como feitas à mão e retomar o laço na T\d+$/.test(sim);
+}
+
+/**
+ * O texto do sim vem da marca, que a sessão escreve: ser igual a uma opção da pergunta não basta, porque a
+ * opção escolhida pode ser o "não". Como prova para publicar, a opção é a que a ABERTURA recomendou, e nunca
+ * uma recusa (a mesma regra do que apaga, `publicacao-nomes.mjs`). Falta de recomendação recusa, salvo na
+ * pergunta da adoção, que nasce sem recomendada e cuja opção que adota tem texto fixo (`textoDoSimDaAdocao`).
+ */
+export function exigirSimRecomendado({ perguntas, pergunta_id, ciclo, fase, sim }) {
+  const aparado = String(sim ?? "").trim();
+  const itens = perguntas.perguntaDoAutorizar(pergunta_id, Object.freeze({ ciclo, fase, sim }))?.abertura?.itens ?? [];
+  const autoriza = itens.some((it) => (it?.opcoes ?? []).some((o) => String(o?.texto ?? "").trim() === aparado && (o.letra === it.recomendada || ehAdocaoSemRecomendada(aparado, it.recomendada))));
+  if (!autoriza || /^(n[ãa]o|adiar|parar|cancelar)(?![\p{L}])/iu.test(aparado))
+    throw new ErroPlano("resposta-nao-autoriza", `a opção escolhida em ${pergunta_id} não é a recomendada, ou é uma recusa: não prova o sim`);
+}
+
+/**
  * As marcas `Conducao: F<n> autorizada` do HEAD que citam `pergunta_id` pelo
  * trailer `Conducao-Pergunta` e não são herdadas (sem `Conducao-Herdada` na
  * forma de SHA inteiro: a herança leva a pergunta da origem, não a usa de
  * novo; trailer torto conta como uso).
  */
-export function marcasQueCitamAPergunta(repo, pergunta_id, { rodar = rodarGit } = {}) {
-  const bruto = rodar(repo, ["log", "-F", `--grep=${pergunta_id}`, `--format=%H${SEP_CAMPO}%s${SEP_CAMPO}%b${SEP_REG}`, "HEAD"]);
+export function marcasQueCitamAPergunta(repo, pergunta_id, { rodar = rodarGit, tips = [] } = {}) {
+  const bruto = rodar(repo, ["log", "-F", `--grep=${pergunta_id}`, `--format=%H${SEP_CAMPO}%s${SEP_CAMPO}%b${SEP_REG}`, "HEAD", ...tips]);
   const out = [];
   for (const reg of bruto.split(SEP_REG)) {
     const [sha, subject, corpo = ""] = reg.replace(/^\n/, "").split(SEP_CAMPO);
     if (!sha || !/^Conducao: F\d{1,2} autorizada$/.test(String(subject).trim())) continue;
     const tr = lerTrailers(corpo);
     if (tr[TRAILER.pergunta] === pergunta_id && !/^[0-9a-f]{40}$/.test(tr["Conducao-Herdada"] ?? "")) out.push(sha.trim());
+  }
+  return out;
+}
+
+/**
+ * As pontas das linhas de fase do ciclo no origin, com os objetos trazidos: `Map fase → sha`. Sem
+ * conseguir ler, recusa: o que não se lê nunca vale como linha sem uso.
+ */
+export function linhasDoCiclo(repo, ciclo, { rodar = rodarGit } = {}) {
+  const prefix = `refs/conducao-busca/${ciclo}/sim-${process.pid}/`;
+  const f = tentarGit(repo, ["fetch", "--no-tags", "--quiet", "origin", `+refs/conducao-linha/${ciclo}/*:${prefix}*`], { rede: true });
+  if (f.status !== 0) throw new ErroPlano("linha-ilegivel", `não li as linhas de ${ciclo} no origin: ${String(f.erro).split("\n")[0]}`);
+  const out = new Map();
+  for (const line of rodar(repo, ["for-each-ref", "--format=%(refname) %(objectname)", prefix]).split("\n").filter(Boolean)) {
+    const [name, sha] = line.split(" ");
+    out.set(name.slice(prefix.length), sha);
+    tentarGit(repo, ["update-ref", "-d", name]);
   }
   return out;
 }
@@ -2016,37 +2071,300 @@ export function pedidoDeCaso({ caso, fase, origem, task = null, motivo = null, t
   return Object.freeze({ caso, fase, origem: origem ?? null, task, motivo, tasks: Object.freeze([...tasks]) });
 }
 
-// ── o sim da publicação do ciclo (T47, D-VEGA37-52) ─────────────────────────
+// ── a publicação coberta pelo sim do operador (VEGA-38 T29 e T67, AC-VEGA38-12 e -22) ──
 
-const PREFIXO_DA_PUBLICADA = "Publicada com o sim do operador: ";
+/** Os alvos de cada verbo, lidos dos Outputs; `null` = o alvo não se determina. */
+const ALVOS_DO_VERBO = Object.freeze({
+  "db push": (outputs) => {
+    const daPasta = outputs.filter((o) => /(^|\/)supabase\/migrations(\/|$)/.test(o));
+    return daPasta.length && daPasta.every((o) => /\/[^/*?{}[\]]+\.sql$/.test(o)) ? daPasta : null;
+  },
+  "functions deploy": (outputs) => {
+    const daPasta = outputs.filter((o) => /(^|\/)supabase\/functions(\/|$)/.test(o));
+    const nomes = daPasta.map((o) => /supabase\/functions\/([a-z0-9][\w-]*)\//i.exec(o)?.[1]);
+    return nomes.length && nomes.every(Boolean) ? nomes : null;
+  },
+  "vercel --prod": (outputs) => {
+    const nomes = outputs.map((o) => /^apps\/([\w-]+)\//.exec(o)?.[1]).filter(Boolean);
+    return nomes.length ? nomes : null;
+  },
+});
 
 /**
- * O registro `publicacao-do-ciclo` que cobre a publicação no ciclo `ciclo`: o
- * primeiro gravado nele, ou null. Vale só no ciclo em que foi gravado; nasce
- * só da conferência da primeira publicação, nunca de texto de mensagem. Puro.
+ * A identidade da publicação de uma task (D-VEGA38-52): a task, a linha `**Publicação:**`, os verbos
+ * e os alvos. Sem alvo determinável em algum verbo, entram os Outputs inteiros: só a mudança do que
+ * o plano declara muda a chave. Puro.
  */
-export function simDaPublicacaoDoCiclo({ consentimentos = [], ciclo }) {
-  return consentimentos.find((c) => c.caso === CASOS.publicacaoDoCiclo && c.ciclo === ciclo) ?? null;
+export function chaveDaPublicacao(t) {
+  const unicos = (l) => [...new Set(l)].sort();
+  const verbos = unicos(t.publicacao ?? []);
+  const outputs = t.outputs ?? [];
+  // `db-publish` é o nome do script do `db push`/`functions deploy`, não um verbo a mais.
+  const efetivos = verbos.some((v) => v !== "db-publish" && ALVOS_DO_VERBO[v]) ? verbos.filter((v) => v !== "db-publish") : verbos;
+  const alvos = efetivos.map((v) => ALVOS_DO_VERBO[v]?.(outputs) ?? null);
+  const determinado = alvos.length > 0 && alvos.every(Boolean);
+  const linha = String(t.publicacaoDeclarada ?? "").replace(/\s+/g, " ").trim();
+  const corpo = [t.id, linha, verbos, determinado ? alvos.map(unicos) : ["outputs", unicos(outputs)]];
+  return createHash("sha256").update(JSON.stringify(corpo)).digest("hex").slice(0, 16);
 }
 
 /**
- * O gate irmão do de PHI para `publicacao-do-ciclo`: o sim que o caso grava já
- * está no git, no corpo (sem trailers) da marca `conferida` da primeira
- * publicação, que começa por `Publicada com o sim do operador: <sim>`. Aceita
- * só esse texto, seguido do fim do corpo ou de outro parágrafo; texto de
- * mensagem nunca. Mesma forma `{ recusar, mensagem }` do gate de PHI.
+ * O que o sim do operador cobre. `sins` são as autorizações que ele viu (nem herdadas, nem vindas de
+ * parada ou de ponteiro livre), na ordem, cada uma com a marca (`origem`) e as `tasks` do plano
+ * daquela marca: o sim do ciclo (`tudo`) troca o conjunto inteiro; o de fase, só as tasks da fase.
+ * `recusas` (`{ task, quando }`) são os "não" registrados; `proprios` (`{ task, chave, sha,
+ * abertaEm }`) os sins à pergunta própria de uma publicação. Toda task que declara publicação conta,
+ * inclusive a do Pós-merge do fechamento e a transferida a outra task. Puro.
  */
-export function gateDaConferenciaPublicada(corpoDaConferida) {
-  if (typeof corpoDaConferida !== "string" || !corpoDaConferida)
-    throw new ErroPlano("origem-sem-sim", "gate da publicação do ciclo sem o corpo da conferência");
-  return (entrada) => {
-    const sim = typeof entrada?.corpo === "string" ? entrada.corpo : "";
-    const linha = `${PREFIXO_DA_PUBLICADA}${sim}`;
-    const resto = sim && corpoDaConferida.startsWith(linha) ? corpoDaConferida.slice(linha.length) : null;
-    return resto === "" || resto?.startsWith("\n\n")
-      ? { recusar: false }
-      : { recusar: true, mensagem: "texto diferente do sim da conferência publicada: só o sim gravado no git vale, texto de mensagem nunca" };
-  };
+export function publicacoesAutorizadas(sins = [], { recusas = [], proprios = [] } = {}) {
+  const mapa = new Map();
+  for (const { origem, tudo, tasks } of sins) {
+    if (tudo) mapa.clear();
+    for (const t of tasks) {
+      if (t.publicacao.length) mapa.set(t.id, { origem, publicacao: [...t.publicacao], chave: chaveDaPublicacao(t) });
+      else mapa.delete(t.id);
+    }
+  }
+  return Object.assign(mapa, { recusas, proprios });
+}
+
+const DECLARA_QUE_ALTERA_RE = /destrutiv|\bapag|\balter|\bsubstitu|\bremov|\bn[ãa]o\b[^;.]*aditiv|aditiv\w*\)?\s*[:=]?\s*n[ãa]o\b|\b(?:update|delete|truncate|drop|rename|revoke)\b/i;
+const DECLARA_QUE_SO_ACRESCENTA_RE = /\baditiv|\bacr[ée]scimo|s[óo] acrescenta/i;
+const LEVA_AO_BANCO_RE = /db push|db-publish|estado\.mjs db push|^Publicação: sim$/;
+
+/**
+ * A publicação de `t` apaga ou altera dado ou coluna, ou não se prova que só acrescenta: a que vai
+ * ao banco sem se declarar aditiva entra aqui (lado conservador). Puro.
+ */
+export function publicacaoQueApaga(t) {
+  const linha = String(t?.publicacaoDeclarada ?? "");
+  if (DECLARA_QUE_ALTERA_RE.test(linha) || (t?.someDoBanco ?? []).length) return true;
+  return (t?.publicacao ?? []).some((v) => LEVA_AO_BANCO_RE.test(v)) && !DECLARA_QUE_SO_ACRESCENTA_RE.test(linha);
+}
+
+/**
+ * O que cobre a publicação da task `t`, ou null (sem mapa, ninguém é coberto). O sim à pergunta
+ * própria daquela publicação vale sempre que a pergunta nasceu depois do último "não"; o plano visto
+ * só vale sem "não" nenhum e com a publicação igual; a liberação antecipada (`mapa.liberacao`, relida
+ * do registro) só vale sem "não" nenhum e nunca para a que apaga (`apaga`: o SQL diz que apaga).
+ */
+export function publicacaoAutorizada(mapa, t, { apaga = false } = {}) {
+  if (!mapa || !t?.publicacao?.length) return null;
+  const chave = chaveDaPublicacao(t);
+  const nao = (mapa.recusas ?? []).filter((r) => r.task === t.id);
+  const ultimoNao = nao.length ? Math.max(...nao.map((r) => r.quando)) : null;
+  // A marca é só o ponteiro: com `conferir`, o sim se relê no registro, e a hora que vale é a dele.
+  const proprio = (mapa.proprios ?? []).find((p) => {
+    if (p.task !== t.id || p.chave !== chave) return false;
+    const abertaEm = mapa.conferir ? mapa.conferir(p, t) : p.abertaEm;
+    return abertaEm !== null && (ultimoNao === null || abertaEm >= ultimoNao);
+  });
+  if (proprio) return { origem: proprio.sha, publicacao: [...t.publicacao], chave };
+  if (ultimoNao !== null) return null;
+  const visto = mapa.get(t.id);
+  if (visto?.chave === chave) return visto;
+  if (apaga || publicacaoQueApaga(t)) return null;
+  const vigente = mapa.liberacao?.() ?? null;
+  const liberada = vigente && !vigente.recusadas.includes(t.id) ? vigente.pergunta : null;
+  return liberada ? { origem: liberada, publicacao: [...t.publicacao], chave, liberada } : null;
+}
+
+/** O ponteiro da pergunta própria de uma publicação. */
+export const PONTEIRO_DA_PUBLICACAO = "publicacao:";
+
+/** O texto da opção que autoriza só esta: nomeia a task, os verbos e a chave daquela publicação. */
+export function opcaoDaPublicacao(ciclo, t) {
+  return `Publicar ${t.id} de ${ciclo}: ${t.publicacao.join(", ")} (publicação ${chaveDaPublicacao(t)})`;
+}
+
+/** As três opções da pergunta de publicação nova, derivadas do texto da primeira. */
+function opcoesDeQuemPublica(ciclo, task, chave, primeira) {
+  return [
+    { id: "sim", letra: "a", texto: primeira },
+    { id: "liberar", letra: "b", texto: `Publicar ${task} de ${ciclo} e liberar as próximas publicações deste ciclo (publicação ${chave})` },
+    { id: "nao", letra: "c", texto: `Não publicar ${task}` },
+  ];
+}
+
+/** As três opções de texto fixo da pergunta de publicação de `t` (VEGA-38 T68). */
+export function opcoesDaPublicacao(ciclo, t) {
+  return opcoesDeQuemPublica(ciclo, t.id, chaveDaPublicacao(t), opcaoDaPublicacao(ciclo, t));
+}
+
+/** As duas opções da pergunta que o operador pede para retirar a liberação. */
+export function opcoesDaRetirada(ciclo) {
+  return [
+    { id: "manter", letra: "a", texto: `Manter a liberação das próximas publicações de ${ciclo}` },
+    { id: "retirar", letra: "b", texto: `Retirar a liberação das próximas publicações de ${ciclo}` },
+  ];
+}
+
+/** As opções do item são exatamente `esperadas`: mesma quantidade, letra e texto byte a byte. */
+function mesmoConjunto(opcoes, esperadas) {
+  return (
+    Array.isArray(opcoes) &&
+    opcoes.length === esperadas.length &&
+    esperadas.every((e, i) => String(opcoes[i]?.letra ?? "").toLowerCase() === e.letra && opcoes[i]?.texto === e.texto)
+  );
+}
+
+/** A opção que a resposta escolheu, só quando ela escolhe uma e uma só; senão null. */
+function opcaoEscolhida(opcoes, escolhas) {
+  if (!Array.isArray(escolhas) || escolhas.length !== 1) return null;
+  const letra = String(escolhas[0]?.letra ?? "").toLowerCase();
+  return opcoes.find((o) => o.letra === letra) ?? null;
+}
+
+/**
+ * Confere o sim à pergunta própria da publicação de `t`: resposta de origem humana, deste ciclo,
+ * ponteiro `publicacao:<ciclo>`, um item só, as três opções byte a byte e a resposta escolhendo uma
+ * das duas que publicam (igual ao `--sim`, quando dado). Devolve `{ origem, abertaEm }`.
+ */
+export function exigirPerguntaDaPublicacao({ perguntas, pergunta_id, ciclo, t, sim = null }) {
+  if (!PERGUNTA_ID_RE.test(pergunta_id ?? "")) throw new ErroPlano("pergunta-ausente", `a publicação de ${t.id} fora do que o sim viu exige --pergunta <p-…> (ponteiro ${PONTEIRO_DA_PUBLICACAO}${ciclo}), veio ${JSON.stringify(pergunta_id ?? null)}; texto em --sim sozinho não basta`);
+  if (!perguntas || typeof perguntas.perguntaDoAutorizar !== "function")
+    throw new ErroPlano("registro-nao-declarado", `sem registro de perguntas, ${pergunta_id} não se confere: nada gravado (fail-closed)`);
+  const esperadas = opcoesDaPublicacao(ciclo, t);
+  const publicam = esperadas.slice(0, 2);
+  let r;
+  try {
+    r = perguntas.perguntaDoAutorizar(pergunta_id, Object.freeze({ ciclo, fase: null, sim: sim ?? esperadas[0].texto }));
+  } catch (e) {
+    throw new ErroPlano("origem-sem-prova", `a pergunta ${pergunta_id} não se lê (${String(e?.message ?? e).split("\n")[0]}): nada gravado`);
+  }
+  const origem = origemHumanaOuRecusa(r, pergunta_id);
+  // Quem libera publicação é o sim provado: o repasse de outra sessão é ela quem atesta (VEGA-38 T69).
+  if (!ORIGENS_QUE_LIBERAM.includes(origem)) throw new ErroPlano("origem-sem-prova", `a resposta de ${pergunta_id} é ${origem}, sem prova: não autoriza publicação — o operador responde nesta sessão, ou o recibo dele se confere pelo get_event`);
+  const ab = r?.abertura ?? null;
+  if (!ab || ab.pergunta_id !== pergunta_id) throw new ErroPlano("pergunta-sem-abertura", `a pergunta ${pergunta_id} não tem abertura no registro`);
+  if (ab.ciclo !== ciclo) throw new ErroPlano("pergunta-de-outro-ciclo", `a pergunta ${pergunta_id} é do ciclo ${JSON.stringify(ab.ciclo ?? null)}, não de ${ciclo}`);
+  if (ab.ponteiro !== `${PONTEIRO_DA_PUBLICACAO}${ciclo}`)
+    throw new ErroPlano("pergunta-de-outra-coisa", `a pergunta ${pergunta_id} aponta ${JSON.stringify(ab.ponteiro ?? null)}, não ${PONTEIRO_DA_PUBLICACAO}${ciclo}: sim dado a outra pergunta não acrescenta publicação`);
+  const itens = Array.isArray(ab.itens) ? ab.itens : [];
+  if (itens.length !== 1) throw new ErroPlano("pergunta-fora-da-convencao", `a pergunta ${pergunta_id} tem ${itens.length} itens: a de publicação tem um só`);
+  if (!mesmoConjunto(itens[0]?.opcoes, esperadas) || (sim !== null && !publicam.some((o) => o.texto === String(sim).trim())))
+    throw new ErroPlano("sim-diferente-da-pergunta", `as opções de ${pergunta_id} têm de ser, byte a byte, ${JSON.stringify(esperadas.map((o) => o.texto))}, e o --sim uma das duas que publicam`);
+  const escolhida = opcaoEscolhida(esperadas, r.escolhas);
+  if (!publicam.includes(escolhida) || (sim !== null && escolhida.texto !== String(sim).trim()))
+    throw new ErroPlano("resposta-nao-autoriza", `a resposta de ${pergunta_id} não escolhe a opção que publica`);
+  const abertaEm = Date.parse(ab.carimbo ?? "") / 1000;
+  if (!Number.isFinite(abertaEm)) throw new ErroPlano("pergunta-sem-abertura", `a abertura de ${pergunta_id} não tem hora`);
+  return { origem, abertaEm };
+}
+
+// ── a liberação antecipada (VEGA-38 T68, AC-VEGA38-22) ──────────────────────
+
+const PRAZO_DA_LISTA_MS = 60_000;
+export const ORIGENS_QUE_LIBERAM = Object.freeze(["digitado", "digitado-no-hub-conferido"]);
+
+/** Os eventos das perguntas do ciclo, pelo registro que o projeto declara (`pergunta/comando.mjs`). */
+function eventosDoRegistro(repo, ciclo) {
+  const codigo = [
+    `const m = await import(${JSON.stringify(new URL("../pergunta/comando.mjs", import.meta.url).href)});`,
+    "const [repo, ciclo] = process.argv.slice(1);",
+    "const r = await (await m.registroDoProjeto(repo)).ler({ ciclo });",
+    "process.stdout.write(JSON.stringify({ eventos: r.eventos, sem_registro: Boolean(r.sem_registro), truncado: Boolean(r.truncado || r.descartadas) }));",
+  ].join("\n");
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", codigo, repo, ciclo], { encoding: "utf8", timeout: PRAZO_DA_LISTA_MS, maxBuffer: 64 * 1024 * 1024 });
+  if (r.error || r.status !== 0) throw new Error(`o registro não respondeu (${r.error?.code ?? `exit ${r.status}`})`);
+  return JSON.parse(String(r.stdout).trim().split("\n").at(-1));
+}
+
+/** O que a resposta de uma pergunta do ponteiro faz: `libera` · `retira` · `recusa` (o "não" de uma task) · `nada`; o resto lança. */
+function efeitoDaResposta({ perguntas, pergunta_id, ciclo }) {
+  const r = perguntas.perguntaDoAutorizar(pergunta_id, Object.freeze({ ciclo, fase: null, sim: null }));
+  const origem = origemHumanaOuRecusa(r, pergunta_id);
+  const ab = r?.abertura ?? null;
+  if (ab?.pergunta_id !== pergunta_id || ab.ciclo !== ciclo || ab.ponteiro !== `${PONTEIRO_DA_PUBLICACAO}${ciclo}` || ab.itens?.length !== 1)
+    throw new Error(`${pergunta_id} fora da forma`);
+  const opcoes = ab.itens[0]?.opcoes;
+  const retirada = opcoesDaRetirada(ciclo);
+  if (mesmoConjunto(opcoes, retirada)) {
+    const escolhida = opcaoEscolhida(retirada, r.escolhas);
+    if (!escolhida) throw new Error(`${pergunta_id} sem opção escolhida`);
+    return { efeito: escolhida.id === "retirar" ? "retira" : "nada", ab };
+  }
+  // A de publicação: a task e a chave saem da primeira opção, e as outras duas se derivam delas.
+  const primeira = String(opcoes?.[0]?.texto ?? "");
+  const m = /^Publicar (T\d{1,3}) de (\S+): .+ \(publicação ([0-9a-f]{16})\)$/.exec(primeira);
+  const esperadas = m && m[2] === ciclo ? opcoesDeQuemPublica(ciclo, m[1], m[3], primeira) : null;
+  if (!esperadas || !mesmoConjunto(opcoes, esperadas)) throw new Error(`${pergunta_id} não é pergunta montada pela condução`);
+  const escolhida = opcaoEscolhida(esperadas, r.escolhas);
+  if (!escolhida) throw new Error(`${pergunta_id} sem opção escolhida`);
+  // O repasse de outra sessão é quem repassa que o atesta: serve para retirar, nunca para liberar.
+  if (escolhida.id === "liberar" && !ORIGENS_QUE_LIBERAM.includes(origem)) throw new Error(`${pergunta_id}: ${origem} não libera`);
+  return { efeito: { liberar: "libera", nao: "recusa" }[escolhida.id] ?? "nada", task: m[1], ab };
+}
+
+/**
+ * A liberação das próximas publicações do ciclo que está valendo (`{ pergunta, recusadas }`), ou
+ * null. Lê o registro a cada chamada: nunca marca, trailer ou `--sim`. Vale a resposta mais nova
+ * que libera, pela hora dela, enquanto nada respondido depois de a pergunta dela ser aberta retirar:
+ * a resposta antiga gravada com atraso não passa na frente da retirada. "Não", "só esta" e "manter"
+ * não a desfazem; a task do "não" fica fora (`recusadas`). Registro fora do ar, cortado, resposta
+ * sem prova humana, ilegível ou a confirmar ⇒ null (recusa), com o motivo em `avisar`.
+ */
+export function liberacaoVigente({ repo, ciclo, avisar = AVISO_PADRAO, perguntas }) {
+  try {
+    perguntas ??= pecasDoConsentimento(repo).perguntas;
+    if (!perguntas || typeof perguntas.perguntaDoAutorizar !== "function") throw new Error("sem registro de perguntas");
+    const lido = typeof perguntas.eventosDoCiclo === "function" ? perguntas.eventosDoCiclo(ciclo) : eventosDoRegistro(repo, ciclo);
+    if (lido?.sem_registro || lido?.truncado || !Array.isArray(lido?.eventos)) throw new Error("registro fora do ar ou leitura cortada");
+    const doPonteiro = new Set(lido.eventos.filter((e) => e.evento === "abertura" && e.ciclo === ciclo && e.ponteiro === `${PONTEIRO_DA_PUBLICACAO}${ciclo}`).map((e) => e.pergunta_id));
+    const respondidas = new Set(lido.eventos.filter((e) => e.evento === "resposta").map((e) => e.pergunta_id));
+    const quando = new Map();
+    for (const e of lido.eventos) {
+      // A leitura a confirmar de pergunta sem resposta é resposta que ainda não se lê.
+      if (!["resposta", "a-confirmar"].includes(e.evento) || !doPonteiro.has(e.pergunta_id)) continue;
+      if (e.evento === "a-confirmar" && respondidas.has(e.pergunta_id)) continue;
+      const hora = Date.parse(e.carimbo ?? "");
+      if (!Number.isFinite(hora)) throw new Error(`resposta de ${e.pergunta_id} sem hora`);
+      quando.set(e.pergunta_id, Math.max(hora, quando.get(e.pergunta_id) ?? hora));
+    }
+    let libera = null;
+    const recusadas = new Set();
+    for (const [pergunta_id, hora] of [...quando].sort((x, y) => y[1] - x[1])) {
+      let lida;
+      try {
+        if (!respondidas.has(pergunta_id)) throw new Error(`${pergunta_id} a confirmar`);
+        lida = efeitoDaResposta({ perguntas, pergunta_id, ciclo });
+      } catch (e) {
+        // Ilegível de antes da pergunta que libera não a alcança.
+        if (libera && hora <= libera.abertaEm) continue;
+        throw e;
+      }
+      if (lida.efeito === "recusa") recusadas.add(lida.task);
+      if (lida.efeito === "retira" && (!libera || hora > libera.abertaEm)) return null;
+      if (lida.efeito === "libera" && !libera) {
+        const abertaEm = Date.parse(lida.ab.carimbo ?? "");
+        if (!Number.isFinite(abertaEm)) throw new Error(`${pergunta_id} sem hora de abertura`);
+        libera = { pergunta: pergunta_id, abertaEm };
+      }
+    }
+    return libera ? { pergunta: libera.pergunta, recusadas: [...recusadas] } : null;
+  } catch (e) {
+    avisar(`conducao: a liberação de publicações de ${ciclo} não se confere (${String(e?.message ?? e).split("\n")[0]}): não vale\n`);
+    return null;
+  }
+}
+
+export const SUBJECT_DO_SIM_DA_PUBLICACAO_RE = /^Conducao: (T\d{1,3}) publicacao autorizada$/;
+
+/** Os sins próprios gravados no histórico de `refs`: `[{ task, chave, sha, abertaEm, pergunta }]`. */
+export function lerSinsDaPublicacao(repo, { refs = ["HEAD"], ciclo, rodar = rodarGit } = {}) {
+  const bruto = rodar(repo, ["log", "--extended-regexp", "--grep=^Conducao: T[0-9]{1,3} publicacao autorizada$", `--format=%H${SEP_CAMPO}%s${SEP_CAMPO}%b${SEP_REG}`, ...refs]);
+  const alheios = new Set(refs.flatMap((ref) => [...shasAlheios(repo, ref, (a) => rodar(repo, a))]));
+  const out = [];
+  for (const reg of bruto.split(SEP_REG)) {
+    const [sha, subject, corpo = ""] = reg.replace(/^\n/, "").split(SEP_CAMPO);
+    const m = SUBJECT_DO_SIM_DA_PUBLICACAO_RE.exec(subject ?? "");
+    if (!m || alheios.has(sha.trim())) continue;
+    const tr = lerTrailers(corpo);
+    const abertaEm = Number(tr["Conducao-Pergunta-Aberta"]);
+    if (tr["Conducao-Ciclo-Id"] !== ciclo || !PERGUNTA_ID_RE.test(tr["Conducao-Pergunta"] ?? "") || !Number.isFinite(abertaEm)) continue;
+    out.push({ task: m[1], chave: tr["Conducao-Publicacao-Chave"] ?? null, sha: sha.trim(), abertaEm, pergunta: tr["Conducao-Pergunta"] });
+  }
+  return out;
 }
 
 // ── o sim herdado (T20, D-VEGA37-35) ────────────────────────────────────────

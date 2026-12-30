@@ -4,9 +4,11 @@
  * Sistoli, o leitor do registro chega por parâmetro.
  */
 import { test } from "node:test";
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { LINHA_DE_BASE, MOTIVOS_DE_JULGAMENTO, MOTIVOS_DE_PROTOCOLO, formatar, instante, medir, medirParadas, medirPorEspecie, motivosDoPonteiro, naturezaDe, parsear, percentil, principal, tituloNormalizado } from "../medir-paradas.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
@@ -259,4 +261,35 @@ test("constante nova cita a medida de origem", (t) => {
     assert.match(b, /Origem:.*(\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2})/, `bloco sem Origem e data: ${b.split("\n")[0]}`);
     assert.match(b, /Regra:/, `bloco sem a regra do percentil: ${b.split("\n")[0]}`);
   }
+});
+
+// Os testes acima injetam a leitura e não passam pelos imports do registro: este roda o arquivo como
+// processo, pelo caminho que o passe usa, contra um projeto de mentira.
+function projetoDeMentira(aberturas) {
+  const raiz = pastaTemporaria("medir-paradas-projeto-");
+  mkdirSync(path.join(raiz, ".vega"), { recursive: true });
+  const exemplo = JSON.parse(readFileSync(path.join(import.meta.dirname, "../../../exemplo/.vega/declaracao.json"), "utf8"));
+  exemplo.conducao.codigo = "mentira.mjs";
+  writeFileSync(path.join(raiz, ".vega", "declaracao.json"), JSON.stringify(exemplo));
+  const modulo = (rel) => JSON.stringify(pathToFileURL(path.join(import.meta.dirname, rel)).href);
+  writeFileSync(
+    path.join(raiz, ".vega", "mentira.mjs"),
+    [
+      `export { default } from ${modulo("../adaptadores/superpowers.mjs")};`,
+      `import { pecasDuble } from ${modulo("../../pergunta/__tests__/dubles.mjs")};`,
+      `export function pecasDaPergunta() {`,
+      `  return { ...pecasDuble().pecas, lerEventosDoGit: () => ({ eventos: ${JSON.stringify(aberturas)}, descartadas: [] }) };`,
+      `}`,
+    ].join("\n"),
+  );
+  return raiz;
+}
+
+test("o medidor rodado como comando termina e mede", () => {
+  const comando = path.join(import.meta.dirname, "../medir-paradas.mjs");
+  const r = spawnSync(process.execPath, [comando, "--repo", projetoDeMentira(ABERTURAS), "--pasta", pastaDeLog(LINHAS), "--json"], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(r.status, 0, r.stderr);
+  const medida = JSON.parse(r.stdout);
+  assert.equal(medida.tasks_conduzidas, 4);
+  assert.equal(medida.paradas, 5);
 });

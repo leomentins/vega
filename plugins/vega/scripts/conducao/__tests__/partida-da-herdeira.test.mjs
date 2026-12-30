@@ -246,7 +246,7 @@ test("o pré-voo recusa herdeira com época divergente", (t) => {
 // T49 (achados 1 e 2 da prova da T28): o pré-voo da herdeira confere a época,
 // que só o passar-posse sobe; a ordem escrita tem de pôr o passar-posse antes.
 test("a skill põe o pré-voo da herdeira depois do passar-posse", () => {
-  const skill = readFileSync(path.resolve(import.meta.dirname, "..", "..", "..", "skills", "conducao", "SKILL.md"), "utf8");
+  const skill = readFileSync(path.resolve(import.meta.dirname, "..", "..", "..", "skills", "conduct", "SKILL.md"), "utf8");
   const inicio = skill.indexOf("\n## 6.");
   assert.ok(inicio >= 0, "SKILL.md sem o §6");
   const fim = skill.indexOf("\n## ", inicio + 1);

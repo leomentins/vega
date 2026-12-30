@@ -8,7 +8,7 @@
 // a do projeto da declaração do adaptador em `CLAUDE_PROJECT_DIR`, ou `ALTAIR_CONDUCAO_LOG_DIR`). Os
 // nonces dela são `atributos.nonce`, cada item de `atributos.nonces` (o `abrir` de N tarefas)
 // e `atributos.nonceArquivar`. Vale o de qualquer ciclo com log: a sessão da maestra não diz de
-// qual ciclo é, e uma maestra por ciclo (skill `conducao` §1) deixa um log vivo por ciclo.
+// qual ciclo é, e uma maestra por ciclo (skill `conduct` §1) deixa um log vivo por ciclo.
 //
 // DE ONDE SAI O NONCE DO INPUT (D-VEGA22-27). A forma do `tool_input` no conector remoto não
 // foi medida (premissas-f0 §T2 provou só servidor MCP `stdio`). Por isso o hook lê QUALQUER

@@ -72,7 +72,7 @@ function perguntaDoAutorizar({ id = novoId(), fase = "F1", sim = SIM, literal = 
       carimbo: ABERTA,
       ponteiro: `autorizar-ciclo:${fase}`,
       assunto: "autorizar o ciclo",
-      itens: [{ numero: 1, titulo: "sim do ciclo", opcoes: [{ letra: "a", texto: sim }, { letra: "b", texto: "não, espera" }] }],
+      itens: [{ numero: 1, titulo: "sim do ciclo", recomendada: "a", opcoes: [{ letra: "a", texto: sim }, { letra: "b", texto: "não, espera" }] }],
       ...extra,
     },
     { ...comum, evento: "resposta", carimbo: RESPONDIDA, perguntado_em: ABERTA, resposta_literal: literal, escolha, origem_resposta: "agente" },

@@ -34,6 +34,7 @@
  *   vigia-de-fora.mjs falha  --repo R [--agora ISO]   # ExecStopPost do serviço que caiu
  * Saída: 0 checagem feita (mesmo com canal indisponível) · 1 erro.
  */
+import { perguntasFechadas } from "../pergunta/escolhas.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -206,7 +207,7 @@ export async function limparNtfy({ servidor = SERVIDOR_PADRAO, topico, sequencia
 }
 
 /**
- * Ids de decisão (`d-<hex>`) com resposta gravada no registro de perguntas, para um ciclo: a abertura
+ * Ids de decisão (`d-<hex>`) com todos os itens respondidos no registro de perguntas, para um ciclo: a abertura
  * leva o ponteiro `conducao:<motivo>:<d-…>` e o evento `resposta` leva o mesmo `pergunta_id`. Só ids,
  * nunca texto. Registro que não responde ⇒ conjunto vazio (a vigia segue como antes: avisa pela carência).
  */
@@ -215,7 +216,8 @@ export async function respondidasDoRegistro(repo, ciclo) {
     const { registroDoProjeto } = await import("../pergunta/comando.mjs");
     const registro = await registroDoProjeto(repo);
     const { eventos } = await registro.ler({ ciclo });
-    const respondidas = new Set(eventos.filter((e) => e.evento === "resposta").map((e) => e.pergunta_id));
+    // Parcial não é respondida: a vigia segue avisando o item que falta.
+    const respondidas = perguntasFechadas(eventos);
     const ids = new Set();
     for (const e of eventos) {
       if (e.evento !== "abertura" || !respondidas.has(e.pergunta_id)) continue;
@@ -242,10 +244,10 @@ export async function abertasDoRegistro(repo) {
   return aindaEsperando(r.abertas ?? []);
 }
 
-/** O corte de D-VEGA34-6: fica a `aberta` em dia; saem a `caducada`, a `dispensada` e a respondida com destino pendente. */
+/** O corte de D-VEGA34-6: fica a `aberta` (ou `parcial`) em dia; saem a `caducada`, a `dispensada` e a respondida com destino pendente. */
 export function aindaEsperando(abertas) {
   return abertas
-    .filter((a) => a.estado === "aberta" && !a.caducada)
+    .filter((a) => (a.estado === "aberta" || a.estado === "parcial") && !a.caducada)
     .map((a) => ({ pergunta_id: a.pergunta_id, ciclo: a.ciclo ?? null, aberta_em: a.aberta_em, sessao: a.sessao ?? null, dono: a.dono ?? null, papel: a.papel ?? null }));
 }
 

@@ -55,7 +55,7 @@ function perguntaProvada(dir, config, { id = "p-00000000000000a1", fase = "F1", 
   const prova = `transcript:${transcript}#u-${id}`;
   const comum = { pergunta_id: id, sessao, ciclo: CICLO, item: "D1", titulo: "sim do ciclo" };
   const linhas = [
-    { chave: chave("abertura", id), versao_esquema: 1, evento: "abertura", carimbo: ABERTA, ...comum, ponteiro: `autorizar-ciclo:${fase}`, itens: [{ numero: 1, titulo: "sim do ciclo", opcoes: [{ letra: "a", texto: sim }, { letra: "b", texto: "não, espera" }] }] },
+    { chave: chave("abertura", id), versao_esquema: 1, evento: "abertura", carimbo: ABERTA, ...comum, ponteiro: `autorizar-ciclo:${fase}`, itens: [{ numero: 1, titulo: "sim do ciclo", recomendada: "a", opcoes: [{ letra: "a", texto: sim }, { letra: "b", texto: "não, espera" }] }] },
     { chave: chave("resposta", id), versao_esquema: 1, evento: "resposta", carimbo: RESPONDIDA, ...comum, perguntado_em: ABERTA, resposta_literal: "a", escolha: "a", origem_resposta: "agente" },
     { chave: chave("autoria", id, "digitado", prova), versao_esquema: 1, evento: "autoria", carimbo: RESPONDIDA, ...comum, origem_resposta: "digitado", prova },
   ];

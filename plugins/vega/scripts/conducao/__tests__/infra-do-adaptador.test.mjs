@@ -90,7 +90,7 @@ function briefDoNucleo() {
 }
 
 test("o modelo do contrato não nomeia publicação nem estado de projeto; o adaptador sem verbo dá o Nunca genérico", () => {
-  const modelo = readFileSync(path.resolve(AQUI, "..", "..", "..", "skills", "conducao", "references", "brief-operaria.md"), "utf8");
+  const modelo = readFileSync(path.resolve(AQUI, "..", "..", "..", "skills", "conduct", "references", "brief-operaria.md"), "utf8");
   const contrato = modelo.split("<!-- contrato:inicio -->")[1].split("<!-- contrato:fim -->")[0];
   semProibido(contrato, "modelo do contrato");
   const nunca = contrato.split("\n").find((l) => l.startsWith("**Nunca:**"));

@@ -14,6 +14,13 @@
  * Consumidores: `conducao.mjs`, `git-conducao.mjs`, `marcas.mjs` e o hook
  * `operaria-stop-guard.js`.
  *
+ * AMBIENTE LIMPO (VEGA-38 T20, AC-VEGA38-15). Todo comando que roda código do ramo — o git, que roda
+ * os hooks dele, e o que a condução chama por `ambienteDoRamo` — sai sem as
+ * `verificacao.variaveisDeProducao` que o projeto declara e com a marca `marcaSemCofre` ligada. A
+ * lista é a da árvore SOMADA à do principal do origin, lida uma vez por árvore e por processo: o ramo
+ * que chega não a encurta. Projeto sem a lista: nada muda. Declaração da árvore que existe e não se
+ * lê: saem os nomes com cara de segredo (menos os do GitHub, que o git usa).
+ *
  * MEMÓRIA POR PROCESSO (hotfix vega-conducao-git-memoizado, decisão D4a do
  * operador, 25/11/2026). Uma resposta se repete dentro do mesmo comando só
  * quando não pode mudar enquanto ele roda: a que depende só de objetos
@@ -33,6 +40,107 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 export const ENV_GIT = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+
+/** O ambiente do filho: sem nenhuma variável da lista, com a marca em `=1`. Não muta a entrada. */
+export function ambienteSemCofre(env, { marcaSemCofre, variaveisDeProducao }, plataforma = process.platform) {
+  // No Windows o nome de variável não distingue caixa: `Minha_Chave` e `MINHA_CHAVE` são a mesma variável.
+  const caixa = plataforma === "win32" ? (k) => k.toUpperCase() : (k) => k;
+  const fora = new Set(variaveisDeProducao.map(caixa));
+  const limpo = {};
+  for (const [k, val] of Object.entries(env)) if (!fora.has(caixa(k))) limpo[k] = val;
+  limpo[marcaSemCofre] = "1";
+  return limpo;
+}
+
+const CARA_DE_SEGREDO = /(TOKEN|KEY|SECRET|PASSWORD|DB_URL)$/i;
+const DO_GIT = /^(GH|GITHUB)_/i;
+const VERIFICACAO = new Map();
+
+/** A raiz da árvore que contém `dir` (a primeira pasta acima com `.git`), ou o próprio `dir`. */
+function raizDaArvore(dir) {
+  let d = dir;
+  while (!existsSync(path.join(d, ".git"))) {
+    const pai = path.dirname(d);
+    if (pai === d) return dir;
+    d = pai;
+  }
+  return d;
+}
+
+const DECLARACOES = [
+  [".vega/declaracao.json", (d) => d?.conducao?.verificacao],
+  [".altair/adaptador.json", (d) => d?.verificacao],
+];
+
+/** `{ marcaSemCofre, variaveisDeProducao }` do texto da declaração, `null` sem ela, `"ilegivel"` se não se lê. */
+function verificacaoDoTexto(texto, achar) {
+  try {
+    const v = achar(JSON.parse(texto));
+    if (v === undefined) return null;
+    const nomes = v.variaveisDeProducao;
+    if (typeof v.marcaSemCofre !== "string" || !Array.isArray(nomes) || !nomes.every((n) => typeof n === "string")) return "ilegivel";
+    return { marcaSemCofre: v.marcaSemCofre, variaveisDeProducao: [...nomes] };
+  } catch {
+    return "ilegivel";
+  }
+}
+
+function verificacaoDaArvore(raiz) {
+  for (const [arquivo, achar] of DECLARACOES) {
+    const caminho = path.join(raiz, arquivo);
+    if (!existsSync(caminho)) continue;
+    let texto;
+    try {
+      texto = readFileSync(caminho, "utf8");
+    } catch {
+      return "ilegivel";
+    }
+    return verificacaoDoTexto(texto, achar);
+  }
+  return null;
+}
+
+/** A do principal do origin, que commit trazido ao ramo não muda; `null` sem origin, sem ela ou ilegível. */
+function verificacaoDoPrincipal(raiz) {
+  for (const ref of ["origin/HEAD", "origin/main"])
+    for (const [arquivo, achar] of DECLARACOES) {
+      const r = spawnSync("git", ["-C", raiz, "show", `${ref}:${arquivo}`], { encoding: "utf8", env: ENV_GIT, timeout: prazo(false), killSignal: "SIGKILL" });
+      if (r.status !== 0) continue;
+      const v = verificacaoDoTexto(r.stdout, achar);
+      return v === "ilegivel" ? null : v;
+    }
+  return null;
+}
+
+/** A lista de produção do projeto de `repo` (árvore + principal), lida uma vez por árvore e por processo. */
+export function verificacaoDoRamo(repo) {
+  const dir = path.resolve(repo);
+  let v = VERIFICACAO.get(dir);
+  if (v === undefined) {
+    const raiz = raizDaArvore(dir);
+    const daqui = verificacaoDaArvore(raiz);
+    // Árvore sem declaração nenhuma não é de projeto declarado: não se pergunta ao principal.
+    const declarada = DECLARACOES.some(([arquivo]) => existsSync(path.join(raiz, arquivo)));
+    const doPrincipal = !declarada || daqui === "ilegivel" ? null : verificacaoDoPrincipal(raiz);
+    v = daqui === "ilegivel" || !doPrincipal
+      ? daqui
+      : {
+          // A marca é a do principal: o `db-publish` a lê pelo nome, e o ramo que a renomeia não a desliga.
+          marcaSemCofre: doPrincipal.marcaSemCofre,
+          variaveisDeProducao: [...new Set([...(daqui?.variaveisDeProducao ?? []), ...doPrincipal.variaveisDeProducao])],
+        };
+    VERIFICACAO.set(dir, v);
+  }
+  return v;
+}
+
+/** O ambiente de um comando que roda código do ramo de `repo`, montado sobre o `ENV_GIT` de agora. */
+export function ambienteDoRamo(repo) {
+  const v = verificacaoDoRamo(repo);
+  if (v === null) return ENV_GIT;
+  if (v === "ilegivel") return Object.fromEntries(Object.entries(ENV_GIT).filter(([k]) => DO_GIT.test(k) || !CARA_DE_SEGREDO.test(k)));
+  return ambienteSemCofre(ENV_GIT, v);
+}
 /** Rede (push/fetch/ls-remote) com prazo: origin pendurado vira erro, nunca espera infinita. */
 export const PRAZO_REDE_MS = 120_000;
 /**
@@ -68,7 +176,7 @@ function estourou(e) {
 function gitDirs(repo) {
   const r = spawnSync("git", ["-C", repo, "rev-parse", "--git-dir", "--git-common-dir"], {
     encoding: "utf8",
-    env: ENV_GIT,
+    env: ambienteDoRamo(repo),
     timeout: 5_000,
     killSignal: "SIGKILL",
   });
@@ -196,6 +304,7 @@ function chave(repo, args) {
 export function esquecerMemoriaGit() {
   const n = MEMORIA.size;
   MEMORIA.clear();
+  VERIFICACAO.clear();
   bytesGuardados = 0;
   return n;
 }
@@ -214,7 +323,7 @@ export function git(repo, args, { rede = false, entrada, cru = false } = {}) {
     saida = execFileSync("git", ["-C", repo, ...args], {
       encoding: "utf8",
       maxBuffer: 256 * 1024 * 1024,
-      env: ENV_GIT,
+      env: ambienteDoRamo(repo),
       input: entrada,
       timeout: prazoMs,
       killSignal: "SIGKILL",
@@ -238,7 +347,7 @@ export function tentarGit(repo, args, { rede = false } = {}) {
   const prazoMs = prazo(rede);
   const r = spawnSync("git", ["-C", repo, ...args], {
     encoding: "utf8",
-    env: ENV_GIT,
+    env: ambienteDoRamo(repo),
     timeout: prazoMs,
     killSignal: "SIGKILL",
   });

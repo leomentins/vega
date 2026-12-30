@@ -32,7 +32,7 @@ import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
-const CONTRATO = readFileSync(path.resolve(AQUI, "../../../skills/conducao/references/contrato.md"), "utf8");
+const CONTRATO = readFileSync(path.resolve(AQUI, "../../../skills/conduct/references/contrato.md"), "utf8");
 const CICLO = "TESTE-43-conducao";
 const CAMINHO = `.agents/ciclo/teste/${CICLO}/canonico.md`;
 

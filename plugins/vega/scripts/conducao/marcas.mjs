@@ -31,6 +31,10 @@ export const RE = {
   alheia: /^Conducao: (T\d{1,3}) tentativa (\d+) ponta alheia$/,
   corrigida: /^Conducao: (T\d{1,3}) sessao corrigida$/,
   marcada: /^Conducao: (T\d{1,3}) marcada$/,
+  desfeita: /^Conducao: (T\d{1,3}) tentativa (\d+) desfeita$/,
+  devolvida: /^Conducao: (T\d{1,3}) tentativa (\d+) juncao recusada$/,
+  juntada: /^Conducao: (T\d{1,3}) juntada$/,
+  dependencia: /^Conducao: (T\d{1,3}) dependencia$/,
 };
 
 /** Os trailers da marca `marcada` (VEGA-43 T10, D-VEGA43-4): o host e o modelo que fizeram a task, cada um no seu. */
@@ -75,6 +79,16 @@ export const TRAILER_DO_CICLO = "Conducao-Ciclo-Id";
 export const TRAILER_SESSAO_DE = "Conducao-Sessao-De";
 export const TRAILER_SESSAO_PARA = "Conducao-Sessao-Para";
 
+/** `Conducao-Some`: lista JSON de nomes; fora da forma, nenhum (o sim não cobre nome que não se lê). */
+function nomesDaMarca(trailer) {
+  try {
+    const list = JSON.parse(trailer ?? "[]");
+    return Array.isArray(list) && list.every((n) => typeof n === "string") ? list : [];
+  } catch {
+    return [];
+  }
+}
+
 export function marcasDoLog(bruto, ciclo = null) {
   const marcas = [];
   for (const reg of bruto.split("\x1e")) {
@@ -101,6 +115,9 @@ export function marcasDoLog(bruto, ciclo = null) {
         // Os commits do re-plano que a herança cobriu (`Conducao-Replano`, shas separados por espaço):
         // o plano coberto pelo sim do ciclo avança pela herança cujo re-plano cita decisão registrada (VEGA-39 T14).
         // Um sha fora da forma esvazia a lista: o re-plano que não se lê inteiro não avança nada.
+        // `**Some do banco:**` que a pergunta do sim mostrou (VEGA-38 T30), e a pergunta: o gate os lê (T31).
+        some: nomesDaMarca(tr["Conducao-Some"]),
+        pergunta: tr["Conducao-Pergunta"] ?? null,
         replanos: ((l) => (l.every((s) => /^[0-9a-f]{40}$/.test(s)) ? l : []))((tr["Conducao-Replano"] ?? "").split(/\s+/).filter(Boolean)),
       });
     else if ((m = RE.conferida.exec(subject))) marcas.push({ tipo: "conferida", sha, task: m[1], trailers: tr });
@@ -171,6 +188,15 @@ export function marcasDoLog(bruto, ciclo = null) {
     // Marca por verbo (VEGA-43 T10): só vale com `Conducao-Task` igual à task do subject e host e modelo gravados.
     else if ((m = RE.marcada.exec(subject)) && tr["Conducao-Task"] === m[1] && tr["Conducao-Host"] && tr["Conducao-Modelo"])
       marcas.push({ tipo: "marcada", sha, task: m[1], host: tr["Conducao-Host"], modelo: tr["Conducao-Modelo"] });
+    // As marcas da junção (VEGA-38 T22): só valem com `Conducao-Task` igual à task do subject.
+    else if ((m = RE.desfeita.exec(subject)) && tr["Conducao-Task"] === m[1])
+      marcas.push({ tipo: "desfeita", sha, task: m[1], tentativa: Number(m[2]), trailers: tr });
+    else if ((m = RE.devolvida.exec(subject)) && tr["Conducao-Task"] === m[1])
+      marcas.push({ tipo: "devolvida", sha, task: m[1], tentativa: Number(m[2]), chave: tr["Conducao-Motivo-Chave"] ?? null, trailers: tr });
+    else if ((m = RE.juntada.exec(subject)) && tr["Conducao-Task"] === m[1])
+      marcas.push({ tipo: "juntada", sha, task: m[1], trailers: tr });
+    else if ((m = RE.dependencia.exec(subject)) && tr["Conducao-Task"] === m[1] && /^T\d{1,3}$/.test(tr["Conducao-Origem-Da-Dependencia"] ?? ""))
+      marcas.push({ tipo: "dependencia", sha, task: m[1], origem: tr["Conducao-Origem-Da-Dependencia"], arquivo: tr["Conducao-Arquivo"] ?? null });
   }
   return marcas;
 }
@@ -330,9 +356,40 @@ export function decididasComSessaoDasMarcas(marcas) {
   return [...porSessao.values()];
 }
 
-/** A autorização vigente: a última `autorizada` de `marcas` (de `lerMarcas`), ou `null`. */
-export function ultimaAutorizacao(marcas) {
-  const a = marcas.findLast((m) => m.tipo === "autorizada");
+/** As tasks feitas em `marcas`: `Map task → marca conferida`, em que vale a última entre `conferida` e `desfeita`. */
+export function activeConferred(marcas) {
+  const out = new Map();
+  for (const m of marcas) {
+    if (m.tipo === "conferida") {
+      out.delete(m.task);
+      out.set(m.task, m);
+    } else if (m.tipo === "desfeita") out.delete(m.task);
+  }
+  return out;
+}
+
+/**
+ * As tasks que a junção recusou duas vezes seguidas pelo mesmo motivo e ainda sem a resposta do
+ * operador (a falha `recusada` que as reabre): `[{ task, tentativa }]` (VEGA-38 T22).
+ */
+export function heldByRepeatedRefusal(marcas) {
+  const last = new Map();
+  const held = new Map();
+  for (const m of marcas) {
+    if (m.tipo === "devolvida") {
+      if (last.get(m.task) === m.chave) held.set(m.task, m.tentativa);
+      last.set(m.task, m.chave);
+    } else if (m.tipo === "juntada") {
+      last.delete(m.task);
+      held.delete(m.task);
+    } else if (m.tipo === "falhou" && m.trailers?.["Conducao-Falha-Recusada"] === "sim") held.delete(m.task);
+  }
+  return [...held].map(([task, tentativa]) => ({ task, tentativa, motivo: "juncao-repetida" }));
+}
+
+/** A autorização vigente: a última `autorizada` de `marcas` (de `lerMarcas`), ou `null`. No modo novo, a da fase. */
+export function ultimaAutorizacao(marcas, fase = null) {
+  const a = marcas.findLast((m) => m.tipo === "autorizada" && (fase === null || m.fase === fase));
   return a ? { tipo: "autorizada", sha: a.sha, fase: a.fase, plano: a.plano || null } : null;
 }
 

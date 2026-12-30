@@ -95,6 +95,8 @@ export async function rodar(entrada, { env = process.env } = {}) {
   const { eventos: registro, descartadas } = P.eventosDaPasta(pasta, { contar: true });
   const avisos = descartadas > 0 ? [`${descartadas} linha(s) ilegivel(is) no registro de perguntas (${path.relative(raiz, pasta) || "."}); pergunta dessas linhas nao pareia`] : [];
   const aberturas = P.aberturasDoTurno(entradas, registro, { sessao });
+  // Aqui `respondidas` é "já tem linha `resposta`" (a tabela guarda uma por pergunta); a parcial segue
+  // aberta para o pareador pela `aberturasDoTurno`, e a resposta do item que falta vem pela autoria.
   const respondidas = new Set(registro.filter((e) => e?.evento === "resposta").map((e) => e.pergunta_id));
   // O transcript inteiro (`desde` 0): o turno cujo Stop falhou se regrava no seguinte; a chave deduplica.
   const { eventos, registros } = aberturas.size === 0 ? { eventos: [], registros: [] } : P.parearTranscript(entradas, { sessao, transcript: ondeProva, desde: 0, aberturas, respondidas });

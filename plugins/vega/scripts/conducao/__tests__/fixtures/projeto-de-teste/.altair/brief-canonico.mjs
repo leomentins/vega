@@ -5,7 +5,7 @@
  *   node brief-canonico.mjs --canonico <arquivo> T<k> --operaria --nonce <x> --ref refs/conducao/<ciclo>/T<k>/<n>
  *
  * Saída: o cabeçalho `# brief · T<k> · …`, o contrato da operária do plugin
- * (`skills/conducao/references/brief-operaria.md`, campos trocados) e o recorte
+ * (`skills/conduct/references/brief-operaria.md`, campos trocados) e o recorte
  * da fase e da tarefa, verbatim. Exit 2 com o motivo no stderr quando a tarefa,
  * o commit, o ciclo ou o contrato faltam.
  */
@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const ESTE = fileURLToPath(import.meta.url);
 const RAIZ_DO_PLUGIN = path.resolve(path.dirname(ESTE), "..", "..", "..", "..", "..", "..");
-export const CONTRATO_OPERARIA = path.join(RAIZ_DO_PLUGIN, "skills", "conducao", "references", "brief-operaria.md");
+export const CONTRATO_OPERARIA = path.join(RAIZ_DO_PLUGIN, "skills", "conduct", "references", "brief-operaria.md");
 
 /** O trecho de publicação do "Nunca" (`{{PUBLICACAO}}`, D-HN29-24a): os trechos do adaptador, entre crases. */
 function textoDaPublicacao(publicacao = []) {

@@ -76,6 +76,7 @@ import { tentarGit } from "./git-exec.mjs";
 import { ErroPlano, lerPlanoNoCommit } from "./ler-plano.mjs";
 import { lerMarcas, niveisDasMarcas } from "./marcas.mjs";
 import * as pergunta from "./pergunta.mjs";
+import { isNewMode } from "./stop-scope.mjs";
 import { casoDeConferencia } from "./verbos.mjs";
 import { existe as existeDeclaracao, worktreesDeCiclo } from "../vega/declaracao.mjs";
 
@@ -452,6 +453,14 @@ function arvoreNaPonta(repo, p) {
   return conferida(C, "ok", `${p.ramo} anexado, descendendo da passagem ${p.sha.slice(0, 8)}`);
 }
 
+const inNewMode = (repo, ciclo) => {
+  try {
+    return isNewMode(repo, ciclo);
+  } catch {
+    return false;
+  }
+};
+
 /** A partida exige a posse do ciclo: sem ela a primeira passagem para em `passagem-sem-posse`. */
 export function posseDoCiclo(repo, ciclo, lerPosse = lerPosseDaCerca) {
   const C = "posse-do-ciclo";
@@ -462,6 +471,13 @@ export function posseDoCiclo(repo, ciclo, lerPosse = lerPosseDaCerca) {
     posse = { estado: "nao-li", motivo: e.message };
   }
   if (posse === null) return conferida(C, "ok", "projeto sem leitor de posse (pulo)");
+  // Modo novo (VEGA-38 T23): a posse é da maestra, e a condutora, de HEAD solto, não a tem.
+  if (inNewMode(repo, ciclo)) {
+    const onBranch = tentarGit(repo, ["symbolic-ref", "-q", "HEAD"]).status === 0;
+    if (posse?.estado === "outra" && !onBranch) return conferida(C, "ok", "modo novo: a posse é da maestra, e esta árvore é uma linha");
+    if (posse?.estado === "dona" && onBranch) return conferida(C, "ok", "modo novo: a maestra tem o ramo e a posse");
+    return conferida(C, "falha", `modo novo: posse ${posse?.estado ?? "não declarada"} com ${onBranch ? "o ramo aberto" : "HEAD solto"}`, "a posse e o ramo são da maestra: ela os toma na árvore dela antes da primeira condutora, e a condutora roda de HEAD solto, sem posse");
+  }
   // Dona sem época válida passaria aqui e cairia na cerca na primeira gravação (`posse-sem-epoca`).
   if (posse?.estado === "dona" && Number.isSafeInteger(posse.epoca) && posse.epoca >= 1) return conferida(C, "ok", `dona na época ${posse.epoca}`);
   if (posse?.estado === "dona") return conferida(C, "falha", `dona sem época válida (${JSON.stringify(posse.epoca ?? null)})`, "regravar a posse pelo verbo de posse do projeto: a cerca recusa gravar sem época");

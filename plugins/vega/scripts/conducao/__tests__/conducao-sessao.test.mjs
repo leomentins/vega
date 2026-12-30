@@ -157,8 +157,8 @@ test("fase fechada com CI verde no HEAD e sem marca de encerramento emite encerr
   // O texto: ciclo conduzido, fase seguinte, worktree conduzida, a sessão a arquivar, retomar e o pedido do sim.
   assert.match(e.texto, new RegExp(`Conduzir ${CICLO} — F2`));
   assert.ok(e.texto.includes(`--repo ${a.dir}`), e.texto);
-  // O caminho é o da raiz do plugin: `<raiz>/skills/conducao/SKILL.md` e `<raiz>/scripts/conducao/conducao.mjs`.
-  assert.match(e.texto, /pela skill \S+\/skills\/conducao\/SKILL\.md /);
+  // O caminho é o da raiz do plugin: `<raiz>/skills/conduct/SKILL.md` e `<raiz>/scripts/conducao/conducao.mjs`.
+  assert.match(e.texto, /pela skill \S+\/skills\/conduct\/SKILL\.md /);
   assert.match(e.texto, /node \S+\/scripts\/conducao\/conducao\.mjs retomar /);
   assert.match(e.texto, /archive_session da condutora anterior session_maestra_f1 antes do retomar/);
   assert.match(e.texto, / retomar --repo /);

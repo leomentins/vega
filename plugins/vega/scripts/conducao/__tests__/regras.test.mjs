@@ -518,6 +518,12 @@ const TABELA = {
     { caso: "reautorizada com o fechamento velho feito", ctx: { fases: [["F1", [FECH, task("T1")]]], estado: { feitas: ["T9"] }, autorizacoes: [AUT("F1"), AUT("F1")] }, espera: "perguntar:fase-reaberta-sem-fechamento" },
     { caso: "autorizada uma vez", ctx: { fases: [["F1", [FECH, task("T1")]]], estado: { feitas: ["T9"] } }, espera: null },
   ],
+  regraOrdemDoBanco: [
+    { caso: "sem o recurso do banco (ciclo do modo antigo)", ctx: { fases: [["F1", [task("T1")]]] }, espera: null },
+  ],
+  regraBancoSemPublicacao: [
+    { caso: "sem o recurso do banco (ciclo do modo antigo)", ctx: { fases: [["F1", [task("T1")]]] }, espera: null },
+  ],
   regraCiDevido: [
     { caso: "sem CI devido", ctx: { fases: [["F1", [task("T1")]]] }, espera: null },
   ],

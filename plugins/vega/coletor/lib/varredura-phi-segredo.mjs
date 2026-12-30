@@ -47,14 +47,21 @@ export function isValidCns(digits) {
 //     de `paciente` não estendem o token);
 //   - comprimento de hash conhecido: 20, 24, 32, 40 ou 64;
 //   - ao menos 4 letras a-f.
+// Exceção de 16 hex, só para o run de 11 (CPF): vale com o rótulo que a condução escreve logo antes
+// (`q-`, `p-`, `d-`, `nonce`), sem o mínimo de letras, porque em 5 caracteres de sobra o acaso quase
+// nunca dá 4. Medido em 29/12/2026: um aviso `q-<16 hex>` deu CPF válido, e a foto do ciclo recusou
+// subir. Sem rótulo segue acusado (`cafe<cpf>d` tem 16), e CNS em 16 também: sobra uma letra só, a
+// forma de um erro de digitação.
 // O run pode abrir ou fechar o token: na chave medida, os 15 dígitos fecham os 24 hex.
 // Risco aceito (revisão silent-failure-hunter e security-reviewer do hotfix): um CPF/CNS embutido
 // de propósito num token isolado com essa forma (um UUID sem hífen de 32 hex, por exemplo) passa.
+// Em 16, idem para `p-<cpf>a2026`: rótulo, CPF e 5 hex colados, com letra encostada no CPF.
 // Descuido não produz essa forma; quem quer esconder o dado tem caminhos mais simples que nenhum
 // detector de texto cobre.
 const HEX = /[0-9a-fA-F]/;
 const PALAVRA = /[A-Za-z0-9_]/;
 const TAMANHOS_DE_HASH = new Set([20, 24, 32, 40, 64]);
+const ROTULO_DE_16 = /(?:^|[^A-Za-z0-9_-])(?:[qpd]-|(?:--)?nonce"?[ :=]{1,2}["`]?)$/;
 export function dentroDeHashHex(linha, inicio, tamanho) {
   let a = inicio;
   let b = inicio + tamanho;
@@ -63,6 +70,7 @@ export function dentroDeHashHex(linha, inicio, tamanho) {
   if (a > 0 && PALAVRA.test(linha[a - 1])) return false;
   if (b < linha.length && PALAVRA.test(linha[b])) return false;
   const token = linha.slice(a, b);
+  if (token.length === 16) return tamanho === 11 && ROTULO_DE_16.test(linha.slice(Math.max(0, a - 16), a));
   if (!TAMANHOS_DE_HASH.has(token.length)) return false;
   return (token.match(/[a-fA-F]/g) ?? []).length >= 4;
 }

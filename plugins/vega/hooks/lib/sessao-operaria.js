@@ -173,7 +173,7 @@ function lerSessao(caminho, opcoes) {
 // `Ciclo conduzido (worktree: …)` nos dois modos — antes a sessão de fechamento da maestra, agora a
 // condutora `fechamento`. A maestra não tem pedido próprio: o sensor de janela a reconhece pelo
 // comando que ela roda.
-const CONDUTORA_RE = /^\s*Conduzir \S+ — F\d{1,2}, pela skill \S*conducao\/SKILL\.md/;
+const CONDUTORA_RE = /^\s*Conduzir \S+ — F\d{1,2}, pela skill \S*(?:conduct|conducao)\/SKILL\.md/;
 const FECHAMENTO_RE = /^[^\n]*\S[^\n]*\nCiclo conduzido \(worktree: /;
 
 /** Papel pelo pedido de nascimento (texto ou `null`): `operaria` · `condutora` · `comum`. */

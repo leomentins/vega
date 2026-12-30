@@ -234,6 +234,8 @@ export function filtrarAtributos(saida) {
     // `copia` dos verbos de git é `{ copia, anterior, empurrada }`: vale o sha.
     if (k === "copia" && v && typeof v === "object") v = v.copia;
     if (ignorar.has(k) || v === null || v === undefined) continue;
+    // `decisao` é o id da decisão tipada; o `compactar`/`seguir` do `antes-de-dormir` vai como motivo (D-VEGA38-26).
+    if (k === "decisao" && saida.acao === "antes-de-dormir") k = "motivo";
     // `custo` da entrega é objeto: vale o número, ou o motivo de não ter preço.
     if (k === "custo" && typeof v === "object") v = v.semPreco ? `sem-preco:${v.motivo}` : v.custoUsd;
     if (["modelo", "esforco", "modeloServido", "modeloDoTurno", "esforcoServido"].includes(k)) v = comoToken(v);

@@ -20,7 +20,7 @@
  *   — o teste estrutural dos registros de hook sem as lacunas de leitura da
  *     T38/3 (índice em vez de `HEAD:`, `node -e` lido, despachante sem sufixo,
  *     o JSON inteiro em vez de só `hooks`, sem pular fora do git);
- *   — o caminho da filha no caso `publicacao-do-ciclo`: trazida e conferida, a
+ *   — o caminho da filha na publicação declarada no plano: trazida e conferida, a
  *     primeira publicação grava o caso, e a seguinte fecha citando o sim dele.
  *
  * Repositórios de teste em pasta temporária, hooks desligados
@@ -501,30 +501,19 @@ test("o trazer traz com aviso o link simbólico declarado nos Outputs; o arquivo
   );
 });
 
-test("o caminho da filha no caso publicacao-do-ciclo: a primeira publicação grava o caso, a seguinte fecha citando o sim", (t) => {
+test("o caminho da filha na publicação declarada no plano: as duas fecham sem --sim, citando a marca do sim", (t) => {
   const a = montar(t);
-  const conferir = (tk, ...mais) => a.cli("registrar-conferencia", tk, "--verificacao", "verde", "--publicacao", "feita", "--sessao", "session_01TesteDaFilha", ...mais);
+  const conferir = (tk) => a.cli("registrar-conferencia", tk, "--verificacao", "verde", "--publicacao", "feita", "--sessao", "session_01TesteDaFilha");
   for (const tk of ["T3", "T4"]) {
     a.abrir(tk);
     a.filhaTrabalha(tk, (dir) => escreverEm(dir, { [`src/${tk.toLowerCase()}.mjs`]: `export const x = "${tk}";\n` }));
     assert.equal(a.ok("trazer", tk, "--tentativa", "1", "--sessao", `s-${tk}`).acao, "trazida");
   }
-  // a primeira, trazida da filha, sem o sim recusa e com ele grava o caso
-  const sem = conferir("T3");
-  assert.equal(sem.status, 1, sem.linhas.join("\n"));
-  assert.match(sem.stderr, /sim-da-publicacao-ausente/);
+  for (const tk of ["T3", "T4"]) {
+    const r = conferir(tk);
+    assert.equal(r.status, 0, `${r.stderr}\n${r.linhas.join("\n")}`);
+    assert.equal(r.saida.acao, "conferida");
+    assert.match(a.g("log", "-1", "--format=%B", r.saida.sha), /^Publicada com o sim do ciclo: declarada no plano autorizado \(origem [0-9a-f]{40}\)$/m);
+  }
   assert.deepEqual(c.lerConsentimentos(a.maestra, { ciclo: CICLO }).filter((x) => x.caso === c.CASOS.publicacaoDoCiclo), []);
-  const com = conferir("T3", "--sim", "pode publicar no ciclo");
-  assert.equal(com.status, 0, `${com.stderr}\n${com.linhas.join("\n")}`);
-  assert.equal(com.saida.acao, "conferida", com.linhas.join("\n"));
-  assert.equal(com.saida.consentimento?.caso, c.CASOS.publicacaoDoCiclo, com.linhas.join("\n"));
-  const casos = c.lerConsentimentos(a.maestra, { ciclo: CICLO }).filter((x) => x.caso === c.CASOS.publicacaoDoCiclo);
-  assert.deepEqual(casos.map((x) => [x.task, x.tipo, x.sim, x.origem]), [["T3", "publicacao", "pode publicar no ciclo", com.saida.sha]]);
-  // a seguinte, também da filha, fecha sem --sim e cita o sim do ciclo e a marca de origem
-  const seguinte = conferir("T4");
-  assert.equal(seguinte.status, 0, `${seguinte.stderr}\n${seguinte.linhas.join("\n")}`);
-  assert.equal(seguinte.saida.acao, "conferida");
-  assert.equal(seguinte.saida.consentimento, undefined);
-  const corpo = a.g("log", "-1", "--format=%B", seguinte.saida.sha);
-  assert.ok(corpo.split("\n").includes(`Publicada com o sim do ciclo: pode publicar no ciclo (origem ${com.saida.sha})`), corpo);
 });

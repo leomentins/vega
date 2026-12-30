@@ -11,9 +11,9 @@
  * operador (§ conferência do operador).
  */
 import { MARCA_DA_CONFERENCIA, PAPEL_DA_DISPENSA, TRAILER_DA_DISPENSA, codigoDoNucleo } from "./adaptador.mjs";
-import { ErroPlano, casaAlgum, casaProtegido } from "./ler-plano.mjs";
+import { ErroPlano, casaAlgum, casaProtegido, publicaNaConducao } from "./ler-plano.mjs";
 import { perguntar as construirPergunta } from "./pergunta.mjs";
-import { CASOS, SETTINGS_DO_HOST, conferirPeloSimAgora, definemAParadaDe, migrationRenumerada, pedidoDeCaso } from "./consentimento.mjs";
+import { CASOS, SETTINGS_DO_HOST, conferirPeloSimAgora, definemAParadaDe, migrationRenumerada } from "./consentimento.mjs";
 import { ACAO_DA_VOLTA as VOLTA_DA_CALIBRACAO } from "./calibracao.mjs";
 import { hostDoAmbiente } from "./hosts/escolha.mjs";
 import { createRequire } from "node:module";
@@ -23,7 +23,7 @@ const { parsePhaseCommit, sameCycle } = createRequire(import.meta.url)("../../ho
 export const TASK_RE = /^T\d{1,3}$/;
 
 /**
- * Re-plano de ruling do `/intra-plan` (F4.17): subject
+ * Re-plano de ruling do `/replan` (F4.17): subject
  * `<ciclo>-F<n>/D-<CICLO>-<N> — re-plano de <alvo>: …`, reconhecido pelo
  * `phase-commit-regex.js` do harness, do mesmo ciclo. Devolve o id do ruling
  * ou null. `reconhecer` existe para a contraprova (regex desligado ⇒ null).
@@ -37,7 +37,7 @@ export function rulingDoReplano(subject, ciclo, reconhecer = parsePhaseCommit) {
 
 // ── o re-plano que segue sozinho (T43, D-VEGA19-53) ─────────────────────────
 
-/** O trailer do commit do `/intra-plan` com o motivo do re-plano: `<tipo>:<chave>`. */
+/** O trailer do commit do `/replan` com o motivo do re-plano: `<tipo>:<chave>`. */
 export const TRAILER_REPLANO_MOTIVO = "Replano-Motivo";
 /**
  * O trailer do commit do re-plano que nasceu de uma resposta do operador: o id da pergunta
@@ -551,7 +551,7 @@ export function comCanonico({ cru, caminhos, canonico }) {
  * O trazer não pergunta pelo que o diff toca (hotfix trazer-sem-pergunta, 16/12/2026, pedido do
  * operador: "nao quero que me peça mais esses trazer"; D1b da mesma data: nem pelo gate de
  * publicação). Trazer é git no ramo do ciclo e se desfaz (`reverter-trazido`); o freio que fica é o
- * da publicação no ato (`publicacao-gate`, `conferir-carimbo`, sim da primeira publicação) e o do
+ * da publicação no ato (`publicacao-gate`, `conferir-carimbo`, sim da publicação fora do plano) e o do
  * merge. Cada motivo que perguntava — `define-a-parada` (`.vega/`, o gate de publicação), caminho
  * protegido ou clínico fora dos Outputs, link simbólico — vira uma linha do `avisoOperador`, que
  * quem conduz passa ao operador. O caminho clínico não é decisão clínico-regulatória no trazer
@@ -631,17 +631,25 @@ export const VERIFICACOES = new Set(["verde", "declarada-pos-merge"]);
  */
 export { TRAILER_DA_DISPENSA, PAPEL_DA_DISPENSA };
 export const PUBLICACOES = new Set(["feita", "nao-se-aplica"]);
+/**
+ * Modo novo (VEGA-38 T55): a task que publica durante a condução é conferida e juntada antes de
+ * publicar. Não é desfecho: só `feita` ou a recusa do operador a encerram.
+ */
+export const PUBLICACAO_PENDENTE = "pendente";
 /** A linha do corpo da conferência que dispensa a publicação pelo plano; o `auditar` a confere verbatim. */
 export const MOTIVO_DO_FECHAMENTO = "Sem publicação nesta task — o plano a põe no fechamento: ";
 /** A mesma linha quando o plano põe a publicação em outra task (`publicacaoEmOutraTask`; ATRM-60 D37). */
 export const MOTIVO_DE_OUTRA_TASK = "Sem publicação nesta task — o plano a põe em outra task: ";
+/** A declaração em várias linhas vira uma: o `auditar` confere o motivo como UMA linha do corpo. */
+const numaLinha = (v) => v.replace(/\s*\n\s*/g, " ");
+
 /**
  * A linha do corpo que dispensa a publicação pelo plano, ou null quando o plano não a dispensa: o
  * fechamento vence (a forma gravada desde o hotfix conducao-paradas-evitaveis), depois outra task.
  */
 export function motivoDaDispensaPeloPlano(t) {
-  if (t?.publicacaoNoFechamento) return `${MOTIVO_DO_FECHAMENTO}${t.publicacaoNoFechamento}`;
-  if (t?.publicacaoEmOutraTask) return `${MOTIVO_DE_OUTRA_TASK}${t.publicacaoEmOutraTask}`;
+  if (t?.publicacaoNoFechamento) return `${MOTIVO_DO_FECHAMENTO}${numaLinha(t.publicacaoNoFechamento)}`;
+  if (t?.publicacaoEmOutraTask) return `${MOTIVO_DE_OUTRA_TASK}${numaLinha(t.publicacaoEmOutraTask)}`;
   return null;
 }
 /**
@@ -655,7 +663,7 @@ export const ESTACOES_DA_CONDUTORA = new Set(["condutora", "maestra"]);
 export function exigirUsoDaConferencia({ task, manual, maestra, publicacao }) {
   exigir(TASK_RE.test(task ?? ""), "uso", `task inválida: ${task}`);
   exigir(!(manual && maestra), "uso", "--manual e --condutora são exclusivos");
-  exigir(PUBLICACOES.has(publicacao), "uso", `--publicacao feita|nao-se-aplica (veio ${publicacao})`);
+  exigir(PUBLICACOES.has(publicacao) || publicacao === PUBLICACAO_PENDENTE, "uso", `--publicacao feita|nao-se-aplica|pendente (veio ${publicacao})`);
 }
 
 /**
@@ -670,14 +678,10 @@ export function exigirUsoDaConferencia({ task, manual, maestra, publicacao }) {
  * turno dele, dizendo que a task não publica — a citação vem de texto do
  * plano e pega também passo que só *menciona* o verbo (T7 do NODUS-4 imprime
  * a dica do deploy; ruling 18.7, T18). O texto vai no corpo do commit de
- * conferência. `feita` na primeira publicação do ciclo exige `sim` = o texto
- * do operador, num turno dele, autorizando a publicação: o sim da fase não
- * cobre publicação (F4.17), e é aqui que isso se confere. Essa conferência
- * devolve também o pedido do caso `publicacao-do-ciclo` (`consentimento`),
- * que a casca grava depois da marca; com o caso gravado no ciclo
- * (`simDoCiclo`, de `simDaPublicacaoDoCiclo`), as publicações seguintes do
- * mesmo ciclo fecham sem `--sim`, citando o sim e a marca de origem no corpo
- * (D-VEGA37-52).
+ * conferência. `feita` só exige `sim` = o texto do operador, num turno dele,
+ * autorizando a publicação, quando ela não está no plano que ele autorizou
+ * (`autorizada`, de `publicacaoAutorizada`; VEGA-38 T29). A declarada no plano
+ * fecha sem `--sim`, citando a marca do sim no corpo.
  *
  * Conferência do operador (`caso`, de `casoDeConferencia`): com resposta por
  * arquivo, `approval()` devolve `{ caminho, verdict }` do arquivo no HEAD (ou
@@ -685,7 +689,13 @@ export function exigirUsoDaConferencia({ task, manual, maestra, publicacao }) {
  * pergunta, sem `operador` (o texto do operador dizendo sim) a conferência
  * não grava e devolve a pergunta `conferencia-do-operador`.
  */
-export function politicaDaConferencia({ task, t, verificacao, publicacao, manual = false, maestra = false, sim = null, sessao = null, approval, caso = null, operador = null, nomeDoOperador = "o operador", simDoCiclo = null }) {
+export function politicaDaConferencia({ task, t, verificacao, publicacao, manual = false, maestra = false, sim = null, sessao = null, approval, caso = null, operador = null, nomeDoOperador = "o operador", autorizada = null, confirmado = false, newMode = false }) {
+  const pendingPublication = publicacao === PUBLICACAO_PENDENTE;
+  if (pendingPublication) {
+    exigir(newMode === true, "pendente-fora-do-modo-novo", `--publicacao pendente é só do modo novo do ciclo; ${task} segue com feita ou nao-se-aplica`);
+    exigir(publicaNaConducao(t), "pendente-sem-publicacao", `${task} não publica durante a condução: pendente não se aplica`);
+    exigir(!manual && verificacao === "verde", "pendente-sem-verde", `${task}: pendente só com a Verificação verde, veio ${manual ? "manual" : verificacao}`);
+  }
   const temPublicacao = t.publicacao.length > 0;
   const semPublicacaoComSim = temPublicacao && publicacao === "nao-se-aplica" && !manual && Boolean(sim && sim.trim());
   // A linha `**Publicação:**` põe o push no Pós-merge do fechamento (`publicacaoNoFechamento`) ou em
@@ -694,24 +704,22 @@ export function politicaDaConferencia({ task, t, verificacao, publicacao, manual
   // conducao-paradas-fabricadas, ATRM-60 D37).
   const motivoPeloPlano = motivoDaDispensaPeloPlano(t);
   const semPublicacaoPeloPlano = temPublicacao && publicacao === "nao-se-aplica" && !semPublicacaoComSim && Boolean(motivoPeloPlano);
-  if (temPublicacao && publicacao !== "feita" && !semPublicacaoComSim && !semPublicacaoPeloPlano)
+  if (temPublicacao && publicacao !== "feita" && !pendingPublication && !semPublicacaoComSim && !semPublicacaoPeloPlano)
     throw new ErroPlano(
       "publicacao-pendente",
       `${task} cita publicação (${t.publicacao.join(", ")}) — conferência só depois dela, ou --publicacao nao-se-aplica --sim <texto de ${nomeDoOperador} dizendo que a task não publica>`,
     );
   if (!temPublicacao && publicacao === "feita")
     throw new ErroPlano("publicacao-fora-do-plano", `${task} não cita publicação no plano congelado`);
-  const publicadaComSim = publicacao === "feita" && Boolean(sim && sim.trim());
-  // O sim da primeira publicação do ciclo cobre as seguintes dele (D-VEGA37-52).
-  const publicadaPeloCiclo = publicacao === "feita" && !manual && !publicadaComSim && Boolean(simDoCiclo);
-  if (publicacao === "feita" && !manual && !publicadaComSim && !publicadaPeloCiclo)
+  // Fora do que o sim cobre, só a pergunta própria conferida (`confirmado`): texto em --sim não basta,
+  // também em --manual (VEGA-38 T67).
+  if (publicacao === "feita" && !autorizada && !confirmado)
     throw new ErroPlano(
       "sim-da-publicacao-ausente",
-      `${task} publicou — a primeira publicação do ciclo exige --sim <texto de ${nomeDoOperador} autorizando a publicação> (o sim da fase não cobre publicação)`,
+      `${task} publicou e a publicação não está no plano que ${nomeDoOperador} autorizou — exige --pergunta <p-…> (ponteiro publicacao:<ciclo>) com o --sim da opção escolhida por ${nomeDoOperador}`,
     );
-  // A primeira publicação com sim registra o caso; a casca completa quem, quando, o sim e a origem.
-  const pedido = () =>
-    publicadaComSim && !manual && !simDoCiclo ? { consentimento: pedidoDeCaso({ caso: CASOS.publicacaoDoCiclo, fase: t.fase, origem: null, task }) } : {};
+  const publicadaComSim = publicacao === "feita" && confirmado;
+  const publicadaPeloPlano = publicacao === "feita" && !manual && !publicadaComSim && Boolean(autorizada);
   const temOperador = textoDoOperador(operador);
   exigir(
     !temOperador || (caso && !caso.arquivo),
@@ -725,8 +733,10 @@ export function politicaDaConferencia({ task, t, verificacao, publicacao, manual
         ? motivoPeloPlano
       : publicadaComSim
         ? `Publicada com o sim do operador: ${sim.trim()}`
-        : publicadaPeloCiclo
-          ? `Publicada com o sim do ciclo: ${simDoCiclo.sim} (origem ${simDoCiclo.origem ?? simDoCiclo.sha})`
+        : publicadaPeloPlano
+          ? autorizada.liberada
+            ? `Publicada pela liberação antecipada das publicações do ciclo (${autorizada.liberada})`
+            : `Publicada com o sim do ciclo: declarada no plano autorizado (origem ${autorizada.origem})`
           : null,
     temOperador ? `Conferida pelo operador: ${operador.trim()}` : null,
   ].filter(Boolean);
@@ -792,12 +802,11 @@ export function politicaDaConferencia({ task, t, verificacao, publicacao, manual
         ...dispensa,
       },
       saida: { executor, verificacao, publicacao },
-      ...pedido(),
     };
   }
   exigir(!daCondutora, "maestra-sem-flag", `${task} é de estação condutora — fecha só com --condutora`);
   if (pendente) return pendente;
-  return { via: "filha", subject, ...corpoDoSim, dispensa, saida: { verificacao, publicacao }, ...pedido() };
+  return { via: "filha", subject, ...corpoDoSim, dispensa, saida: { verificacao, publicacao } };
 }
 
 /**
@@ -827,6 +836,9 @@ export function trailersDaFilha({ task, r, sessaoFilha, verificacao, publicacao,
     "Conducao-Verificacao": verificacao,
     "Conducao-Publicacao": publicacao,
     ...dispensa,
+    // VEGA-38 T22: os commits da task no ramo, que o desfazimento e a junção leem pela marca.
+    ...(r.base && r.ate ? { "Conducao-Base": r.base, "Conducao-Ate": r.ate } : {}),
+    ...(r.tentativa ? { "Conducao-Tentativa": String(r.tentativa) } : {}),
     // D-VEGA20-26: o relato da trazida vai à marca, porque a conferência apaga o registro `trazida`.
     ...(r.relato ?? {}),
   };
@@ -994,6 +1006,8 @@ export function trailersDaRodada({ task, r, sessaoFilha, rodada, rodadaDoApprova
     "Conducao-Sessao-Filha": sessaoFilha,
     "Conducao-Nonce": r.nonce,
     "Conducao-Rodada": rodada,
+    // A faixa que o trazer copiou: o desfazer tira também o código da tentativa que não foi conferida (VEGA-38 T69).
+    ...(r.base && r.ate ? { "Conducao-Base": r.base, "Conducao-Ate": r.ate } : {}),
     ...(rodadaDoApproval === undefined ? {} : { "Conducao-Rodada-Approval": String(rodadaDoApproval) }),
     // A passada de máquina (`--rodada maquina`) nomeia o conserto e o carimbo nos trailers, nunca no
     // corpo: corpo na marca `rodada` é o não por pergunta (`naoDoOperador`).

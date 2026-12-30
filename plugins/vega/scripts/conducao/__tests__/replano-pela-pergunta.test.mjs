@@ -78,7 +78,7 @@ function pergunta(e, { abertura = {}, autoria = {}, quando = "depois" } = {}) {
   const transcript = path.join(e.config, "projects", "exemplo", `${sessao}.jsonl`);
   const comum = { pergunta_id: id, sessao, ciclo: "ciclo" in abertura ? abertura.ciclo : CICLO, item: "D1", titulo: "o re-plano" };
   const linhas = [
-    { chave: chave("abertura", id), versao_esquema: 1, evento: "abertura", carimbo: aberta, ...comum, ponteiro: null, itens: [{ numero: 1, titulo: "o re-plano", opcoes: [{ letra: "a", texto: SIM }, { letra: "b", texto: "não, espera" }] }], ...abertura },
+    { chave: chave("abertura", id), versao_esquema: 1, evento: "abertura", carimbo: aberta, ...comum, ponteiro: null, itens: [{ numero: 1, titulo: "o re-plano", recomendada: "a", opcoes: [{ letra: "a", texto: SIM }, { letra: "b", texto: "não, espera" }] }], ...abertura },
     { chave: chave("resposta", id), versao_esquema: 1, evento: "resposta", carimbo: respondida, ...comum, perguntado_em: aberta, resposta_literal: "a", escolha: "a", origem_resposta: "agente" },
   ];
   if (autoria !== null) {

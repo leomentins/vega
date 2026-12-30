@@ -202,7 +202,7 @@ test("o pedido de nascimento antigo e o novo dão o mesmo papel", () => {
   ]) {
     assert.equal(sessaoOperaria.papelDoPedido(pedido), papel, `plugin: ${pedido}`);
   }
-  assert.equal(sessaoOperaria.CONDUTORA_RE.source, /^\s*Conduzir \S+ — F\d{1,2}, pela skill \S*conducao\/SKILL\.md/.source);
+  assert.equal(sessaoOperaria.CONDUTORA_RE.source, /^\s*Conduzir \S+ — F\d{1,2}, pela skill \S*(?:conduct|conducao)\/SKILL\.md/.source);
 });
 
 test("nonce emitido pelo motor de main é aceito pelo guard do ramo", (t) => {

@@ -57,7 +57,7 @@ test("a regra de despacho lê o destino pelo tipo de trabalho da task, e a recus
   const ctx = { despacho: DESPACHO, ciclo: CICLO, hosts: { tipo: { mecanico: "cursor" } } };
   assert.throws(() => parDoDespacho(ctx, { papel: "executor", coordenadas: COORDENADAS }), { codigo: "host-sem-porta" });
   // A condutora não tem tipo de task: só a declaração do ciclo a alcança.
-  assert.equal(parDoDespacho(ctx, { papel: "condutora" }).modelo, "claude-parecer");
+  assert.equal(parDoDespacho(ctx, { papel: "condutora" }).modelo, "claude-critico");
 });
 
 test("a declaração confere a forma de hosts e os hosts do registro têm escada na Sistoli", () => {
@@ -92,11 +92,11 @@ test("o host declarado para o ciclo não dá o modelo dele à condutora nem à m
   const ctx = { despacho: DESPACHO, ciclo: CICLO, hosts: { ciclo: { [CICLO]: "antigravity" } }, hostDaCondutora: hostDaCondutora({}) };
   const par = (papel, extra = {}) => parDoDespacho({ ...ctx, ...extra }, { papel, ...(papel === "executor" ? { coordenadas: COORDENADAS } : {}) });
   assert.deepEqual([par("executor").host, par("executor").modelo], ["antigravity", "antigravity-parecer"]);
-  assert.deepEqual([par("condutora").host, par("condutora").modelo], [undefined, "claude-parecer"]);
+  assert.deepEqual([par("condutora").host, par("condutora").modelo], [undefined, "claude-critico"]);
   assert.deepEqual([par("maestra").host, par("maestra").modelo], [undefined, "claude-critico"]);
   // A condutora que roda dentro do app abre a herdeira por ele, com o modelo dele, com ou sem declaração.
   const noApp = { hostDaCondutora: hostDaCondutora({ SISTOLI_HOST: "antigravity" }), hosts: null };
-  assert.deepEqual([par("condutora", noApp).host, par("condutora", noApp).modelo], ["antigravity", "antigravity-parecer"]);
+  assert.deepEqual([par("condutora", noApp).host, par("condutora", noApp).modelo], ["antigravity", "antigravity-critico"]);
   assert.equal(hostDaCondutora({ SISTOLI_HOST: "orca" }), null);
 });
 

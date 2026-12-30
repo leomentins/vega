@@ -36,10 +36,11 @@ test("em 3 niveis o trazer de task que publica endereca a publicacao a maestra",
   assert.match(a.publicacaoPelaMaestra.resposta, /^PUBLICADA T7 abcdef0123456789 /);
   assert.ok(a.publicacaoPelaMaestra.corpo.some((l) => l.startsWith("Migrations:")), "a condutora entrega a lista de migrations");
   assert.ok(a.publicacaoPelaMaestra.corpo.some((l) => l === "Sim: do ciclo"), "sem simParaPublicar, o sim do ciclo cobre");
+  assert.ok(a.publicacaoPelaMaestra.passos.some((p) => /recusa do gate volta à condutora/.test(p)));
   assert.match(a.depois, /nunca publicar nesta sessão/);
 });
 
-test("em 3 niveis o fazer-condutora que publica tambem vai a maestra, e a primeira do ciclo leva a pergunta do sim", () => {
+test("em 3 niveis o fazer-condutora que publica tambem vai a maestra, e a fora do plano leva a pergunta do sim", () => {
   const a = comPublicacaoPelaMaestra({ ...trazer({ simParaPublicar: true }), acao: "fazer-condutora" }, { niveis: 3, entrada: { maestra: MAESTRA }, publicaNaConducao: true, perguntar });
   assert.equal(a.acao, "fazer-condutora");
   assert.equal(a.publicador, "maestra");

@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assuntoDoRamo, criarRamo, nomeDoRamo } from "../criar-ramo.mjs";
 import { lerMarcas, niveisDasMarcas } from "../marcas.mjs";
+import { isNewModeAt } from "../git-conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
@@ -113,7 +114,7 @@ test("pela CLI: --tipo é obrigatório", () => {
 // p-2fe3674c014f0735), para a `Conducao: F0 autorizada` não fazê-lo ser lido como legado de 2.
 test("o ramo de execução nasce com a marca de 3 níveis; a autorização da F0 não o torna legado", (t) => {
   const { repo, origin, g } = novoRepo(t);
-  const r = criarRamo({ repo, ciclo: "C-4", tipo: "execucao" });
+  const r = criarRamo({ repo, ciclo: "C-4", tipo: "execucao", button: false });
   const ref = "refs/heads/ciclo-C-4";
   assert.equal(execFileSync("git", ["-C", origin, "rev-parse", ref], { encoding: "utf8" }).trim(), r.sha);
   assert.equal(g("rev-parse", `${r.sha}^{tree}`), g("rev-parse", "origin/main^{tree}"));
@@ -130,4 +131,28 @@ test("ramo antigo sem a marca, autorizado: segue legado de 2 (não vira 3 calado
   g("checkout", "-q", "-b", "ciclo-C-5");
   g("commit", "-q", "--allow-empty", "-m", "Conducao: F0 autorizada", "-m", "Conducao-Plano: abc");
   assert.deepEqual(niveisDasMarcas(lerMarcas(repo)), { niveis: 2, origem: "legado", sha: null });
+});
+
+// VEGA-38 T38: o botão entra por parâmetro, nunca lido do arquivo — desligá-lo depois não reprova teste.
+test("ciclo novo nasce no modo do ramo na maestra", (t) => {
+  const { repo } = novoRepo(t);
+  const r = criarRamo({ repo, ciclo: "C-6", tipo: "execucao", button: true });
+  assert.equal(r.modo, "ramo-na-maestra");
+  assert.equal(isNewModeAt(repo, "C-6", "refs/heads/ciclo-C-6"), true);
+});
+
+test("ciclo já aberto não muda de modo", (t) => {
+  const { repo } = novoRepo(t);
+  const antigo = criarRamo({ repo, ciclo: "C-7", tipo: "execucao", button: false });
+  criarRamo({ repo, ciclo: "C-8", tipo: "execucao", button: true });
+  assert.equal(isNewModeAt(repo, "C-7", "refs/heads/ciclo-C-7"), false);
+  assert.throws(() => criarRamo({ repo, ciclo: "C-7", tipo: "execucao", button: true }), (e) => e.codigo === "ramo-do-ciclo-vivo");
+  assert.equal(execFileSync("git", ["-C", repo, "rev-parse", "refs/heads/ciclo-C-7"], { encoding: "utf8" }).trim(), antigo.sha);
+});
+
+test("botão desligado cria ciclo no modo de hoje", (t) => {
+  const { repo } = novoRepo(t);
+  const r = criarRamo({ repo, ciclo: "C-9", tipo: "execucao", button: false });
+  assert.equal(r.modo, undefined);
+  assert.equal(isNewModeAt(repo, "C-9", "refs/heads/ciclo-C-9"), false);
 });

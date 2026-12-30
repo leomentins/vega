@@ -93,7 +93,7 @@ const ms = (iso) => Date.parse(iso);
  * o atraso do despertador armado: fora da janela do estado, recusa. Em
  * `pergunta` não há janela, e o intervalo é livre.
  */
-export function sinalDeVida({ ciclo, estado, intervaloMin, despertador, fase, agora }, botoes = BOTOES) {
+export function sinalDeVida({ ciclo, estado, intervaloMin, despertador, fase, sessao, agora }, botoes = BOTOES) {
   const prazoMin = prazoDoEstado(estado, botoes);
   if (typeof intervaloMin !== "number" || !Number.isFinite(intervaloMin) || intervaloMin <= 0) throw new Error("sinal de vida exige --intervalo em minutos (> 0)");
   const janela = janelaDoSinal(estado, botoes);
@@ -104,6 +104,7 @@ export function sinalDeVida({ ciclo, estado, intervaloMin, despertador, fase, ag
     acao: ACAO_VIDA,
     ciclo,
     ...(fase ? { fase } : {}),
+    ...(sessao ? { sessao } : {}),
     estado,
     intervaloMin,
     ...(prazoMin !== null ? { prazoMin } : {}),
@@ -139,6 +140,28 @@ export function ultimaVida(linhas) {
     .reduce((a, b) => (a === null || ms(b.quando) >= ms(a.quando) ? b : a), null);
   if (!intencao || (explicita && ms(intencao.quando) <= ms(explicita.quando))) return explicita;
   return { ...intencao, atributos: { ...(intencao.atributos ?? {}), estado: estadoDaAcao(intencao.acao) }, implicita: true };
+}
+
+/** Encerra a vigia de uma sessão: a condutora arquivada não vira queda. */
+export const ACAO_FIM = "vigia-fim";
+
+const sessaoDe = (l) => l.objetos?.find((o) => o.tipo === "sessao")?.id ?? null;
+
+/**
+ * A sessão vigiada em silêncio há mais tempo (VEGA-38 T35): a maestra e cada condutora viva gravam o
+ * próprio `vida`, e o sinal de uma não cobre o da outra. `null` sem nenhuma vencida.
+ */
+export function sessaoMuda(linhas, agora, botoes = BOTOES) {
+  const last = new Map();
+  for (const l of eventos(linhas)) {
+    const sessao = sessaoDe(l);
+    if (!sessao) continue;
+    if (l.acao === ACAO_FIM) last.delete(sessao);
+    else if (l.acao === ACAO_VIDA && ESTADOS.includes(l.atributos?.estado)) last.set(sessao, l);
+  }
+  const t = ms(agora);
+  const overdue = [...last.values()].filter((l) => l.atributos.estado !== "pergunta" && (t - ms(l.quando)) / 60_000 > prazoDoEstado(l.atributos.estado, botoes));
+  return overdue.sort((a, b) => ms(a.quando) - ms(b.quando))[0] ?? null;
 }
 
 /** Id do despertador do último sinal de vida — o que o próximo cancela (T25). */
@@ -225,7 +248,9 @@ export function perguntaAberta(linhas) {
 export function decidir({ linhas, agora, todasAsLinhas = linhas, respondidas = null }, botoes = BOTOES) {
   const t = ms(agora);
   if (Number.isNaN(t)) throw new Error(`agora ilegível: ${agora}`);
-  const vida = ultimaVida(linhas);
+  const newest = ultimaVida(linhas);
+  // Sem pergunta em aberto, a sessão muda vale mais que o sinal novo de outra.
+  const vida = newest && newest.atributos.estado !== "pergunta" ? (sessaoMuda(linhas, agora, botoes) ?? newest) : newest;
   if (!vida) {
     // Pergunta registrada sem nenhum sinal de vida: avisa pelas regras de carência e teto (D-VEGA34-5).
     const p = perguntaAberta(linhas);
@@ -402,6 +427,7 @@ async function main(argv) {
       intervaloMin: Number(flag(resto, "--intervalo")),
       despertador: flag(resto, "--despertador"),
       fase: flag(resto, "--fase"),
+      sessao: flag(resto, "--sessao"),
       agora,
     });
     const r = logEventos.registrar(saida, { procedencia: "observado", quando: agora, pasta: pastaDoLog });

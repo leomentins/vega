@@ -27,7 +27,7 @@ import { caminhoDoContrato, contratoDoHead } from "../git-conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
-const CONTRATO = readFileSync(path.resolve(AQUI, "../../../skills/conducao/references/contrato.md"), "utf8");
+const CONTRATO = readFileSync(path.resolve(AQUI, "../../../skills/conduct/references/contrato.md"), "utf8");
 const CICLO = "X-1";
 const CANONICO = ".agents/ciclo/vega/X-1/canonico.md";
 const TASK = "T27";
@@ -243,7 +243,7 @@ test("decisão da task nunca libera canonico, caminho clínico nem instrução d
 });
 
 test("o trazer lê o contrato do HEAD", (t) => {
-  const FONTE = ".claude/skills/vega/skills/conducao/references/contrato.md";
+  const FONTE = ".claude/skills/vega/skills/conduct/references/contrato.md";
   // Na fonte, o caminho do contrato relativo à raiz do git. No corpo instalado sem `.git` (seed
   // dir, D-VEGA19-38) não há raiz: `caminhoDoContrato()` devolve null e o trazer cai no padrão
   // que pergunta. A asserção do caminho só vale quando ele existe; a leitura do HEAD segue provada

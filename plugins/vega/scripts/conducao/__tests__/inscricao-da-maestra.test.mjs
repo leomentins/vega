@@ -158,7 +158,7 @@ test("a linha da maestra tem a forma CI <sha8> <estado> e só acorda", () => {
 // ── o arquivamento da etapa do planejamento ──────────────────────────────────
 
 test("planejar.md §3 manda quem conduz arquivar a etapa no turno em que lê a entrega, e a etapa não guarda o ramo", () => {
-  const texto = readFileSync(path.join(AQUI, "..", "..", "..", "skills", "conducao", "references", "planejar.md"), "utf8");
+  const texto = readFileSync(path.join(AQUI, "..", "..", "..", "skills", "conduct", "references", "planejar.md"), "utf8");
   const secao = texto.split(/^## /m).find((s) => /^3\b/.test(s));
   assert.ok(secao, "planejar.md sem §3");
   assert.match(secao, /archive_session/);
@@ -181,7 +181,7 @@ function passo3DaHerdeira() {
 
 /** maestra.md §A proposta. */
 function propostaDaMaestra() {
-  const texto = readFileSync(path.join(AQUI, "..", "..", "..", "skills", "conducao", "references", "maestra.md"), "utf8");
+  const texto = readFileSync(path.join(AQUI, "..", "..", "..", "skills", "conduct", "references", "maestra.md"), "utf8");
   const secao = texto.split(/^## /m).find((s) => /^A proposta\b/.test(s));
   assert.ok(secao, "maestra.md sem §A proposta");
   return secao;

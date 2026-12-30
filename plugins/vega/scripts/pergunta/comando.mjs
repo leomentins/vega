@@ -76,13 +76,11 @@
  * ── WIRING (script-created-without-invoker) ──
  *   1. PRODUCAO — o agente roda na parada: `node .claude/skills/vega/scripts/pergunta/comando.mjs
  *      abrir --arquivo -` (e `responder`/`dispensar`/`ler`); o contrato da condução passa a mandar
- *      isso na T14 (`skills/conducao/references/contrato.md`), e o pareador da T14 lê por `ler`.
+ *      isso na T14 (`skills/conduct/references/contrato.md`), e o pareador da T14 lê por `ler`.
  *   2. `.claude/skills/vega/scripts/pergunta/__tests__/comando.test.mjs` — teste do corpo, com as
  *      peças e os registros dublês de `__tests__/dubles.mjs`.
  *   3. `.vega/__tests__/sistoli.test.mjs` — o comando com as peças reais da Sistoli (banco falso
  *      sobre a lib, banco fora e drenagem, destino git).
- *   4. A sombra do Sistema 1 (T21): `principal abrir` passa `sombra: sombrear` (`./sombra.mjs`); o
- *      `abrir` chamado direto (testes, ganchos) só a roda com `sombra` explícito.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -90,14 +88,13 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { conferirPor, conteudoDaPergunta, criarPergunta, ESQUEMA_VERSAO, ESQUEMAS_ACEITOS, estadoComLigacoes, idDaPergunta, ligacoesDasPerguntas, MANDATOS, mandatoDoPapel, mesmoEscopo, numerosDoItem } from "./forma.mjs";
-import { PONTEIRO_DO_AUTORIZAR, SESSAO_DO_CONSENTIMENTO } from "../conducao/consentimento.mjs";
+import { ehAdocaoSemRecomendada, PONTEIRO_DO_AUTORIZAR, SESSAO_DO_CONSENTIMENTO } from "../conducao/consentimento.mjs";
 import { carregar as carregarDestinatarios } from "./destinatarios.mjs";
 import { eventosDoTextoDoListEvents, hostProva, origemEfetiva as origemDaProva, SESSAO_DE_NUVEM, ultimaMensagemDoOperador } from "./prova.mjs";
 import { renderizar } from "./renderizar.mjs";
 import { chaveDoRamo, cicloDoRamo, ramoAtual } from "./chave.mjs";
 import { chaveDoLog, sessaoDaArvore } from "./chave-do-log.mjs";
-import { sombrear } from "./sombra.mjs";
-import { escolhasCitadas, lerTokens } from "./escolhas.mjs";
+import { ecoDasEscolhas, ehRecomendadas, ehSimSolto, escolhasCitadas, escolhasDasRecomendadas, lerTokens, LIVRE_ECOADO, pedeRespostaAntes, perguntasFechadas, ponteiroQueNaoSegueRecomendada, situacaoDosItens, trechosLivres } from "./escolhas.mjs";
 import { caminhoDeCodigo, caminhoDoEmbutido, codigoDoAdaptador, ehNomeEmbutido, lerAdaptador } from "../conducao/adaptador.mjs";
 
 /** O verbo do destino banco, relativo à raiz do projeto. */
@@ -305,12 +302,27 @@ const LETRA_UNICA = /^\(?([a-z])\)?\s*(?:$|[—–\-:,.;!]\s*([\s\S]*)$)/i;
  * resposta que só traz letra citada (nenhum token, nenhum `N-texto`, e a leitura solta acha uma opção
  * do bloco) sai `a-confirmar` com a leitura `D2a citado no texto`.
  */
-export function interpretarResposta(literal, itens) {
+export function interpretarResposta(literal, itens, { ponteiro = null, respondidos = null, recomendada = null, deFora = null } = {}) {
   if (typeof literal !== "string" || !literal.trim()) throw new ErroComando("responder exige o texto literal do operador");
   const texto = literal.trim();
   const conhecidos = Array.isArray(itens) && itens.length > 0 ? new Map(itens.map((it) => [it.numero, new Set((it.opcoes ?? []).map((o) => o.letra))])) : null;
+  const aConfirmar = (leitura) => ({ tipo: A_CONFIRMAR, escolhas: [], ecoada: [], comentario: null, alternativa_livre: false, livres: [], leitura });
+  const abertos = (Array.isArray(itens) ? itens : []).filter((it) => !respondidos?.has(it.numero));
+  // "seguir recomendações": a recomendada de cada item aberto do bloco; nunca autoriza publicação nem ciclo.
+  if (ehRecomendadas(texto)) {
+    if (ponteiroQueNaoSegueRecomendada(ponteiro)) return aConfirmar("seguir recomendações não autoriza publicação nem ciclo: diga a letra");
+    const das = escolhasDasRecomendadas(abertos.map((it) => ({ ...it, recomendada: it.recomendada ?? (itens.length === 1 ? recomendada : null) })));
+    // Nenhum item com recomendada: segue como texto livre.
+    if (das) {
+      das.sort((a, b) => a.numero - b.numero);
+      return { tipo: "opcao", escolhas: das, ecoada: das.map((e) => `D${e.numero}${e.letra}`), comentario: null, alternativa_livre: false, livres: [], recomendadas: true };
+    }
+  }
+  // "sim" solto só vale com uma decisão aberta e sem letras.
+  if (conhecidos && ehSimSolto(texto) && (abertos.length > 1 || abertos.some((it) => (it.opcoes ?? []).length > 0))) return aConfirmar("\"sim\" solto não escolhe letra");
   const escolhas = [];
   const foraDoBloco = [];
+  const alheios = [];
   const { tokens, livres } = lerTokens(texto);
   // Número que o bloco não tem só é número de decisão com o `D` escrito, ou quando a resposta é só
   // tokens (`7a`, `7a 8b`): sem isso, `5h`, `10m` e `2x` do texto livre seguem como texto.
@@ -328,7 +340,7 @@ export function interpretarResposta(literal, itens) {
     if (letra.length > 1) continue;
     const bruto = texto.slice(t.ini, t.fim);
     if (conhecidos && !conhecidos.has(numero)) {
-      if (/^d/i.test(bruto) || soTokens) foraDoBloco.push(`D${numero}${letra} não existe neste bloco`);
+      if (/^d/i.test(bruto) || soTokens) alheios.push({ numero, letra });
       continue;
     }
     if (conhecidos && !conhecidos.get(numero).has(letra)) {
@@ -344,8 +356,12 @@ export function interpretarResposta(literal, itens) {
   // A faixa (`D91-…-D105 (a)`) dá vários tokens no mesmo trecho: o trecho sai uma vez só.
   const trechos = [...new Map(usados.map((t) => [t.ini, t])).values()].sort((a, b) => a.ini - b.ini);
   for (const t of trechos.reverse()) resto = `${resto.slice(0, t.ini)} ${resto.slice(t.fim)}`;
+  // A letra de outra pergunta aberta não anula a desta: vai à dona dela. Número que nenhuma pergunta
+  // aberta tem, ou mensagem sem nada desta pergunta, volta ao operador.
+  const temDaqui = escolhas.length > 0 || livres.some((l) => conhecidos?.has(l.numero));
+  for (const { numero, letra } of alheios) if (!temDaqui || !deFora?.has(numero)) foraDoBloco.push(`D${numero}${letra} não existe neste bloco`);
   if (foraDoBloco.length > 0) {
-    return { tipo: A_CONFIRMAR, escolhas: [], ecoada: [], comentario: null, alternativa_livre: false, livres: [], leitura: [...new Set(foraDoBloco)].join("; ") };
+    return { ...aConfirmar([...new Set(foraDoBloco)].join("; ")), alheios: alheios.map((a) => a.numero) };
   }
   if (escolhas.length === 0 && conhecidos && conhecidos.size === 1) {
     const m = LETRA_UNICA.exec(texto);
@@ -365,14 +381,23 @@ export function interpretarResposta(literal, itens) {
       return { tipo: A_CONFIRMAR, escolhas: [], ecoada: [], comentario: null, alternativa_livre: false, livres: [], leitura };
     }
   }
+  // Pergunta de volta ou objeção não é resposta: o item numerado segue aberto, e a mensagem que é
+  // só isso volta ao operador.
+  const trechos_ = trechosLivres(texto);
+  const antes = [...new Set(trechos_.filter((t) => t.antes && (!conhecidos || conhecidos.has(t.numero))).map((t) => t.numero))].filter((n) => !escolhas.some((e) => e.numero === n));
+  if (escolhas.length === 0 && conhecidos) {
+    const respondidosAqui = trechos_.filter((t) => !t.antes && conhecidos.has(t.numero));
+    if (respondidosAqui.length === 0 && (antes.length > 0 || pedeRespostaAntes(texto)))
+      return aConfirmar(antes.length > 0 ? `${antes.map((n) => `D${n}`).join(", ")}: pergunta ou objeção, responda antes de decidir` : "pergunta de volta, não resposta");
+  }
   const comentario = resto.replace(/^[\s—–\-:,.;!]+|[\s—–\-:,.;]+$/g, "").replace(/\s{2,}/g, " ").trim() || null;
   const alternativa_livre = escolhas.length === 0;
   const tipo = alternativa_livre ? "alternativa-livre" : comentario ? "opcao-com-comentario" : "opcao";
   escolhas.sort((a, b) => a.numero - b.numero);
   // `N-<texto>` do item que não tem escolha (e que o bloco tem): a alternativa livre daquele item.
   const comEscolha = new Set(escolhas.map((e) => e.numero));
-  const livresDoBloco = [...new Set(livres.map((l) => l.numero))].filter((n) => !comEscolha.has(n) && (!conhecidos || conhecidos.has(n))).sort((a, b) => a - b);
-  return { tipo, escolhas, ecoada: escolhas.map((e) => `D${e.numero}${e.letra}`), comentario: alternativa_livre ? null : comentario, alternativa_livre, livres: livresDoBloco };
+  const livresDoBloco = [...new Set(livres.map((l) => l.numero))].filter((n) => !comEscolha.has(n) && !antes.includes(n) && (!conhecidos || conhecidos.has(n))).sort((a, b) => a - b);
+  return { tipo, escolhas, ecoada: escolhas.map((e) => `D${e.numero}${e.letra}`), comentario: alternativa_livre ? null : comentario, alternativa_livre, livres: livresDoBloco, ...(antes.length > 0 ? { antes } : {}) };
 }
 
 // ── os verbos ───────────────────────────────────────────────────────────────
@@ -486,7 +511,7 @@ async function conferirReaberturaNoRegistro(registro, { p, bruta, sessao, ciclo,
     // T44 (D-VEGA20-27 item 3): o mesmo conteudo da o mesmo id; superar a si mesma e reabrir a mesma
     // pergunta, que so vale enquanto ela esta aberta (sem resposta). Respondida, a recusa de antes.
     const l = await registro.ler({ pergunta_id: p.id });
-    const aberta = l.eventos.some((e) => e.pergunta_id === p.id && e.evento === "abertura") && !l.eventos.some((e) => e.pergunta_id === p.id && e.evento === "resposta");
+    const aberta = l.eventos.some((e) => e.pergunta_id === p.id && e.evento === "abertura") && !situacaoDosItens(l.eventos, p.id).fechada;
     if (!aberta) {
       // VEGA-39 T19 (defeito (b) do ATRM-60): a reabertura de conteúdo idêntico de pergunta já
       // respondida ganha id próprio, com a superada na conta (`idDaPergunta`), sem mudar o assunto.
@@ -510,7 +535,7 @@ async function conferirReaberturaNoRegistro(registro, { p, bruta, sessao, ciclo,
     // T44 (D-VEGA20-27 item 3): superar uma pergunta AINDA ABERTA com o mesmo conteudo e o mesmo
     // destinatario so para mostrar o bloco de novo nao abre outra: devolve a mesma, com o mesmo
     // `aberta_em`. Conteudo diferente (ou a pergunta ja respondida) segue abrindo outra.
-    const respondida = l.eventos.some((e) => e.pergunta_id === supersedes && e.evento === "resposta");
+    const respondida = situacaoDosItens(l.eventos, supersedes).fechada;
     // So a da mesma sessao e do mesmo assunto: outra sessao (ou outro assunto) que supera e outra pergunta.
     const mesmaSessao = alvo?.sessao === sessao && (alvo?.assunto == null || alvo.assunto === p.assunto);
     if (alvo && !respondida && mesmaSessao && mesmaAbertura(alvo, p)) return { pergunta: criarPergunta({ ...bruta, id: supersedes }, opcoes), existente: alvo };
@@ -725,7 +750,7 @@ async function jaAbertaNoCiclo(registro, { p, bruta, sessao, ciclo, supersedes }
   if (l.truncado) process.stderr.write("aviso: conferencia-truncada: a leitura do ciclo fechado foi cortada no teto; reabertura mais antiga pode nao ter sido vista\n");
   const base = { sessao, numero: p.numero, assunto: p.assunto, tentativa: bruta.tentativa ?? null };
   const idDaV1 = idDaPergunta({ ...base, versao: 1 });
-  const respondidas = new Set(l.eventos.filter((e) => e.evento === "resposta").map((e) => e.pergunta_id));
+  const respondidas = perguntasFechadas(l.eventos);
   return aberturas(l).some((a) => {
     if (a.ciclo !== ciclo) return false;
     if (mesmaAbertura(a, p) && (SESSAO_DE_NUVEM.test(a.sessao ?? "") || !respondidas.has(a.pergunta_id))) return true;
@@ -758,7 +783,7 @@ function especiesDasPecas(pecas) {
  * `cicloFechado` é a peça do projeto que o `principal` passa (`saiDoCicloFechado`).
  * Devolve `{ pergunta_id, texto, nativo, sem_registro, motivo, gravados, ja_existiam, fila }`.
  */
-export async function abrir(entrada, { registro, destinatarios = carregarDestinatarios(), carimbo, sombra = null, env = process.env, ramo = null, conducao = null, cicloFechado = null } = {}) {
+export async function abrir(entrada, { registro, destinatarios = carregarDestinatarios(), carimbo, env = process.env, ramo = null, conducao = null, cicloFechado = null } = {}) {
   if (!entrada || typeof entrada !== "object" || Array.isArray(entrada)) throw new ErroComando("abrir: esperado objeto { sessao?, ciclo?, chave?, pergunta }");
   for (const k of Object.keys(entrada)) if (!CAMPOS_DO_ABRIR.has(k)) throw new ErroComando(`abrir: campo desconhecido ${k.replace(/[^A-Za-z0-9_]/g, "").slice(0, 40)}`);
   const { ciclo: cicloDado = null, achado = false, supersedes = null } = entrada;
@@ -793,6 +818,9 @@ export async function abrir(entrada, { registro, destinatarios = carregarDestina
   // recusa o operador responde e tem de repetir o sim (ATLAS-5, 23/12/2026).
   if (typeof p.ponteiro === "string" && p.ponteiro.startsWith(PONTEIRO_DO_AUTORIZAR) && p.itens.length > 1)
     throw new ErroComando(`abrir: autorizar-com-varios-itens: a pergunta ${PONTEIRO_DO_AUTORIZAR} tem um item so e veio com ${p.itens.length}; abra o item do autorizar sozinho numa pergunta, e os outros noutra, sem esse ponteiro`);
+  // Só a recomendada autoriza (VEGA-38 T74): sem ela, salvo a da adoção, a recusa viria depois da resposta.
+  if (typeof p.ponteiro === "string" && p.ponteiro.startsWith(PONTEIRO_DO_AUTORIZAR) && !p.itens[0].recomendada && !p.itens[0].opcoes.some((o) => ehAdocaoSemRecomendada(String(o.texto).trim(), null)))
+    throw new ErroComando(`abrir: autorizar-sem-recomendada: na pergunta ${PONTEIRO_DO_AUTORIZAR} so a opcao recomendada autoriza, e esta veio sem nenhuma; marque em recomendada a opcao que autoriza, com o motivo`);
   // Pergunta sobre achado: as opcoes sao os destinos do contrato, e so eles (AC-VEGA19-4).
   if (achado) pecasDe(registro).conferirOpcoesDeAchado(p.itens, ErroComando);
   // O ciclo já fechou: a pergunta nova sai fora dele, na chave e no registro (D30a).
@@ -817,12 +845,6 @@ export async function abrir(entrada, { registro, destinatarios = carregarDestina
   }
   const r = await registro.gravar("abrir", [ev]);
   if (!r.sem_registro && r.gravados > 0) await conferirQueRemonta(p, { registro, pecas: pecasDe(registro), destinatarios });
-  // A sombra do Sistema 1 (T21, AC-VEGA19-6): depois de gravar a abertura, espera a previsão com o
-  // teto duro de 5 s na espera do modelo (D-VEGA19-65); a releitura e a gravação da linha têm o
-  // prazo do próprio registro, o mesmo da abertura: no banco, `TIMEOUT_REGISTRO_MS` (10 s) de
-  // `.claude/scripts/estado/lib/pergunta.mjs`, com a fila local depois dele; `PRAZO_DO_VERBO_MS` é
-  // só o envelope do processo. Uma leitura só (a do comando vai à sombra). Nada dela entra no bloco.
-  if (sombra) await chamarSombra(sombra, { p, registro });
   const marca = r.sem_registro ? `<!-- pergunta ${p.id} · sem registro -->` : `<!-- pergunta ${p.id} -->`;
   const texto = r.sem_registro ? `${render.texto}\n\n_sem registro: a pergunta ficou na fila local da estacao_\n${marca}` : `${render.texto}\n${marca}`;
   return { pergunta_id: p.id, aberta_em: ev.carimbo, texto, nativo: render.nativo, sem_registro: r.sem_registro, motivo: r.motivo ?? null, gravados: r.gravados, ja_existiam: r.ja_existiam, fila: r.fila ?? null };
@@ -936,23 +958,6 @@ export function recibo(texto) {
   return m;
 }
 
-/**
- * Chama a sombra da pergunta recém-aberta. Pergunta com paciente não chama (D-VEGA19-12); a que já
- * tem linha `previsao` também não (a reabertura idempotente, D-VEGA19-67). Lê a pergunta uma vez e
- * passa a leitura à sombra, que monta o prompt da abertura relida. Nunca lança: falha vai a stderr.
- */
-async function chamarSombra(sombra, { p, registro }) {
-  if (p.has_patient_data !== false) return null;
-  try {
-    const leitura = await registro.ler({ pergunta_id: p.id });
-    if ((leitura?.eventos ?? []).some((e) => e.pergunta_id === p.id && e.evento === "previsao")) return { chamou: false, pulou: "ja-prevista" };
-    return await sombra({ pergunta_id: p.id }, { registro, leitura });
-  } catch (e) {
-    process.stderr.write(`aviso: sombra nao rodou (${e instanceof Error ? e.message : String(e)})\n`);
-    return null;
-  }
-}
-
 /** O estado de uma pergunta no registro: `{ estado, abertura, resposta, dispensas, leitura }`. */
 async function estadoDe(registro, pergunta_id) {
   if (typeof pergunta_id !== "string" || !PERGUNTA_ID.test(pergunta_id)) throw new ErroComando("--pergunta: esperado p-<16 hex>");
@@ -1059,9 +1064,13 @@ function provadasDe(daPergunta) {
 export function julgarFrenteAProvada(pergunta_id, eventos, escolhas) {
   const provadas = provadasDe((eventos ?? []).filter((e) => e?.pergunta_id === pergunta_id));
   if (provadas.length === 0) return { veredito: "livre", motivo: null };
-  const primeira = provadas[0];
-  if (mesmasLetras(escolhasEcoadas(primeira.resposta_literal), escolhas)) return { veredito: "repetida", motivo: "resposta-provada-ja-gravada" };
-  return { veredito: "diferente", motivo: `a primeira resposta provada (${escolhasEcoadas(primeira.resposta_literal).map((x) => `D${x.numero}${x.letra}`).join(" ")}) vale; a diferente é recusada` };
+  // Item a item (VEGA-38 T74): a primeira provada de cada item vale.
+  const dadas = new Map();
+  for (const p of provadas) for (const e of escolhasEcoadas(p.resposta_literal)) if (!dadas.has(e.numero)) dadas.set(e.numero, e.letra);
+  const diferente = escolhas.find((e) => dadas.has(e.numero) && dadas.get(e.numero) !== e.letra);
+  if (diferente) return { veredito: "diferente", motivo: `a primeira resposta provada (${[...dadas].map(([n, l]) => `D${n}${l}`).join(" ")}) vale; a diferente é recusada` };
+  if (escolhas.every((e) => dadas.has(e.numero))) return { veredito: "repetida", motivo: "resposta-provada-ja-gravada" };
+  return { veredito: "livre", motivo: null };
 }
 
 const mesmasLetras = (a, b) => {
@@ -1080,7 +1089,7 @@ const mesmasLetras = (a, b) => {
 export function cedeAProvada(pergunta_id, eventos, escolhas, { origemFn = origemDaProva } = {}) {
   const daPergunta = (eventos ?? []).filter((e) => e?.pergunta_id === pergunta_id);
   const provadas = provadasDe(daPergunta);
-  if (provadas.length > 0) return provadas.some((e) => mesmasLetras(escolhasEcoadas(e.resposta_literal), escolhas)) ? "resposta-provada-ja-gravada" : null;
+  if (provadas.length > 0) return julgarFrenteAProvada(pergunta_id, daPergunta, escolhas).veredito === "repetida" ? "resposta-provada-ja-gravada" : null;
   let o;
   try {
     o = origemFn(pergunta_id, { eventos: daPergunta });
@@ -1113,8 +1122,9 @@ export function minutosDaEspera(valor) {
 export async function esperarResposta(pergunta_id, { registro, minutos, passoMs = 5000, dormir = (ms) => new Promise((r) => setTimeout(r, ms)), agora: relogio = Date.now } = {}) {
   const limite = relogio() + minutosDaEspera(minutos) * 60000;
   for (;;) {
-    const { resposta } = await estadoDe(registro, pergunta_id);
-    if (resposta) return { respondida: true, resposta };
+    const { resposta, leitura } = await estadoDe(registro, pergunta_id);
+    // Parcial não é respondida: espera o item que falta.
+    if (resposta && situacaoDosItens(leitura.eventos, pergunta_id).fechada) return { respondida: true, resposta };
     if (relogio() >= limite) return { respondida: false, resposta: null };
     await dormir(passoMs);
   }
@@ -1139,17 +1149,50 @@ export async function responder({ pergunta_id, literal, origem = "agente", carim
   const versao = amarrarVersao(abertura);
   const semTexto = restrita(abertura);
   const itens = Array.isArray(abertura.itens) && abertura.itens.length > 0 ? abertura.itens : null;
-  const lida = interpretarResposta(literal, itens);
-  if (lida.tipo === A_CONFIRMAR) return voltarAoOperador({ pergunta_id, literal, carimbo, recibo, porDaResposta, abertura, resposta, versao, semTexto, lida }, registro);
+  const situacao = situacaoDosItens(doRegistro?.eventos ?? [], pergunta_id);
+  const parcial = Boolean(resposta) && !situacao.fechada;
+  const contexto = { ponteiro: abertura.ponteiro ?? null, respondidos: situacao.respondidos, recomendada: abertura.recomendada ?? null };
+  let lida = interpretarResposta(literal, itens, contexto);
+  // Número de outra pergunta: só agora se lê o ciclo (fora dele, a sessão) para saber de quem é.
+  if (lida.tipo === A_CONFIRMAR && lida.alheios?.length > 0) {
+    const l = await registro.ler(abertura.ciclo ? { ciclo: abertura.ciclo } : { sessao: abertura.sessao });
+    const deFora = new Set(
+      [...new Set(l.eventos.filter((e) => e.evento === "abertura" && e.pergunta_id !== pergunta_id).map((e) => e.pergunta_id))].flatMap((id) => situacaoDosItens(l.eventos, id).abertos),
+    );
+    lida = interpretarResposta(literal, itens, { ...contexto, deFora });
+  }
+  if (lida.tipo === A_CONFIRMAR) return voltarAoOperador({ pergunta_id, literal, carimbo, recibo, porDaResposta, abertura, resposta, parcial, versao, semTexto, lida }, registro);
   const destino = destinoDaResposta(abertura, lida.escolhas, pedido, pecas);
   if (destino !== "debito" && debito != null) throw new ErroComando(`divida declarada com destino ${destino ?? "nenhum"}: a divida e so do destino debito`);
   // Pergunta com paciente: o comentario do operador nao sai nem na resposta do comando.
   const leitura = semTexto ? { ...lida, comentario: null } : lida;
   // Pergunta com paciente: o literal nao vai ao registro — so as letras ecoadas (D-VEGA19-12).
-  const resposta_literal = semTexto ? (leitura.ecoada.join(" ") || "(texto livre retido: pergunta com dado de paciente)") : literal.trim();
+  // Vários itens: o item em texto livre vai como `D<n>~` (o texto, só onde o literal inteiro já vai).
+  // "seguir recomendações" grava as letras ditas de volta, com a palavra fixa no comentário.
+  const comLivres = [...leitura.escolhas, ...((itens?.length ?? 1) > 1 ? leitura.livres.map((numero) => ({ numero, letra: LIVRE_ECOADO })) : [])];
+  const resposta_literal = leitura.recomendadas
+    ? ecoDasEscolhas(leitura.escolhas)
+    : semTexto
+      ? ecoDasEscolhas(comLivres) || "(texto livre retido: pergunta com dado de paciente)"
+      : literal.trim();
   // T44 (D-VEGA20-27 item 4): a resposta gravada sem prova cede a resposta provada que chega depois.
   // O comando nao a regrava (uma `resposta` por pergunta) nem sobe a origem: quem grava a provada e o
   // gancho, pela `autoria` com as letras, e a `origemEfetiva` a le. Aqui so nao se recusa.
+  // Item a item (VEGA-38 T74), antes do atalho da gravada que cede: com item ainda aberto, letra
+  // diferente num item fechado recusa e diz, e o item novo não se grava sem prova (a tabela tem uma
+  // `resposta` por pergunta). A repetida no item fechado segue adiante.
+  if (parcial && resposta.resposta_literal !== resposta_literal) {
+    const outra = leitura.escolhas.find((e) => situacao.respondidos.has(e.numero) && situacao.respondidos.get(e.numero) !== e.letra);
+    if (outra) throw new ErroComando(`pergunta ${pergunta_id} ja respondida com outro texto: D${outra.numero} ja fechado com ${situacao.respondidos.get(outra.numero)}, a letra ${outra.letra} e recusada; nada gravado`);
+    const novos = [...leitura.escolhas.map((e) => e.numero), ...leitura.livres].filter((n) => situacao.numeros.includes(n) && !situacao.respondidos.has(n));
+    if (novos.length > 0) {
+      throw new ErroComando(`pergunta ${pergunta_id}: segunda resposta parcial sem prova nao tem onde gravar (ja ha uma resposta; itens abertos: ${situacao.abertos.map((n) => `D${n}`).join(", ")}). Ela se grava pela autoria provada, quando o gancho le a mensagem do operador; nada gravado`);
+    }
+    // Só repete letra de item já fechado: não trava.
+    if (leitura.escolhas.length > 0 && leitura.comentario === null && leitura.livres.length === 0 && leitura.escolhas.every((e) => situacao.respondidos.get(e.numero) === e.letra)) {
+      return { pergunta_id, ...leitura, destino, ja_respondida: true, itens_abertos: situacao.abertos, sem_registro: resposta.na_fila === true, gravados: 0, ja_existiam: 1, fila: null };
+    }
+  }
   const difere = resposta && (resposta.resposta_literal !== resposta_literal || (recibo !== null && recibo.trim() !== (resposta.recibo ?? null)) || (porDaResposta !== null && porDaResposta !== (resposta.rota?.por ?? null)));
   if (difere && !leitura.alternativa_livre && leitura.escolhas.length > 0) {
     const cede = cedeAProvada(pergunta_id, doRegistro?.eventos ?? [], leitura.escolhas, origemFn ? { origemFn } : {});
@@ -1218,7 +1261,7 @@ export async function responder({ pergunta_id, literal, origem = "agente", carim
     escolhas: leitura.escolhas,
     recomendada,
     alternativa_livre: leitura.alternativa_livre,
-    comentario: semTexto ? null : leitura.comentario,
+    comentario: leitura.recomendadas ? "recomendadas" : semTexto ? null : leitura.comentario,
     origem_resposta: "agente",
     // Regravacao (divida que faltou ligar): recibo, mandato e rota sao os da resposta ja gravada,
     // senao o registro a recusa como outro conteudo. Quem respondeu fica nulo: o sobe a autoria (T41).
@@ -1229,9 +1272,11 @@ export async function responder({ pergunta_id, literal, origem = "agente", carim
     ...(divida ? { debito: divida } : {}),
   };
   const r = await registro.gravar("responder", [ev]);
+  const depois = situacaoDosItens([...(doRegistro?.eventos ?? []), ev], pergunta_id);
   return {
     pergunta_id,
     ...leitura,
+    ...(depois.abertos.length > 0 ? { itens_abertos: depois.abertos } : {}),
     destino,
     ja_respondida: Boolean(resposta),
     sem_registro: r.sem_registro,
@@ -1250,9 +1295,10 @@ export async function responder({ pergunta_id, literal, origem = "agente", carim
  * são nenhuma: nada casou). Pergunta já respondida: o mesmo literal é a resposta gravada; outro
  * literal recusa, como na resposta (uma resposta por pergunta).
  */
-async function voltarAoOperador({ pergunta_id, literal, carimbo, recibo, porDaResposta, abertura, resposta, versao, semTexto, lida }, registro) {
+async function voltarAoOperador({ pergunta_id, literal, carimbo, recibo, porDaResposta, abertura, resposta, parcial = false, versao, semTexto, lida }, registro) {
   const resposta_literal = semTexto ? "(texto livre retido: pergunta com dado de paciente)" : literal.trim();
-  if (resposta) {
+  // Parcial (VEGA-38 T74): a pergunta segue aberta, e a fala sobre o item aberto volta ao operador.
+  if (resposta && !parcial) {
     if (resposta.resposta_literal !== resposta_literal) throw new ErroComando(`pergunta ${pergunta_id} ja respondida com outro texto; uma resposta por pergunta`);
     // A resposta gravada antes da D-VEGA20-6 leu esse literal como texto (o número fora do bloco era
     // texto; a letra fora das opções recusava e nunca gravou): ela vale como a alternativa livre que é.
@@ -1370,12 +1416,21 @@ export async function ler({ pergunta_id = null, sessao = null, abertas = false, 
     for (const c of ciclos) contexto = contexto.concat((await registro.ler({ ciclo: c })).eventos);
   }
   const ligacoes = ligacoesDasPerguntas(contexto);
-  const perguntas = estadoDasPerguntas(leitura.eventos).map((p) => ({ ...p, ...estadoComLigacoes(p.estado, ligacoes.get(p.pergunta_id)) }));
+  // Resposta parcial não fecha a pergunta: a `respondida` com item aberto sai `parcial` (VEGA-38 T74).
+  const porItem = (p) => {
+    const s = p.estado === "respondida" ? situacaoDosItens(leitura.eventos, p.pergunta_id) : null;
+    return s && !s.fechada ? { ...p, estado: "parcial", itens_abertos: s.abertos } : p;
+  };
+  const perguntas = estadoDasPerguntas(leitura.eventos).map(porItem).map((p) => ({ ...p, ...estadoComLigacoes(p.estado, ligacoes.get(p.pergunta_id)) }));
   const r = { perguntas, fila: leitura.fila ?? null, sem_registro: Boolean(leitura.sem_registro), motivo: leitura.motivo ?? null };
   if (!abertas) return r;
   // A lista do dono sai sem superada nem duplicada, venha do verbo do projeto ou das peças.
   const fora = new Set(perguntas.filter((p) => p.estado === "superada" || p.estado === "duplicada").map((p) => p.pergunta_id));
-  const lista = (leitura.abertas ?? perguntasAbertas(leitura.eventos, { dono })).filter((a) => !fora.has(a.pergunta_id));
+  const lista = [...(leitura.abertas ?? perguntasAbertas(leitura.eventos, { dono }))].filter((a) => !fora.has(a.pergunta_id));
+  // A peça de um projeto que só conta a linha `resposta` não lista a parcial: ela entra aqui.
+  for (const p of leitura.abertas ? [] : perguntas) {
+    if (p.estado === "parcial" && dono === null && !lista.some((a) => a.pergunta_id === p.pergunta_id)) lista.push({ pergunta_id: p.pergunta_id, ciclo: p.ciclo ?? null, sessao: p.sessao ?? null, item: p.item ?? null, titulo: p.titulo ?? null, estado: "parcial", itens_abertos: p.itens_abertos, aberta_em: leitura.eventos.find((e) => e.pergunta_id === p.pergunta_id && e.evento === "abertura")?.carimbo ?? null });
+  }
   return { ...r, abertas: lista, lembrete: leitura.lembrete !== undefined ? leitura.lembrete : lembreteDeCaducadas(lista) };
 }
 
@@ -1526,7 +1581,7 @@ export async function principal(argv, { registro = null, stdout = process.stdout
       entrada = chaveDosFlags(entrada, o);
       const ondeAbre = o.repo ? path.resolve(o.repo) : process.cwd();
       const esperar = o.esperar !== undefined ? minutosDaEspera(o.esperar) : null;
-      r = await abrir(entrada, { registro: reg, sombra: sombrear, ramo: ramoAtual(ondeAbre), conducao: conducaoDoCwd(o.repo ? path.resolve(o.repo) : raizPadrao(), ondeAbre), cicloFechado: reg.pecas?.cicloFechado ?? null });
+      r = await abrir(entrada, { registro: reg, ramo: ramoAtual(ondeAbre), conducao: conducaoDoCwd(o.repo ? path.resolve(o.repo) : raizPadrao(), ondeAbre), cicloFechado: reg.pecas?.cicloFechado ?? null });
       if (esperar !== null) {
         // Só com --esperar: sem ele o abrir já devolveu na hora (D-VEGA43-5).
         stdout.write(o.json ? "" : `${r.texto}\n`);
@@ -1538,7 +1593,7 @@ export async function principal(argv, { registro = null, stdout = process.stdout
       const temDivida = ["porque", "porque-livre", "severidade", "gatilho"].some((k) => o[k] !== undefined);
       const debito = temDivida ? { porque: o.porque, porque_texto: o["porque-livre"] ?? null, severidade: o.severidade, gatilho: o.gatilho } : null;
       r = await responder({ pergunta_id: o.pergunta, literal: o.literal, origem: o.origem ?? "agente", destino: o.destino ?? null, debito, recibo: o.recibo ?? null, por: o.por ?? null }, { registro: reg });
-      stdout.write(o.json ? `${JSON.stringify(r, null, 2)}\n` : `${r.pergunta_id} · ${r.tipo}${r.ecoada.length ? ` · ${r.ecoada.join(" ")}` : ""}${r.legada ? ` · destino ${r.destino}${r.proximo ? ` · falta: ${r.proximo}` : ""}` : ""}${r.sem_registro ? " · sem registro" : ""}${r.confirmar ? `\n${r.confirmar}` : ""}\n`);
+      stdout.write(o.json ? `${JSON.stringify(r, null, 2)}\n` : `${r.pergunta_id} · ${r.tipo}${r.ecoada.length ? ` · ${r.ecoada.join(" ")}` : ""}${r.itens_abertos?.length ? ` · abertos ${r.itens_abertos.map((n) => `D${n}`).join(" ")}` : ""}${r.legada ? ` · destino ${r.destino}${r.proximo ? ` · falta: ${r.proximo}` : ""}` : ""}${r.sem_registro ? " · sem registro" : ""}${r.confirmar ? `\n${r.confirmar}` : ""}\n`);
     } else if (o.verbo === "dispensar") {
       r = await dispensar({ pergunta_id: o.pergunta, motivo: o.motivo ?? null }, { registro: reg });
       stdout.write(o.json ? `${JSON.stringify(r, null, 2)}\n` : `${r.pergunta_id} · dispensada (segue aberta)${r.sem_registro ? " · sem registro" : ""}\n`);

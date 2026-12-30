@@ -59,7 +59,7 @@ function tarefa(n, { fase, publicacao = "não", marcas = null, verificacao = `te
   ].join("\n");
 }
 
-/** Duas fases: a F2 publica (a T3), e é a fase em que a herança pelo sim do ciclo se decide. */
+/** Duas fases: o re-plano faz a F2 publicar (a T3), e é a fase em que a herança pelo sim do ciclo se decide. */
 const PLANO = [
   "# Despedida: plano de implementação",
   "",
@@ -75,14 +75,17 @@ const PLANO = [
   tarefa(2, { fase: "F1", marcas: "fechamento-de-fase" }),
   "## Fase F2",
   "",
-  tarefa(3, { fase: "F2", publicacao: "sim" }),
+  tarefa(3, { fase: "F2" }),
   tarefa(4, { fase: "F2", marcas: "fechamento-de-fase" }),
 ].join("\n");
 
 // O re-plano que muda a classe da T1 (comum → sensível: passa a publicar) e mexe na T3 da F2: a
 // faixa toca outra fase, e a herança da F1 sai pela pré-autorização, não pelo `autorizar-ciclo`.
 const T1_PUBLICA = ["**Publicação:** não\n**Sensível:** não\n**Verificação:** `test -n t1`", "**Publicação:** sim\n**Sensível:** não\n**Verificação:** `test -n t1`"];
-const T3_VERIFICA = ["`test -n t3`", "`test -n t3-replanejada`"];
+const T3_VERIFICA = [
+  "**Publicação:** não\n**Sensível:** não\n**Verificação:** `test -n t3`",
+  "**Publicação:** sim\n**Sensível:** não\n**Verificação:** `test -n t3-replanejada`",
+];
 const T3_MARCA = ["**Sensível:** não\n**Verificação:** `test -n t3`", "**Sensível:** não\n**Marcas:** preparo\n**Verificação:** `test -n t3`"];
 
 function exemplo(t) {
@@ -131,7 +134,7 @@ function pergunta(e, { abertura = {}, autoria = {}, quando = "depois" } = {}) {
   const transcript = path.join(e.config, "projects", "exemplo", `${sessao}.jsonl`);
   const comum = { pergunta_id: id, sessao, ciclo: "ciclo" in abertura ? abertura.ciclo : CICLO, item: "D1", titulo: "o re-plano" };
   const linhas = [
-    { chave: chave("abertura", id), versao_esquema: 1, evento: "abertura", carimbo: aberta, ...comum, ponteiro: null, itens: [{ numero: 1, titulo: "o re-plano", opcoes: [{ letra: "a", texto: SIM }, { letra: "b", texto: "não, espera" }] }], ...abertura },
+    { chave: chave("abertura", id), versao_esquema: 1, evento: "abertura", carimbo: aberta, ...comum, ponteiro: null, itens: [{ numero: 1, titulo: "o re-plano", recomendada: "a", opcoes: [{ letra: "a", texto: SIM }, { letra: "b", texto: "não, espera" }] }], ...abertura },
     { chave: chave("resposta", id), versao_esquema: 1, evento: "resposta", carimbo: respondida, ...comum, perguntado_em: aberta, resposta_literal: "a", escolha: "a", origem_resposta: "agente" },
   ];
   if (autoria !== null) {
@@ -258,8 +261,9 @@ test("re-plano sozinho depois do de decisão: o avanço para nele, e a F2 com pu
   const h = e.proximo();
   assert.equal(h.acao, "herdar-autorizacao", JSON.stringify(h));
   herdarAutorizacao({ repo: e.dir, ciclo: CICLO, fase: "F1", nonce: h.nonce });
-  // O segundo re-plano muda a classe da T1 sem pergunta: fica fora do que o sim cobre.
-  e.replano([T1_PUBLICA, ["`test -n t3-replanejada`", "`test -n t3-de-novo`"]], "Replano-Motivo: escopo:t1-publica");
+  // O segundo re-plano, sem pergunta, faz a T4 publicar: fica fora do que o sim cobre.
+  const T4_PUBLICA = ["**Publicação:** não\n**Sensível:** não\n**Marcas:** fechamento-de-fase\n**Verificação:** `test -n t4`", "**Publicação:** sim\n**Sensível:** não\n**Marcas:** fechamento-de-fase\n**Verificação:** `test -n t4`"];
+  e.replano([T1_PUBLICA, T4_PUBLICA], "Replano-Motivo: escopo:t1-publica");
   herdarAF1EConduzi_la(e);
   const p = e.proximo();
   assert.equal(p.acao, "perguntar", JSON.stringify(p));

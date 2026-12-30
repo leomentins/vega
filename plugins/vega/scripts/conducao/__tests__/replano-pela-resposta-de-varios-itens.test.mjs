@@ -64,7 +64,7 @@ function exemplo(t) {
   return { dir, config, g, replano, head: () => g("rev-parse", "HEAD") };
 }
 
-const ITENS_DE_UM = [{ numero: 1, titulo: "o sim", opcoes: [{ letra: "a", texto: SIM }, { letra: "b", texto: "não, espera" }] }];
+const ITENS_DE_UM = [{ numero: 1, titulo: "o sim", recomendada: "a", opcoes: [{ letra: "a", texto: SIM }, { letra: "b", texto: "não, espera" }] }];
 const ITENS_DE_DOIS = [
   { numero: 63, titulo: "a exceção do atender", opcoes: [{ letra: "a", texto: A63 }, { letra: "b", texto: "só na agenda" }] },
   { numero: 64, titulo: "a ordem da T32", opcoes: [{ letra: "a", texto: A64 }, { letra: "b", texto: B64 }] },

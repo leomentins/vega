@@ -76,6 +76,20 @@ describe("o ciclo da abertura", () => {
     assert.deepEqual((await registro.ler({ sessao: entrada.sessao })).eventos, []);
   });
 
+  test("o autorizar sem recomendada recusa na abertura e não grava; a adoção abre", async () => {
+    const sem = (n, texto) => {
+      const { recomendada: _r, motivo: _m, ...item } = ITEM(n);
+      const opcoes = item.opcoes.map((o, i) => (i === 0 ? { ...o, texto } : o));
+      return { ...item, opcoes, semRecomendacao: "só o operador sabe" };
+    };
+    const registro = registroGit({ arquivo: "decisoes/decisoes.jsonl", pecas: pecasDuble().pecas });
+    const entrada = entradaDe(71, { ciclo: C }, { ponteiro: "autorizar-ciclo:F3", itens: [sem(71, "sim, toca o ciclo")] });
+    await assert.rejects(abrir(entrada, { registro, destinatarios: tabelaPadrao(), carimbo: T0 }), /autorizar-sem-recomendada/);
+    assert.deepEqual((await registro.ler({ sessao: entrada.sessao })).eventos, []);
+    const adocao = await abrirLendo(entradaDe(72, { ciclo: C }, { ponteiro: "autorizar-ciclo:F3", itens: [sem(72, "adotar T1–T3 como feitas à mão e retomar o laço na T4")] }));
+    assert.equal(adocao.ab.itens.length, 1);
+  });
+
   test("o autorizar de um item e a parada de vários itens abrem como antes", async () => {
     const um = await abrirLendo(entradaDe(68, { ciclo: C }, { ponteiro: "autorizar-ciclo:F3" }));
     assert.equal(um.ab.itens.length, 1);

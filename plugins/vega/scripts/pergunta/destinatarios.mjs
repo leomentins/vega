@@ -359,6 +359,9 @@ export function conferirMandato({ papel = null, quem, mandato = null, alcada = n
 /** A classe da pergunta da operária que fica na condutora: a decisão técnica de dentro da task. */
 export const CLASSE_QUE_DESCE = "tecnica";
 
+/** A troca de citação de peça que a task tirou: desce só com a prova do diff (`conducao/dead-citation.mjs`). */
+export const CLASSE_DA_CITACAO_MORTA = "citacao-morta";
+
 /**
  * Classes que a operária declara e que sobem ao operador: as que a tabela já não deixa descer
  * (`SEMPRE_AO_OPERADOR`), mais `caminho-clinico` (o nome curto de `caminho-clinico-fora-dos-outputs`)
@@ -367,12 +370,12 @@ export const CLASSE_QUE_DESCE = "tecnica";
 export const CLASSES_QUE_SOBEM = Object.freeze([...SEMPRE_AO_OPERADOR, "caminho-clinico", "permissao"]);
 
 /** Toda classe que o aviso reconhece. Fora dela, a pergunta sobe (fail-closed). */
-export const CLASSES_DA_PERGUNTA = Object.freeze([CLASSE_QUE_DESCE, ...CLASSES_QUE_SOBEM]);
+export const CLASSES_DA_PERGUNTA = Object.freeze([CLASSE_QUE_DESCE, CLASSE_DA_CITACAO_MORTA, ...CLASSES_QUE_SOBEM]);
 
 /** O estado do trabalho que o aviso de pergunta declara. Sem o campo, `parado`. */
 export const TRABALHO_DA_PERGUNTA = Object.freeze(["parado", "pronto"]);
 
-const CAMPO_DO_AVISO = /^(classe|trabalho):([a-z0-9][a-z0-9-]{0,63})$/;
+const CAMPO_DO_AVISO = /^(classe|trabalho|sha):([a-z0-9][a-z0-9-]{0,63})$/;
 
 /**
  * Os campos da pergunta da operária, lidos da primeira linha do aviso
@@ -385,21 +388,25 @@ export function camposDaPergunta(aviso) {
   const meio = linha.split(/\s+/).slice(2, -1);
   let classe = null;
   let trabalho = "parado";
+  let sha = null;
   for (const tok of meio) {
     const m = CAMPO_DO_AVISO.exec(tok);
     if (!m) continue;
     if (m[1] === "classe") classe = CLASSES_DA_PERGUNTA.includes(m[2]) ? m[2] : null;
+    else if (m[1] === "sha") sha = /^[0-9a-f]{8,40}$/.test(m[2]) ? m[2] : null;
     else trabalho = TRABALHO_DA_PERGUNTA.includes(m[2]) ? m[2] : "parado";
   }
-  return Object.freeze({ classe, trabalho });
+  return Object.freeze({ classe, trabalho, ...(sha ? { sha } : {}) });
 }
 
 /**
  * Quem recebe a pergunta da operária: a `condutora` por padrão, quando a classe é a técnica; o
  * `operador` quando a classe é das que sobem, ausente ou não reconhecida. A técnica ainda passa por
- * `destinatarioEfetivo`, para o que a tabela não deixa descer nunca descer.
+ * `destinatarioEfetivo`, para o que a tabela não deixa descer nunca descer. A citação morta só desce
+ * com `citacao.confirmada`, que vem do diff: a palavra da operária não basta.
  */
-export function destinatarioDaPerguntaDaFilha({ classe = null } = {}, tabela = carregar()) {
-  if (classe !== CLASSE_QUE_DESCE) return OPERADOR;
+export function destinatarioDaPerguntaDaFilha({ classe = null, citacao = null } = {}, tabela = carregar()) {
+  const provada = classe === CLASSE_DA_CITACAO_MORTA && citacao?.confirmada === true;
+  if (classe !== CLASSE_QUE_DESCE && !provada) return OPERADOR;
   return destinatarioEfetivo({ papel: NIVEL_DA_CONDUCAO, motivo: classe }, tabela);
 }

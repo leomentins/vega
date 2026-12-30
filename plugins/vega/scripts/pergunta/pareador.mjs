@@ -35,7 +35,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-import { escolhasCitadas, escolhasDoTexto } from "./escolhas.mjs";
+import { blocosDoRepasse, escolhasCitadas, escolhasDoTexto, perguntasFechadas } from "./escolhas.mjs";
 import { MANDATOS, mandatoDoPapel } from "./forma.mjs";
 import {
   comDigitadasNoOrca,
@@ -187,7 +187,8 @@ export function aberturasDoTurno(entradas, eventos, { sessao = null } = {}) {
   // Respondida conta como fechada só com autoria de origem humana: a resposta gravada pelo agente
   // (`responder`) no mesmo turno da mensagem do operador ainda espera a autoria dela.
   const provadas = new Set(evs.filter((e) => e.evento === "autoria" && FORCA_DAS_ORIGENS.includes(e.origem_resposta)).map((e) => e.pergunta_id));
-  const respondidas = new Set(evs.filter((e) => e.evento === "resposta" && provadas.has(e.pergunta_id)).map((e) => e.pergunta_id));
+  const fechadas = perguntasFechadas(evs);
+  const respondidas = new Set([...fechadas].filter((id) => provadas.has(id)));
   const superadas = new Set(evs.filter((e) => e.evento === "abertura" && e.supersedes).map((e) => e.supersedes));
   const ciclos = ciclosDoTurno(entradas, porId);
   for (const [pid, ev] of porId) {
@@ -373,8 +374,11 @@ export function parearTranscript(entradas, { sessao, transcript, desde = 0, aber
       }
       continue;
     }
-    const msg = mensagemEntreSessoes(e);
-    if (!msg) continue;
+    const inteira = mensagemEntreSessoes(e);
+    if (!inteira) continue;
+    // Vários recibos numa mensagem: cada letra só se confere contra o evento do recibo do bloco dela.
+    for (const [bloco, texto] of blocosDoRepasse(inteira.texto).entries()) {
+    const msg = { de: inteira.de, texto };
     const recibo = reciboDoTexto(msg.texto);
     const aceito = recibo !== null && recibo.sessao === msg.de;
     const reciboTexto = recibo ? `${recibo.sessao} ${recibo.evento}` : null;
@@ -396,8 +400,8 @@ export function parearTranscript(entradas, { sessao, transcript, desde = 0, aber
       if (!nomeados.has(pid)) continue;
       const conhecida = casadas.get(pid) ?? null;
       casadas.set(pid, escolhas);
-      if (!doTurno || emitidas.has(`${e.uuid}|${pid}`)) continue;
-      emitidas.add(`${e.uuid}|${pid}`);
+      if (!doTurno || emitidas.has(`${e.uuid}|${bloco}|${pid}`)) continue;
+      emitidas.add(`${e.uuid}|${bloco}|${pid}`);
       const abertura = aberturas.get(pid);
       const deRepasse = `entre-sessoes:${msg.de}#${e.uuid}`;
       if (!aceito) {
@@ -427,6 +431,7 @@ export function parearTranscript(entradas, { sessao, transcript, desde = 0, aber
         comResposta.add(pid);
         eventos.push(respostaDoPareador({ abertura, escolhas, sessao, carimbo: quando }));
       }
+    }
     }
   }
   return { eventos, registros };

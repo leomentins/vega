@@ -74,7 +74,7 @@ function ambienteDoConflito(t, { textoDaFilha = "filha\n" } = {}) {
       writeFileSync(path.join(dir, p), c);
     }
   };
-  const contrato = caminhoDoContrato() ?? ".claude/skills/vega/skills/conducao/references/contrato.md";
+  const contrato = caminhoDoContrato() ?? ".claude/skills/vega/skills/conduct/references/contrato.md";
   const origin = path.join(raiz, "origin.git");
   execFileSync("git", ["init", "-q", "--bare", origin]);
   const maestra = path.join(raiz, "maestra");
@@ -83,7 +83,7 @@ function ambienteDoConflito(t, { textoDaFilha = "filha\n" } = {}) {
   g("init", "-q", "-b", "ciclo-teste");
   configurar(g);
   g("remote", "add", "origin", origin);
-  escrever(maestra, { "README.md": "base\n", [CANONICO_REAL]: canonicoReal(), [contrato]: readFileSync(path.resolve(import.meta.dirname, "../../../skills/conducao/references/contrato.md"), "utf8") });
+  escrever(maestra, { "README.md": "base\n", [CANONICO_REAL]: canonicoReal(), [contrato]: readFileSync(path.resolve(import.meta.dirname, "../../../skills/conduct/references/contrato.md"), "utf8") });
   g("add", "-A");
   g("commit", "-q", "-m", "plano");
   g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo niveis 2", "-m", "Conducao-Niveis: 2");
@@ -202,7 +202,7 @@ test("diff do conflito que falha pergunta em vez de reabrir a task", (t) => {
   const conducao = JSON.parse(readFileSync(path.join(PROJETO, ".altair", "adaptador.json"), "utf8"));
   const declaracao = { esquema: 1, papel: "consumidor", versao: { corpo: "1.0.0" }, decisoes: { destino: "git", arquivo: ".vega/decisoes.jsonl" }, conducao, saidas_geradas: [{ caminho: GERADA, comando: "node gerar.mjs" }] };
   writeFileSync(path.join(vega, "declaracao.json"), `${JSON.stringify(declaracao, null, 2)}\n`);
-  const contrato = caminhoDoContrato() ?? ".claude/skills/vega/skills/conducao/references/contrato.md";
+  const contrato = caminhoDoContrato() ?? ".claude/skills/vega/skills/conduct/references/contrato.md";
   const gerador = ['import { writeFileSync, mkdirSync } from "node:fs";', 'mkdirSync("gerado", { recursive: true });', `writeFileSync(${JSON.stringify(GERADA)}, "gerado\\n");`, ""].join("\n");
   escrever(maestra, {
     "README.md": "base\n",
@@ -210,7 +210,7 @@ test("diff do conflito que falha pergunta em vez de reabrir a task", (t) => {
     [GERADA]: "base\n",
     [CLINICO]: "base\n",
     [CANONICO_REAL]: canonicoReal().replace("`README.md` (modify)", `\`${GERADA}\` (modify)`),
-    [contrato]: readFileSync(path.resolve(AQUI, "../../../skills/conducao/references/contrato.md"), "utf8"),
+    [contrato]: readFileSync(path.resolve(AQUI, "../../../skills/conduct/references/contrato.md"), "utf8"),
   });
   g("add", "-A");
   g("commit", "-q", "-m", "plano");

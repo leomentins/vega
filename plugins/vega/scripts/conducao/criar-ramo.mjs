@@ -22,6 +22,8 @@
  */
 import { tentarGit } from "./git-exec.mjs";
 import { ErroPlano } from "./ler-plano.mjs";
+import { BOTOES } from "./botoes.mjs";
+import { NEW_MODE_SUBJECT } from "./stop-scope.mjs";
 
 export const TIPOS_DE_RAMO = Object.freeze(["plano", "execucao"]);
 
@@ -65,8 +67,12 @@ function exigirGit(r, oQue) {
  * ou no origin), `git-falhou`, `push-recusado` (a referência local é desfeita:
  * repetir o verbo depois de remover a causa).
  */
-export function criarRamo({ repo, ciclo, tipo, git = tentarGit }) {
+export function criarRamo({ repo, ciclo, tipo, git = tentarGit, modo = null, button = BOTOES.ramoNaMaestra }) {
   if (!ciclo) throw new ErroPlano("uso", "criar-ramo exige --ciclo <id>");
+  if (modo !== null && modo !== "ramo-na-maestra") throw new ErroPlano("uso", `criar-ramo --modo aceita ramo-na-maestra, veio ${JSON.stringify(modo)}`);
+  if (modo !== null && tipo !== "execucao") throw new ErroPlano("uso", "criar-ramo --modo só vale no ramo de execução");
+  // O modo é do ciclo e nasce com o ramo de execução (D-VEGA38-7).
+  const newMode = tipo === "execucao" && (modo !== null || button);
   const ramo = nomeDoRamo(ciclo, tipo);
   const assunto = assuntoDoRamo(ramo);
   exigirGit(git(repo, ["fetch", "--quiet", "origin", "main"], { rede: true }), "fetch de origin/main");
@@ -88,9 +94,11 @@ export function criarRamo({ repo, ciclo, tipo, git = tentarGit }) {
   const abre = exigirGit(git(repo, ["commit-tree", arvoreDoMain, "-p", "origin/main", "-m", assunto]), "commit-tree").trim();
   // O de execução ganha por cima a marca de 3 níveis (`marcaDeNiveis`): sem ela, a `Conducao: F0
   // autorizada` faria `niveisDasMarcas` ler o ramo como legado de 2 (percalço do L4, D13).
-  const sha = tipo === "execucao"
+  let sha = tipo === "execucao"
     ? exigirGit(git(repo, ["commit-tree", arvoreDoMain, "-p", abre, ...MARCA_DE_NIVEIS.flatMap((m) => ["-m", m])]), "commit-tree da marca de níveis").trim()
     : abre;
+  if (newMode)
+    sha = exigirGit(git(repo, ["commit-tree", arvoreDoMain, "-p", sha, "-m", NEW_MODE_SUBJECT, "-m", `Conducao-Ciclo-Id: ${ciclo}\nConducao-Origem: criar-ramo`]), "commit-tree da marca do modo").trim();
   exigirGit(git(repo, ["update-ref", `refs/heads/${ramo}`, sha, ""]), `referência ${ramo}`);
   const push = git(repo, ["push", "--quiet", "origin", `${sha}:refs/heads/${ramo}`], { rede: true });
   if (push.status !== 0) {
@@ -112,6 +120,7 @@ export function criarRamo({ repo, ciclo, tipo, git = tentarGit }) {
     tipo,
     ramo,
     sha,
+    ...(newMode ? { modo: "ramo-na-maestra" } : {}),
     depois: [
       `gh pr create --draft --base main --head ${ramo} --title "${titulo}" --body "<corpo>"`,
       "subscribe_pr_activity na proposta criada (a inscrição é da maestra, do nascimento à mesclagem)",

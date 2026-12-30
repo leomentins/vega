@@ -1,6 +1,6 @@
 # Instalar a condução — plugin, declaração do projeto e os hooks
 
-> O plugin traz o núcleo da condução (`scripts/conducao/`), as skills (`skills/conducao/` e `skills/troca/`) e quatro
+> O plugin traz o núcleo da condução (`scripts/conducao/`), as skills (`skills/conduct/` e `skills/handoff/`) e quatro
 > hooks (`hooks/`), registrados pelo próprio plugin em `hooks/hooks.json`. Nada do projeto mora
 > aqui: o que é de cada projeto vem da declaração do adaptador, o campo `conducao` de
 > `.vega/declaracao.json` na raiz do repositório conduzido. Os dois guards com modo nascem em `shadow`: registram e não recusam
@@ -14,7 +14,7 @@ claude plugin marketplace add leomentins/vega
 claude plugin install vega@vega --scope project
 ```
 
-As skills ficam em `/vega:conducao` e `/vega:troca` (troca de comando; só em projeto que declara `posse`). Os verbos rodam por `node <raiz do plugin>/scripts/conducao/conducao.mjs`.
+As skills ficam em `/vega:conduct` e `/vega:handoff` (troca de comando; só em projeto que declara `posse`). Os nomes antigos, `/vega:conducao` e `/vega:troca`, seguem mandando às novas. Os verbos rodam por `node <raiz do plugin>/scripts/conducao/conducao.mjs`.
 
 ## 2. Declarar o projeto
 
@@ -38,7 +38,7 @@ do repositório do plugin). O mínimo do campo, com o plano no formato público:
 }
 ```
 
-- `codigo` — `superpowers` lê o plano público (`skills/conducao/references/conduzivel.md`); um
+- `codigo` — `superpowers` lê o plano público (`skills/conduct/references/conduzivel.md`); um
   projeto com formato próprio aponta um `.mjs` em `.vega/`.
 - `pagina` — a página do projeto: carimbo de revisão, sonda do push do ramo, verbos de publicação.
 - `verificacao` — opcional: `marcaSemCofre` (a variável que a Verificação embrulhada liga em `=1`;

@@ -6,8 +6,8 @@
  * divergiu do plano congelado no sim do ciclo (`cicloCobre` falso), e a F2 — sem publicação, sem
  * re-plano novo desde a última autorização — voltava a pedir `autorizar-ciclo`. Agora a F2 herda
  * pelo sim do ciclo (`herdar-autorizacao`, origem `ciclo`) e a condutora só avisa. Fase com verbo de
- * publicação, na mesma situação, segue perguntando como antes, salvo com o caso `publicacao-do-ciclo`
- * já gravado (hotfix vega-heranca-fase-com-publicacao); o `publicacao-gate.js` não muda.
+ * publicação herda do mesmo jeito quando a publicação está no plano que o operador autorizou (VEGA-38
+ * T29); o `publicacao-gate.js` não muda.
  *
  * Hooks desligados no repo de teste (core.hooksPath=/dev/null); origin bare em pasta temporária.
  */
@@ -120,7 +120,7 @@ function novoRepo(t, texto) {
    * `tambemNaF2`, o mesmo re-plano muda também a classe da T4, da F2. Devolve o sha do sim do ciclo.
    */
   const percursoDaF1 = ({ tambemNaF2 = false } = {}) => {
-    vazio("Conducao: F1 autorizada", "sim, pode tocar o ciclo inteiro", `Conducao-Plano: ${blob()}\nConducao-Ciclo: sim`);
+    vazio("Conducao: F1 autorizada", "sim, pode tocar o ciclo inteiro", `Conducao-Plano: ${blob()}\nConducao-Ciclo: sim\nConducao-Pergunta: p-00000000000000c1`);
     const sim = g("rev-parse", "HEAD");
     replanejar("`src/t3.mjs` (create)\n- **Estação:** servidor", "`src/t3.mjs` (create)\n- **Estação:** condutora", `${CICLO}-F1/T3 — a T3 roda na condutora`);
     if (tambemNaF2) replanejar("`src/t4.mjs` (create)\n- **Estação:** servidor", "`src/t4.mjs` (create)\n- **Estação:** condutora", `${CICLO}-F1/T3 — a T4 roda na condutora`);
@@ -148,13 +148,12 @@ test("caso F2 do L4: fase sem publicação, depois de re-plano pré-autorizado q
   assert.equal(a.acao, "abrir", JSON.stringify(a));
 });
 
-test("fase com verbo de publicação, na mesma situação, segue pedindo o sim do ciclo", (t) => {
+test("fase com publicação declarada no plano do sim, na mesma situação, herda pelo sim do ciclo", (t) => {
   const r = novoRepo(t, canonico([F1, { id: "F2", tasks: [task("T4", { fase: "F2", steps: "publica com `vercel --prod`" }), task("T5", { fase: "F2" })] }]));
-  r.percursoDaF1();
-  const p = r.proximo();
-  assert.equal(p.acao, "perguntar", JSON.stringify(p));
-  assert.equal(p.motivo, "autorizar-ciclo");
-  assert.equal(p.fase, "F2");
+  const sim = r.percursoDaF1();
+  const { h } = r.herdar("F2", "ciclo");
+  assert.equal(h.autorizacao, sim, "a herança aponta o sim do ciclo");
+  assert.match(h.aviso, /publicação no plano autorizado/);
 });
 
 test("fase sem publicação com plano mudado desde a última autorização não herda por esta regra", (t) => {
@@ -190,32 +189,4 @@ test("fase cuja publicação o plano põe no Pós-merge do fechamento herda pelo
   const sim = r.percursoDaF1();
   const { h } = r.herdar("F2", "ciclo");
   assert.equal(h.autorizacao, sim);
-});
-
-// Hotfix vega-heranca-fase-com-publicacao (NEXS-32, D114, 20/12/2026): a F5 voltou a pedir o
-// `autorizar-ciclo` só porque a T25 publica, com o caso `publicacao-do-ciclo` já gravado na F4. Ruling
-// do operador, verbatim: "não precisava ter esperado eu responder pra abrir fase, sendo que já tinha
-// sim". Com a primeira publicação do ciclo já consentida, a seguinte segue pelo gate do projeto, e a
-// fase com publicação herda pelo sim do ciclo como a fase sem publicação.
-test("fase com publicação herda pelo sim do ciclo quando o ciclo já tem o caso publicacao-do-ciclo", (t) => {
-  const r = novoRepo(t, canonico([F1, { id: "F2", tasks: [task("T4", { fase: "F2", steps: "publica com `supabase functions deploy x`" }), task("T5", { fase: "F2" })] }]));
-  const sim = r.percursoDaF1();
-  r.g(
-    "commit", "-q", "--allow-empty",
-    "-m", "Conducao: F1 consentimento publicacao-do-ciclo",
-    "-m", "sim",
-    "-m", [
-      "Conducao-Consentimento: publicacao-do-ciclo",
-      `Conducao-Ciclo-Conduzido: ${CICLO}`,
-      "Conducao-Quem: Leo",
-      "Conducao-Quando: 2026-11-24T10:00:00.000Z",
-      "Conducao-Task: T2",
-      "Conducao-Tipo: publicacao",
-      `Conducao-Origem-Sim: ${sim}`,
-      "Conducao-Pergunta: p-0123456789abcdef",
-    ].join("\n"),
-  );
-  const { h } = r.herdar("F2", "ciclo");
-  assert.equal(h.autorizacao, sim, "a herança aponta o sim do ciclo");
-  assert.match(h.aviso, /publicação do ciclo já consentida/);
 });

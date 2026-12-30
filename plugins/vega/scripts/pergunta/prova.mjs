@@ -19,13 +19,15 @@
 //
 // Paridade: `__tests__/prova.test.mjs` roda os mesmos casos contra esta porta e, na fonte, contra
 // a lib da Sistoli; divergência de veredito reprova.
-import { escolhasCitadas, escolhasDoTexto } from "./escolhas.mjs";
+import { blocosDoRepasse, ehSimSolto, escolhasCitadas, escolhasDoEco, escolhasDoTexto, trechosLivres } from "./escolhas.mjs";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
 /** Força das origens, da mais forte (D-VEGA19-27; a mesma ordem da lib da Sistoli). */
 export const FORCA_DAS_ORIGENS = Object.freeze(["digitado", "digitado-no-hub-conferido", "repasse-hub"]);
+/** As origens que provam a resposta: `repasse-hub` nao prova. */
+const ORIGENS_QUE_PROVAM = Object.freeze(["digitado", "digitado-no-hub-conferido"]);
 
 /**
  * Quem prova a resposta em cada host (D-VEGA43-16, VEGA-43 T13). A fábrica só acredita na resposta
@@ -329,6 +331,12 @@ export function semPreambuloDaPlataforma(texto) {
   return viu ? linhas.slice(i).join("\n") : s;
 }
 
+/** A mensagem entre sessoes, um `{ de, texto }` por bloco de recibo (`blocosDoRepasse`); `[]` fora dela. Paridade com a lib. */
+export function mensagensPorRecibo(e) {
+  const msg = mensagemEntreSessoes(e);
+  return msg ? blocosDoRepasse(msg.texto).map((texto) => ({ de: msg.de, texto })) : [];
+}
+
 /** A linha `Recibo: <sessao do hub> <evento>` do repasse: `{ sessao, evento }` ou `null`. */
 export function reciboDoTexto(texto) {
   const m = RECIBO.exec(String(texto ?? ""));
@@ -344,6 +352,10 @@ export function reciboDoTexto(texto) {
  */
 export { escolhasCitadas, escolhasDoTexto, LIVRE_NUMERADO } from "./escolhas.mjs";
 
+/** Desde quando a prova de linha nova le so a regra ancorada (VEGA-38 T74); paridade com a lib. */
+export const PROVA_ANCORADA_DESDE = "2026-12-29T00:00:00.000Z";
+export const soAncoradaEm = (carimbo) => Date.parse(carimbo ?? "") >= Date.parse(PROVA_ANCORADA_DESDE);
+
 /**
  * O texto traz cada escolha (numero e letra do item, ou `sim`)? Escolha vazia nunca casa. Com
  * `itemUnico` (a abertura tem um item so), vale tambem a letra sozinha no inicio do texto (`b`,
@@ -351,17 +363,19 @@ export { escolhasCitadas, escolhasDoTexto, LIVRE_NUMERADO } from "./escolhas.mjs
  * (`escolhasCitadas`, unida à ancorada): a prova confere que as escolhas ja derivadas estao no texto, nao as deriva —
  * e a prova e relida a cada leitura, entao apertar aqui rebaixaria a origem de respostas antigas.
  */
-export function textoCasaEscolhas(texto, escolhas, { itemUnico = false } = {}) {
+export function textoCasaEscolhas(texto, escolhas, { itemUnico = false, soAncorada = false } = {}) {
   if (!Array.isArray(escolhas) || escolhas.length === 0) return false;
   // A uniao das duas leituras: a solta (a citacao segue provando) e a ancorada (as formas que so ela
   // le, `4 - a`, `16-a, mas`, que o `responder` ja grava como escolha).
-  const achadas = [...escolhasCitadas(texto).escolhas, ...escolhasDoTexto(texto).escolhas];
+  const achadas = [...(soAncorada ? [] : escolhasCitadas(texto).escolhas), ...escolhasDoTexto(texto).escolhas];
+  const livres = trechosLivres(texto).filter((t) => !t.antes);
   if (itemUnico && achadas.length === 0 && escolhas.length === 1 && escolhas[0].letra !== "sim") {
     const m = /^\s*\(?([a-z])\)?\s*(?:$|[,.;:!—–-])/i.exec(String(texto ?? ""));
     return Boolean(m) && m[1].toLowerCase() === escolhas[0].letra;
   }
   return escolhas.every((e) => {
-    if (e.letra === "sim" && e.numero == null) return /(?<![A-Za-z])sim(?![A-Za-z])/i.test(String(texto ?? ""));
+    if (e.letra === "sim" && e.numero == null) return soAncorada ? ehSimSolto(texto) : /(?<![A-Za-z])sim(?![A-Za-z])/i.test(String(texto ?? ""));
+    if (e.letra === "~") return livres.some((t) => t.numero === e.numero);
     return achadas.some((a) => a.numero === e.numero && a.letra === e.letra);
   });
 }
@@ -514,7 +528,7 @@ function textoDoEventoDoHub(ev) {
  * real (`user.internal_anthropic_catchall.message`, D-VEGA19-50); a marca de sintetico em qualquer
  * das camadas reprova.
  */
-export function eventoDoHubConfere(ev, { escolhas, abertaEm, livre = null }) {
+export function eventoDoHubConfere(ev, { escolhas, abertaEm, livre = null, itens = null, soAncorada = false }) {
   if (!ev) return "nao-confere";
   const catchall = catchallDoHub(ev);
   const msg = mensagemDoHub(ev);
@@ -540,9 +554,9 @@ export function eventoDoHubConfere(ev, { escolhas, abertaEm, livre = null }) {
   // texto sem numero nem letra de item; `livre` string, o literal gravado. Paridade com a lib.
   if ((!Array.isArray(escolhas) || escolhas.length === 0) && livre !== null) {
     const texto = textoDoEventoDoHub(ev);
-    return ehTextoLivre(texto) && (livre === true || textoLivreCasa(texto, livre)) ? null : "nao-confere";
+    return ehTextoLivre(texto, itens) && (livre === true || textoLivreCasa(texto, livre)) ? null : "nao-confere";
   }
-  return textoCasaEscolhas(textoDoEventoDoHub(ev), escolhas) ? null : "nao-confere";
+  return textoCasaEscolhas(textoDoEventoDoHub(ev), escolhas, { soAncorada }) ? null : "nao-confere";
 }
 
 /** O literal que o `responder` grava no lugar do texto livre de pergunta com dado de paciente (D-VEGA19-12). */
@@ -558,11 +572,17 @@ export function textoLivreCasa(texto, livre) {
 }
 
 /** O texto e alternativa livre: tem conteudo, sem numero e letra de item, e nao e a letra sozinha. Paridade com a lib. */
-export function ehTextoLivre(texto) {
+export function ehTextoLivre(texto, itens = null) {
   const t = String(texto ?? "").trim();
   if (!t || escolhasDoTexto(t).escolhas.length > 0) return false;
   // Pergunta de volta nao e resposta; numero de item sem letra (`3`, `D3`, `3-texto`) e do item, nao livre.
-  if (/\?/.test(t) || /^\(?D?\d{1,4}(?![0-9])/i.test(t)) return false;
+  if (/\?/.test(t)) return false;
+  if (/^\(?D?\d{1,4}(?![0-9])/i.test(t)) {
+    // O número do item da própria pergunta seguido de texto ("71: publicar agora") é texto livre dele.
+    const proprios = numerosDosItens(itens);
+    const livres = trechosLivres(t);
+    return proprios !== null && livres.length > 0 && livres.every((l) => proprios.has(l.numero) && !l.antes);
+  }
   return !/^\(?[a-z]\)?\s*(?:$|[,.;:!—–-])/i.test(t);
 }
 /** A 1a linha do repasse livre: `RESPOSTA <p-…>`, nada mais nela. */
@@ -614,9 +634,7 @@ export function reciboAmarrado(entradas, { pergunta_id, recibo, itens = null }) 
   const alvo = String(recibo ?? "").trim().split(/\s+/).join(" ");
   if (!alvo) return false;
   const donas = new Set();
-  for (const x of entradas ?? []) {
-    const msg = mensagemEntreSessoes(x);
-    if (!msg) continue;
+  for (const msg of (entradas ?? []).flatMap(mensagensPorRecibo)) {
     const r = reciboDoTexto(msg.texto);
     if (!r || `${r.sessao} ${r.evento}` !== alvo) continue;
     // A propria pergunta conta so pelo repasse livre (sem escolha de item dela); outra pergunta que
@@ -687,6 +705,8 @@ export function escolhasDaResposta(resposta) {
       .map((e) => ({ numero: e.numero == null ? null : Number(e.numero), letra: String(e.letra).toLowerCase() }));
   }
   const literal = String(resposta.resposta_literal ?? "").trim();
+  const eco = escolhasDoEco(literal);
+  if (eco.length > 0) return eco;
   if (/^sim\b/i.test(literal)) return [{ numero: null, letra: "sim" }];
   const lidas = escolhasDoTexto(literal).escolhas;
   if (lidas.length > 0) return lidas;
@@ -765,9 +785,7 @@ export function repasseDaMaestraAmarrado(entradas, { sessao, pergunta_id, recibo
   }
   if (!Number.isFinite(levada)) return false;
   let respondida = false;
-  for (const x of entradas ?? []) {
-    const msg = mensagemEntreSessoes(x);
-    if (!msg) continue;
+  for (const [x, msg] of (entradas ?? []).flatMap((x) => mensagensPorRecibo(x).map((m) => [x, m]))) {
     const r = reciboDoTexto(msg.texto);
     if (!r || r.sessao !== hub || r.evento !== evento) continue;
     const nomeada = primeiraLinha(msg.texto, CABECALHO_DO_REPASSE);
@@ -870,6 +888,7 @@ function conferirNaAncora(ancora, { autoria, abertura, escolhas, livre, lerEntra
   const [, forma, onde, uuid] = PROVA_LIDA.exec(String(autoria.prova));
   const abertaEm = Date.parse(abertura.carimbo);
   const itemUnico = Array.isArray(abertura.itens) && abertura.itens.length === 1;
+  const soAncorada = soAncoradaEm(autoria.carimbo);
   const depois = (e) => Date.parse(e?.timestamp ?? "") > abertaEm;
   const semEscolha = !Array.isArray(escolhas) || escolhas.length === 0;
   if (forma === "typedBy") {
@@ -885,7 +904,7 @@ function conferirNaAncora(ancora, { autoria, abertura, escolhas, livre, lerEntra
       if (!blocoMostradoAntes(vistas, { sessao: ancora.sessao, pergunta_id: abertura.pergunta_id, ate: m.quando })) return "prova-nao-resolve";
     }
     if (semEscolha && livre !== null) return textoLivreCasa(m.texto, livre) ? null : "prova-nao-resolve";
-    return textoCasaEscolhas(m.texto, escolhas, { itemUnico }) ? null : "prova-nao-resolve";
+    return textoCasaEscolhas(m.texto, escolhas, { itemUnico, soAncorada }) ? null : "prova-nao-resolve";
   }
   const arquivo = achar(ancora.sessao);
   if (!arquivo || (forma === "transcript" && !mesmoArquivo(onde, arquivo))) return "prova-nao-resolve";
@@ -896,14 +915,16 @@ function conferirNaAncora(ancora, { autoria, abertura, escolhas, livre, lerEntra
   if (ancora.daAutoria && !blocoMostradoAntes(entradas, { sessao: ancora.sessao, pergunta_id: abertura.pergunta_id, ate: Date.parse(e.timestamp ?? "") })) return "prova-nao-resolve";
   if (forma === "transcript") {
     if (semEscolha && livre !== null) return ehMensagemHumana(e) && depois(e) && textoLivreCasa(textoHumanoDe(e), livre) ? null : "prova-nao-resolve";
-    return ehMensagemHumana(e) && depois(e) && textoCasaEscolhas(textoHumanoDe(e), escolhas, { itemUnico }) ? null : "prova-nao-resolve";
+    return ehMensagemHumana(e) && depois(e) && textoCasaEscolhas(textoHumanoDe(e), escolhas, { itemUnico, soAncorada }) ? null : "prova-nao-resolve";
   }
   if (forma === "entre-sessoes") {
     const msg = mensagemEntreSessoes(e);
     if (!msg || msg.de !== onde || !depois(e)) return "prova-nao-resolve";
     const recibo = reciboDoTexto(msg.texto);
     const aceito = sessoesDeHub.includes(msg.de) || (recibo && recibo.sessao === msg.de);
-    return aceito && textoCasaEscolhas(msg.texto, escolhas) ? null : "prova-nao-resolve";
+    // Linha nova: só a leitura ancorada, sem o cabeçalho `RESPOSTA <p-…>` na frente da escolha.
+    const lido = soAncorada ? msg.texto.replace(/^[ \t]*RESPOSTA[ \t]+p-[0-9a-f]{16}\b[ \t]*[:—–-]?[ \t]*/gm, "") : msg.texto;
+    return aceito && textoCasaEscolhas(lido, escolhas, { soAncorada }) ? null : "prova-nao-resolve";
   }
   // get_event
   const recibo = typeof autoria.recibo === "string" ? autoria.recibo.trim().split(/\s+/) : [];
@@ -917,7 +938,7 @@ function conferirNaAncora(ancora, { autoria, abertura, escolhas, livre, lerEntra
   const desdeEm = levada === null ? abertura.carimbo : new Date(levada).toISOString();
   // O texto livre nao se amarra a pergunta pelo conteudo: amarra-se pelo repasse que a nomeia.
   if (semEscolha && livre !== null && !reciboAmarrado(entradas, { pergunta_id: abertura.pergunta_id, recibo: autoria.recibo, itens: abertura.itens })) return "prova-nao-resolve";
-  return eventoDoHubConfere(r.evento, { escolhas, abertaEm: desdeEm, livre: semEscolha ? livre : null }) === null ? null : "prova-nao-resolve";
+  return eventoDoHubConfere(r.evento, { escolhas, abertaEm: desdeEm, livre: semEscolha ? livre : null, itens: abertura.itens, soAncorada }) === null ? null : "prova-nao-resolve";
 }
 
 /**
@@ -956,18 +977,33 @@ export function origemEfetiva(pergunta_id, { eventos, lerEntradas = lerTranscrip
     autorias: autorias.length,
     ...extra,
   });
-  for (const a of ordenadas) {
-    if (conferirProva(a, { abertura, escolhas, livre, lerEntradas, achar, sessoesDeHub }) === null) return daAutoria(a);
+  const resolve = (lista) => lista.find((a) => conferirProva(a, { abertura, escolhas, livre, lerEntradas, achar, sessoesDeHub }) === null);
+  // As respostas provadas que trazem escolhas proprias (o pareador as grava junto da autoria).
+  const conferidas = ordenadas
+    .filter((a) => ORIGENS_QUE_PROVAM.includes(a.origem_resposta))
+    .flatMap((a) => {
+      const proprias = escolhasDaAutoria(a, abertura);
+      if (proprias.length === 0 || mesmasEscolhas(proprias, escolhas)) return [];
+      return conferirProva(a, { abertura, escolhas: proprias, livre: null, lerEntradas, achar, sessoesDeHub }) === null ? [{ a, proprias }] : [];
+    });
+  // A parcial soma: o item que a resposta nao tem vem da provada que chegou depois (VEGA-38 T74).
+  const somadas = (base) => {
+    const out = [...base];
+    for (const { proprias } of conferidas) for (const e of proprias) if (!out.some((x) => x.numero === e.numero)) out.push(e);
+    return out;
+  };
+  // A prova do operador vence a gravada sem prova: origens que provam, depois a resposta provada, e
+  // so entao o `repasse-hub`, que nao prova.
+  const direta = resolve(ordenadas.filter((a) => ORIGENS_QUE_PROVAM.includes(a.origem_resposta)));
+  if (direta) {
+    const todas = somadas(escolhas);
+    // A gravada provada não é trocada: os itens que a provada soma vão à parte.
+    return daAutoria(direta, todas.length > escolhas.length ? { escolhas_somadas: todas } : {});
   }
-  // A resposta provada que chega depois substitui a gravada sem prova (VEGA-39 T19, defeito (a) do
-  // ATRM-60): a gravada não se prova com autoria nenhuma, e uma `autoria` traz as escolhas que o
-  // operador deu (o pareador as grava junto); a prova dela se reconfere com ESSAS escolhas. A
-  // gravada que se prova nunca é trocada (o laço acima já devolveu).
-  for (const a of ordenadas) {
-    const proprias = escolhasDaAutoria(a, abertura);
-    if (proprias.length === 0 || mesmasEscolhas(proprias, escolhas)) continue;
-    if (conferirProva(a, { abertura, escolhas: proprias, livre: null, lerEntradas, achar, sessoesDeHub }) === null) return daAutoria(a, { escolhas: proprias, substituida: true });
-  }
+  // A gravada nao se prova: a provada que chega depois a substitui na leitura (VEGA-39 T19).
+  if (conferidas.length > 0) return daAutoria(conferidas[0].a, { escolhas: somadas([]), substituida: true });
+  const repassada = resolve(ordenadas.filter((a) => !ORIGENS_QUE_PROVAM.includes(a.origem_resposta)));
+  if (repassada) return daAutoria(repassada);
   return doAgente("prova-nao-resolve");
 }
 
@@ -1078,10 +1114,10 @@ export function perguntaDoAutorizar(pergunta_id, { eventos, lerEntradas = lerTra
     origem: o.origem,
     motivo: o.motivo,
     conserto: consertoDaOrigem({ abertura: ab, motivo: o.motivo }),
-    abertura: ab ? { evento: "abertura", pergunta_id, ciclo: ab.ciclo ?? null, ponteiro: ab.ponteiro ?? null, itens: ab.itens ?? [], carimbo: ab.carimbo ?? null } : null,
+    abertura: ab ? { evento: "abertura", pergunta_id, ciclo: ab.ciclo ?? null, ponteiro: ab.ponteiro ?? null, itens: ab.itens ?? [], recomendada: ab.recomendada ?? null, carimbo: ab.carimbo ?? null } : null,
     // A resposta provada que substituiu a gravada sem prova (T19) dá as escolhas dela.
     // Sem substituição, as escolhas gravadas inteiras: a de item que a pergunta não tem chega ao
     // núcleo, que a recusa (`exigirPerguntaDoAutorizar`).
-    escolhas: Array.isArray(o.escolhas) ? o.escolhas : escolhasDaResposta(resposta),
+    escolhas: Array.isArray(o.escolhas) ? o.escolhas : (o.escolhas_somadas ?? escolhasDaResposta(resposta)),
   };
 }

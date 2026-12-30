@@ -286,6 +286,14 @@
       ],
       "description": "Só na v6, OPCIONAL (default `padrao`): de onde vem a capacidade da máquina que o `proximo` usa quando a entrada não traz `tetoPonte`. `codigo` ⇒ a função `capacidade()` do código do adaptador mede quantas filhas novas cabem (exige `codigo`); `padrao` ⇒ o teto padrão do núcleo."
     },
+    "nonProductModules": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+      },
+      "description": "Vale em qualquer versão, como `hosts`: os módulos do ciclo que não são de produto; o ciclo feito só deles mescla sem perguntar. Ausente ou vazia ⇒ todo ciclo avisa."
+    },
     "hosts": {
       "type": "object",
       "additionalProperties": false,

@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as c from "../consentimento.mjs";
-import { ErroPlano, casaAlgum } from "../ler-plano.mjs";
+import { casaAlgum } from "../ler-plano.mjs";
 import { caminhosDoIntervalo } from "../git-conducao.mjs";
 import { decidirNoTrazer, motivosParaPerguntar } from "../verbos.mjs";
 import { regraAutorizarFase, regraReplano } from "../regras.mjs";
@@ -139,25 +139,27 @@ test("motivo de integridade nunca segue por repetição", () => {
   assert.equal(c.seguePorRepeticao({ instrucoes: [], consentimentos: [{ ...RESPOSTA, tipo: "task-sensivel" }], ciclo: "X-1", fase: "F3", tipo: "task-sensivel", motivo: RESPOSTA.motivo }), null);
 });
 
-test("publicação do ciclo vale só no ciclo em que foi gravada", () => {
-  const pub = (ciclo, sim, origem) => ({ ...c.casoResolvido({ ciclo, fase: "F3", caso: c.CASOS.publicacaoDoCiclo, quem: "operador", quando: "2026-11-14T12:00:00Z", sim, task: "T1", tipo: "publicacao", origem }), sha: origem.replace(/a/g, "b") });
-  const primeira = pub("X-1", "pode publicar", "a".repeat(40));
-  const segunda = pub("X-1", "outra", "c".repeat(40));
-  const resposta = { ...RESPOSTA, sha: "d".repeat(40) };
-  assert.equal(c.simDaPublicacaoDoCiclo({ consentimentos: [resposta, primeira, segunda], ciclo: "X-1" }), primeira);
-  assert.equal(c.simDaPublicacaoDoCiclo({ consentimentos: [primeira, segunda], ciclo: "X-2" }), null);
-  assert.equal(c.simDaPublicacaoDoCiclo({ consentimentos: [resposta], ciclo: "X-1" }), null);
-  assert.equal(c.simDaPublicacaoDoCiclo({ ciclo: "X-1" }), null);
-  // A publicação segue fora da repetição: o caso próprio não vira pergunta repetida.
+test("a publicação é coberta pelo plano autorizado, e nunca vira pergunta repetida", () => {
+  const t = (id, publicacao, mais = {}) => ({ id, publicacao, ...mais });
+  const mapa = c.publicacoesAutorizadas([
+    { origem: "a", tudo: true, tasks: [t("T1", ["db push"]), t("T2", ["db push"], { publicacaoNoFechamento: "no fechamento" }), t("T3", [])] },
+  ]);
+  assert.equal(c.publicacaoAutorizada(mapa, t("T1", ["db push"])).origem, "a");
+  assert.equal(c.publicacaoAutorizada(mapa, t("T1", ["db push", "outro verbo"])), null, "verbo que o sim não viu");
+  // A do fechamento conta como as outras (VEGA-38 T67); com outra linha declarada, não.
+  assert.equal(c.publicacaoAutorizada(mapa, t("T2", ["db push"], { publicacaoNoFechamento: "no fechamento" })).origem, "a");
+  assert.equal(c.publicacaoAutorizada(mapa, t("T2", ["db push"], { publicacaoDeclarada: "outra" })), null);
+  assert.equal(c.publicacaoAutorizada(mapa, t("T3", ["db push"])), null);
+  assert.equal(c.publicacaoAutorizada(null, t("T1", ["db push"])), null);
+  // O sim de fase troca só as tasks dela; o do ciclo troca o conjunto inteiro.
+  const porFase = c.publicacoesAutorizadas([
+    { origem: "a", tudo: true, tasks: [t("T1", ["db push"]), t("T4", ["db push"])] },
+    { origem: "b", tudo: false, tasks: [t("T4", [])] },
+  ]);
+  assert.equal(c.publicacaoAutorizada(porFase, t("T1", ["db push"])).origem, "a");
+  assert.equal(c.publicacaoAutorizada(porFase, t("T4", ["db push"])), null);
+  const primeira = { ...c.casoResolvido({ ciclo: "X-1", fase: "F3", caso: c.CASOS.publicacaoDoCiclo, quem: "operador", quando: "2026-11-14T12:00:00Z", sim: "pode", task: "T1", tipo: "publicacao", origem: "a".repeat(40) }), sha: "b".repeat(40) };
   assert.equal(c.seguePorRepeticao({ instrucoes: [], consentimentos: [primeira], ciclo: "X-1", fase: "F3", tipo: "publicacao", motivo: "publicar", caminhos: [] }), null);
-
-  // O gate só aceita o sim que está no corpo da conferência publicada, no git.
-  const gate = c.gateDaConferenciaPublicada("Publicada com o sim do operador: pode publicar\n\nConferida pelo operador: sim");
-  assert.deepEqual(gate({ corpo: "pode publicar" }), { recusar: false });
-  assert.deepEqual(c.gateDaConferenciaPublicada("Publicada com o sim do operador: pode publicar")({ corpo: "pode publicar" }), { recusar: false });
-  for (const corpo of ["pode", "pode publicar tudo", "outro sim", "", undefined]) assert.equal(gate({ corpo }).recusar, true, String(corpo));
-  assert.equal(c.gateDaConferenciaPublicada("Sem publicação: pode publicar")({ corpo: "pode publicar" }).recusar, true);
-  assert.throws(() => c.gateDaConferenciaPublicada(""), (e) => e instanceof ErroPlano && e.codigo === "origem-sem-sim");
 });
 
 test("superfície de instrução declarada em Outputs segue sem perguntar", () => {

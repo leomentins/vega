@@ -397,7 +397,7 @@ test("extrator não sai vazio: cada classe acha ao menos um item no código", ()
 // aposentada/antiga ou que nomeia os 3 níveis, ou dentro da seção `## Três níveis`
 // da skill (o corpo dela mora em `references/maestra.md`, fora desta varredura).
 test("o contrato atual não descreve papel aposentado", () => {
-  const skill = new URL("../../../skills/conducao/", import.meta.url);
+  const skill = new URL("../../../skills/conduct/", import.meta.url);
   const arquivos = [
     ...["SKILL.md", "references/contrato.md", "references/janela.md", "references/planejar.md"].map((rel) => [rel, new URL(rel, skill)]),
     ["contrato-atual.md", CONTRATO],
@@ -417,7 +417,7 @@ test("o contrato atual não descreve papel aposentado", () => {
 });
 
 test("a maestra de 3 níveis tem a seção na skill e o corpo na referência", () => {
-  const skill = new URL("../../../skills/conducao/", import.meta.url);
+  const skill = new URL("../../../skills/conduct/", import.meta.url);
   const corpo = readFileSync(new URL("SKILL.md", skill), "utf8");
   assert.match(corpo, /^## Três níveis$/m);
   assert.match(corpo, /references\/maestra\.md/);

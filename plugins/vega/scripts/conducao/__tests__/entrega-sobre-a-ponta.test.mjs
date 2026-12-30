@@ -73,7 +73,7 @@ function ambienteDoConflito(t, { textoDaFilha = "filha\n" } = {}) {
       writeFileSync(path.join(dir, p), c);
     }
   };
-  const contrato = caminhoDoContrato() ?? ".claude/skills/vega/skills/conducao/references/contrato.md";
+  const contrato = caminhoDoContrato() ?? ".claude/skills/vega/skills/conduct/references/contrato.md";
   const origin = path.join(raiz, "origin.git");
   execFileSync("git", ["init", "-q", "--bare", origin]);
   const maestra = path.join(raiz, "maestra");
@@ -82,7 +82,7 @@ function ambienteDoConflito(t, { textoDaFilha = "filha\n" } = {}) {
   g("init", "-q", "-b", "ciclo-teste");
   configurar(g);
   g("remote", "add", "origin", origin);
-  escrever(maestra, { "README.md": "base\n", [CANONICO_REAL]: canonicoReal(), [contrato]: readFileSync(path.resolve(import.meta.dirname, "../../../skills/conducao/references/contrato.md"), "utf8") });
+  escrever(maestra, { "README.md": "base\n", [CANONICO_REAL]: canonicoReal(), [contrato]: readFileSync(path.resolve(import.meta.dirname, "../../../skills/conduct/references/contrato.md"), "utf8") });
   g("add", "-A");
   g("commit", "-q", "-m", "plano");
   g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo niveis 2", "-m", "Conducao-Niveis: 2");
@@ -127,7 +127,7 @@ function ambienteDaEntrega(t) {
       writeFileSync(path.join(dir, p), c);
     }
   };
-  const contrato = caminhoDoContrato() ?? ".claude/skills/vega/skills/conducao/references/contrato.md";
+  const contrato = caminhoDoContrato() ?? ".claude/skills/vega/skills/conduct/references/contrato.md";
   const origin = path.join(raiz, "origin.git");
   execFileSync("git", ["init", "-q", "--bare", origin]);
   const maestra = path.join(raiz, "maestra");
@@ -136,7 +136,7 @@ function ambienteDaEntrega(t) {
   g("init", "-q", "-b", "ciclo-teste");
   configurar(g);
   g("remote", "add", "origin", origin);
-  escrever(maestra, { "README.md": "base\n", [CANONICO_REAL]: canonicoReal(), [contrato]: readFileSync(path.resolve(import.meta.dirname, "../../../skills/conducao/references/contrato.md"), "utf8") });
+  escrever(maestra, { "README.md": "base\n", [CANONICO_REAL]: canonicoReal(), [contrato]: readFileSync(path.resolve(import.meta.dirname, "../../../skills/conduct/references/contrato.md"), "utf8") });
   g("add", "-A");
   g("commit", "-q", "-m", "plano");
   g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo niveis 2", "-m", "Conducao-Niveis: 2");

@@ -6,7 +6,7 @@
  * `abrir` (brief no git, `partida` curta); maestra → condutora pelo `texto` do
  * `criar-condutora`; condutora → etapa do planejamento por este verbo. As
  * etapas são skills que só rodam digitadas, e o `create_session` recusa pedido
- * que abre com `/`: o pedido é curto e em palavras ("Rode o /draft-review do
+ * que abre com `/`: o pedido é curto e em palavras ("Rode o /spec-review do
  * <ciclo>."), com o contrato de retorno embaixo. Quais etapas existem, em que
  * ordem, o tier e a saída que libera a seguinte são do projeto
  * (`etapasDoPlanejamento` do código do adaptador); o núcleo só monta o texto.
@@ -44,11 +44,11 @@ export function comandoDaPergunta(repo) {
 /**
  * As coordenadas de uma etapa do planejamento: a sessão trabalha no ramo do ciclo (estrago que se
  * desfaz no git, decide a engenharia, toca o harness, como a condutora); a etapa vem do comando
- * (`/draft-review` é o esboço, `/plan-review` a revisão do plano, o resto o `write_plan`).
+ * (`/spec-review` é o esboço, `/plan-review` a revisão do plano, o resto o `write_plan`).
  */
 export function coordenadasDaEtapa(comando) {
   const nome = String(comando ?? "").replace(/^\//, "");
-  const etapa = nome === "draft-review" ? "desenho/esboco" : nome === "plan-review" ? "planejamento/plan_review" : "planejamento/write_plan";
+  const etapa = nome === "spec-review" || nome === "draft-review" ? "desenho/esboco" : nome === "plan-review" ? "planejamento/plan_review" : "planejamento/write_plan";
   return { estrago: "desfaz_no_git/ramo_do_ciclo", etapa, quem_decide: "engenharia/operador_da_sessao", o_que_toca: "harness" };
 }
 
@@ -56,7 +56,7 @@ export function coordenadasDaEtapa(comando) {
  * `{ acao: "criar-etapa", … }` com o `pedido` do `create_session`, o `modelo`
  * (o que a declaração mapeia para o tier da etapa; `null` com `inherit` ou sem
  * mapa) e o `contrato` estruturado. Etapa desconhecida, `--rodada` em etapa
- * sem rodadas, ou rodada fora de 1..teto ⇒ `ErroPlano`.
+ * sem rodadas, ou rodada fora de 1..teto (quando há teto) ⇒ `ErroPlano`.
  */
 export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo, contexto = undefined, despacho = undefined }) {
   if (!ciclo) throw new ErroPlano("uso", "etapa exige --ciclo <id>");
@@ -76,13 +76,17 @@ export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo, contex
   const carimbo = codigo.carimbo ?? null;
   const etapas = codigo.etapasDoPlanejamento ?? [];
   if (!etapas.length) throw new ErroPlano("sem-etapas", "o código do adaptador não declara etapasDoPlanejamento");
-  const e = etapas.find((x) => x.id === etapa);
+  // O nome antigo, que a condutora de ciclo aberto antes ainda pede.
+  const pedida = etapa === "draft-review" && etapas.some((x) => x.id === "spec-review") ? "spec-review" : etapa;
+  const e = etapas.find((x) => x.id === pedida);
   if (!e) throw new ErroPlano("uso", `etapa exige uma de ${etapas.map((x) => x.id).join(" | ")} (veio ${etapa ?? "nada"})`);
   let n = null;
+  let teto = null;
   if (e.rodadas !== undefined) {
     n = rodada === undefined ? 1 : rodada;
     if (!Number.isInteger(n) || n < 1) throw new ErroPlano("uso", "--rodada exige inteiro >= 1");
-    if (n > e.rodadas) throw new ErroPlano("teto-da-etapa", `${e.id} tem teto de ${e.rodadas} rodadas; a rodada ${n} sobe ao operador`);
+    if (e.rodadas !== true) teto = e.rodadas;
+    if (teto !== null && n > teto) throw new ErroPlano("teto-da-etapa", `${e.id} tem teto de ${e.rodadas} rodadas; a rodada ${n} sobe ao operador`);
   } else if (rodada !== undefined) throw new ErroPlano("uso", `${e.id} não roda em rodadas: sem --rodada`);
 
   const ETAPA = e.id.toUpperCase();
@@ -92,15 +96,18 @@ export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo, contex
   const relativo = comandoDaPergunta(repo);
   const comando = path.isAbsolute(relativo) ? relativo : path.join(arvore, relativo);
   const aviso = `${ETAPA} <saída> <sha8>`;
-  // O esforço sai da régua de despacho (VEGA-40): a etapa de tier `critico` pede o topo, como a condutora de fase falhada.
-  const par = e.tier === "inherit" ? { esforco: null } : parDoDespacho({ despacho: despacho === undefined ? despachoDoRepo(repo) : despacho }, { papel: "condutora", faseFalhou: e.tier === "critico", legado: modelo });
+  // O esforço sai da régua de despacho (VEGA-40), pelo papel da etapa: a de tier `critico` usa a célula do topo.
+  const par = e.tier === "inherit" ? { esforco: null } : parDoDespacho({ despacho: despacho === undefined ? despachoDoRepo(repo) : despacho }, { papel: "etapa", faseFalhou: e.tier === "critico", legado: modelo });
   const coordenadas = linhaDeCoordenadas(conferirCoordenadas(coordenadasDaEtapa(e.comando)).caminhos);
-  const abertura = `Rode o ${e.comando} do ${ciclo}${n === null ? "" : `, rodada ${n} de ${e.rodadas}`}.`;
+  const abertura = `Rode o ${e.comando} do ${ciclo}${n === null ? "" : `, rodada ${n}${teto === null ? "" : ` de ${teto}`}`}.`;
   const pedido = [
     abertura,
     "",
     "Contrato de retorno (a sessão que te criou é @parent; fale com ela por send_message):",
     `- Ao terminar, a primeira linha da mensagem é \`${aviso}\`: a saída da etapa (\`${e.saida}\` libera a seguinte) e o sha8 do commit que a grava no ramo do ciclo.`,
+    ...(n === null
+      ? []
+      : [`- Etapa em rodadas que entrou em laço: a primeira linha é \`${ETAPA} laco <sha8>\`, com os achados abertos e o motivo nas linhas seguintes. O trecho volta ao desenho pelo re-plano; \`${e.saida}\` é recusado enquanto houver achado que muda a execução.`]),
     `- Gate humano: abra a pergunta pelo \`node ${comando} abrir\`, com as quatro coordenadas em cada item (estrago, etapa, quem_decide, o_que_toca; sem elas a abertura sai recusada; quando a pergunta nasce de uma ação da condução, vêm do campo \`coordenadas\` dela), mande a @parent \`PERGUNTA <p-…>\` com o bloco devolvido, verbatim, e pare. A resposta do operador volta por send_message com \`Recibo:\`: confira-a por \`get_event\` e grave-a por \`node ${comando} responder --recibo\` antes de seguir.`,
     "- Não se arquive: quem arquiva é a sessão que te criou.",
     "",
@@ -128,7 +135,7 @@ export function pedidoDaEtapa({ repo, ciclo, etapa, rodada, arvore, ramo, contex
     ciclo,
     etapa: e.id,
     comando: e.comando,
-    ...(n === null ? {} : { rodada: n, teto: e.rodadas }),
+    ...(n === null ? {} : { rodada: n, ...(teto === null ? {} : { teto }) }),
     nome: `${tickerDoCiclo(ciclo)} · plano · ${e.id}${n === null || n < 2 ? "" : ` · r${n}`}`,
     tier: e.tier,
     modelo,

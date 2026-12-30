@@ -84,7 +84,10 @@ function novoRepo() {
   };
   const vazio = (...linhas) => g("commit", "-q", "--allow-empty", ...linhas.flatMap((l) => ["-m", l]));
   const blob = () => g("rev-parse", `HEAD:${CAMINHO}`);
-  const autorizar = (fase) => vazio(`Conducao: ${fase} autorizada`, "sim do Rita, no turno dele", `Conducao-Plano: ${blob()}`);
+  let asked = 0;
+  /** A pergunta que a marca do sim cita: uma por marca, respondida pelo dublê do registro. */
+  const question = () => `Conducao-Pergunta: p-${String(++asked).padStart(16, "d")}`;
+  const autorizar = (fase) => vazio(`Conducao: ${fase} autorizada`, "sim do Rita, no turno dele", `Conducao-Plano: ${blob()}\n${question()}`);
   const conferida = (t) =>
     vazio(`Conducao: ${t} conferida`, `Conducao-Task: ${t}\nConducao-Sha-Filha: 0000000\nConducao-Sessao-Filha: s\nConducao-Nonce: n\nConducao-Verificacao: verde`);
   /** Tentativa em voo: marcador fora do ramo + referência local, como o `abrir` da T10 grava. */
@@ -334,7 +337,7 @@ test("task de estacao condutora que publica: o sim da fase cobre o fazer-conduto
   r.autorizar("F1");
   const coberta = proximo(r.dir);
   assert.equal(coberta.acao, "fazer-condutora");
-  assert.equal(coberta.simParaPublicar, true, "a publicação segue pedindo o sim por task");
+  assert.equal(coberta.simParaPublicar, false, "a publicação declarada no plano autorizado não pergunta");
   r.autorizar("F2");
   const p = proximo(r.dir);
   assert.equal(p.acao, "perguntar");

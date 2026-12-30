@@ -1,7 +1,7 @@
 /**
  * Botões do loop da condução — a ÚNICA fonte de botão que o código
  * da condução lê (D-VEGA22-24). Cada botão traz valor, origem e o sinal medido
- * que o faz mudar; o contrato vivo que os cita é `skills/conducao/references/contrato.md`
+ * que o faz mudar; o contrato vivo que os cita é `skills/conduct/references/contrato.md`
  * (bumpado na T18 com a medição da F3 em mãos).
  *
  * Ajustar aqui, nunca no ponto de uso: botão espalhado é botão que ninguém
@@ -320,6 +320,13 @@ export const BOTOES = Object.freeze({
    * Muda quando: um hook de commit passa a chamar algo fora dela (o teste da
    * T8 falha).
    */
+  /**
+   * O ciclo nasce no modo novo (a marca `Conducao: ciclo ramo maestra`, gravada pelo `criar-ramo`)
+   * sem pedir `--modo ramo-na-maestra`. Origem: D-VEGA38-7 e D-VEGA38-39; ligado em 2026-12-28, com
+   * a segunda rodada do ensaio real da VEGA-38 T38 verde. Muda quando: o modo novo falhar em ciclo
+   * real (desligar vale para ciclo que nascer depois; o que já nasceu nele segue até fechar).
+   */
+  ramoNaMaestra: true,
   baseAlcance: Object.freeze([
     ".husky/**",
     ".*/hooks/**",

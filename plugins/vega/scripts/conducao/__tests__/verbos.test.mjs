@@ -222,16 +222,15 @@ test("politicaDaConferencia: a publicação bate com o plano, o sim vai no corpo
   const dispensada = conf({ t: task({ publicacao: ["db push"] }), sim: " não publica " });
   assert.equal(dispensada.corpo, "Sem publicação: não publica");
   assert.deepEqual(dispensada.dispensa, { "Conducao-Publicacao-Dispensada": "operador" });
-  const publicada = conf({ t: task({ publicacao: ["db push"] }), publicacao: "feita", sim: "pode" });
+  erro(() => conf({ t: task({ publicacao: ["db push"] }), publicacao: "feita", sim: "pode" }), "sim-da-publicacao-ausente");
+  const publicada = conf({ t: task({ publicacao: ["db push"] }), publicacao: "feita", sim: "pode", confirmado: true });
   assert.equal(publicada.corpo, "Publicada com o sim do operador: pode");
   assert.deepEqual(publicada.dispensa, {});
-  // A primeira publicação do ciclo pede o registro do caso; com ele no ciclo, a seguinte fecha sem --sim (D-VEGA37-52).
-  assert.deepEqual({ ...publicada.consentimento }, { caso: "publicacao-do-ciclo", fase: "F1", origem: null, task: "T3", motivo: null, tasks: [] });
-  const simDoCiclo = { sim: "pode", origem: "a".repeat(40), sha: "b".repeat(40) };
-  const seguinte = conf({ t: task({ publicacao: ["db push"] }), publicacao: "feita", simDoCiclo });
-  assert.equal(seguinte.corpo, `Publicada com o sim do ciclo: pode (origem ${"a".repeat(40)})`);
-  assert.equal(seguinte.consentimento, undefined);
-  assert.equal(conf({ t: task({ publicacao: ["db push"] }), publicacao: "feita", sim: "pode", simDoCiclo }).consentimento, undefined);
+  // A publicação declarada no plano autorizado fecha sem --sim, citando a marca do sim.
+  assert.equal(publicada.consentimento, undefined);
+  const autorizada = { origem: "a".repeat(40), publicacao: ["db push"] };
+  const coberta = conf({ t: task({ publicacao: ["db push"] }), publicacao: "feita", autorizada });
+  assert.equal(coberta.corpo, `Publicada com o sim do ciclo: declarada no plano autorizado (origem ${"a".repeat(40)})`);
   const filha = conf({ t: task() });
   assert.equal(filha.via, "filha");
   assert.equal(filha.subject, "Conducao: T3 conferida");

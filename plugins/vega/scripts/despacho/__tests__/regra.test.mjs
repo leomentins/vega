@@ -59,16 +59,30 @@ for (const [papel, estrago, tentativa, esperado] of TABELA) {
   });
 }
 
-test("maestra nasce no critico com esforço de julgamento, e a herdeira recebe o mesmo par", () => {
+test("maestra nasce em opus com esforço baixo", () => {
   const r = regraDoDespacho({ papel: "maestra", host: "claude", adaptador });
-  assert.deepEqual(par(r), ["critico", "opus", "high"]);
+  assert.deepEqual(par(r), ["critico", "opus", "low"]);
   const herdeira = regraDoDespacho({ papel: "maestra", host: "claude", adaptador, pai: { modelo: "sonnet" } });
   assert.deepEqual(par(herdeira), par(r));
 });
 
-test("condutora nasce no parecer e sobe ao critico quando a fase falhou", () => {
-  assert.deepEqual(par(regraDoDespacho({ papel: "condutora", host: "claude", adaptador })), ["parecer", "sonnet", "medium"]);
+test("condutora nasce em opus com esforço baixo", () => {
+  assert.deepEqual(par(regraDoDespacho({ papel: "condutora", host: "claude", adaptador })), ["critico", "opus", "low"]);
+});
+
+test("condutora com a fase falhada sobe um degrau de esforço no mesmo modelo", () => {
   assert.deepEqual(par(regraDoDespacho({ papel: "condutora", host: "claude", adaptador, faseFalhou: true })), ["critico", "opus", "medium"]);
+});
+
+test("executor segue a faixa de hoje", () => {
+  const r = (estrago) => par(regraDoDespacho({ papel: "executor", coordenadas: coord(estrago), host: "claude", adaptador }));
+  assert.deepEqual(r("desfaz_no_git"), ["parecer", "sonnet", "medium"]);
+  assert.deepEqual(r("nao_volta/publicacao"), ["critico", "opus", "medium"]);
+});
+
+test("a etapa do planejamento nasce no parecer ou no critico, em medium", () => {
+  assert.deepEqual(par(regraDoDespacho({ papel: "etapa", host: "claude", adaptador })), ["parecer", "sonnet", "medium"]);
+  assert.deepEqual(par(regraDoDespacho({ papel: "etapa", host: "claude", adaptador, faseFalhou: true })), ["critico", "opus", "medium"]);
 });
 
 test("o mesmo par para dois pais em modelos diferentes", () => {

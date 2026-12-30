@@ -73,7 +73,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ESTE = fileURLToPath(import.meta.url);
-const CONTRATO_OPERARIA = path.resolve(path.dirname(ESTE), "..", "..", "..", "skills", "conducao", "references", "brief-operaria.md");
+const CONTRATO_OPERARIA = path.resolve(path.dirname(ESTE), "..", "..", "..", "skills", "conduct", "references", "brief-operaria.md");
 
 export const MARCA_PUBLICACAO = "altair:publicacao";
 export const MARCA_SENSIVEL = "altair:sensivel";

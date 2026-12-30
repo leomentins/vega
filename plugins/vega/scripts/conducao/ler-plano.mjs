@@ -5,7 +5,7 @@
  * O plano que vale é o `canonico.md` no commit da marca de fase autorizada
  * (`git show <marca>:<caminho>`), nunca a árvore: a marca grava o blob no
  * trailer `Conducao-Plano`, e plano mudado depois — por filha ou por
- * `/intra-plan` — só vale com nova autorização (ruling 2a e 11a do plan-review
+ * `/replan` — só vale com nova autorização (ruling 2a e 11a do plan-review
  * v1). O formato do plano é do projeto (T20): o código do adaptador diz onde
  * o plano mora (`plano.raiz`/`plano.casa`) e o parseia (`plano.ler`: fases,
  * tasks, declarações da T5); daqui para baixo a regra é do núcleo, e o que o
@@ -15,6 +15,7 @@ import { TIERS, TIER_PADRAO, codigoDoAdaptador, codigoDoNucleo } from "./adaptad
 import { git as gitExec } from "./git-exec.mjs";
 import { BOTOES } from "./botoes.mjs";
 import { conferirCoordenadas } from "../coordenadas/coordenadas.mjs";
+import { isNewMode } from "./stop-scope.mjs";
 
 /** Erro de leitura do plano com código estável, para a ação `perguntar`. */
 export class ErroPlano extends Error {
@@ -70,8 +71,19 @@ function marcasDo(satisfies) {
   return [...new Set(tokens.filter((x) => MARCA_RE.test(x)))];
 }
 
-/** Tasks citadas em `**Inputs:**`, fora de crase (path citado não é dependência). */
-function tasksEmInputs(inputs) {
+/**
+ * Tasks citadas em `**Inputs:**`, fora de crase (path citado não é dependência). No modo novo
+ * (VEGA-38 T22, D-VEGA38-26) só conta o `T<k>` que abre um item da lista, não o do meio da frase.
+ */
+function tasksEmInputs(inputs, newMode = false) {
+  if (newMode) {
+    let plain = inputs.replace(/`[^`]*`/g, "");
+    for (let previous = ""; previous !== plain; ) [previous, plain] = [plain, plain.replace(/\([^()]*\)/g, "")];
+    return plain
+      .split(/[·;,\n]| e /)
+      .map((item) => /^\s*(?:[-*]\s+)?(T\d{1,3})\b/.exec(item)?.[1])
+      .filter(Boolean);
+  }
   return [...inputs.replace(/`[^`]*`/g, "").matchAll(/\bT\d{1,3}\b/g)].map((m) => m[0]);
 }
 
@@ -92,7 +104,8 @@ function pathsEntreCrases(valor) {
  * trecho único, `null` (o `conferir` recusa com `verificacao-ausente`).
  */
 export function comandoDaVerificacao(valor) {
-  const trechos = [...valor.matchAll(/`([^`]+)`/g)];
+  // Crase escapada dentro do trecho é parte do comando, não o fim dele (D-VEGA38-26).
+  const trechos = [...valor.matchAll(/(?<!\\)`((?:\\[\s\S]|[^`\\])+)`/g)];
   return trechos.length === 1 ? trechos[0][1] : null;
 }
 
@@ -199,6 +212,21 @@ const PUBLICACAO_QUE_ALTERA_NO_TEXTO =
 /** A linha `**Publicação:**` da task começa por `não`: a task declara que não publica. */
 export function declaraQueNaoPublica(declarada) {
   return typeof declarada === "string" && /^\s*n[ãa]o\b/i.test(declarada);
+}
+
+/** O que a task cita quando `**Publicação:** sim` não nomeia verbo nenhum. */
+export const PUBLICACAO_DECLARADA = "Publicação: sim";
+
+/**
+ * O que a task publica (VEGA-38 T11): o campo declarado é a fonte — `não` não publica, `sim, …`
+ * publica, ainda que o texto não nomeie o verbo. Sem o campo (ou com outra forma, o lado
+ * conservador), os verbos citados no texto, como antes.
+ */
+export function publicacaoDaTask(declarada, texto, verbos) {
+  if (declaraQueNaoPublica(declarada)) return [];
+  const citados = verbos.filter((p) => texto.includes(p));
+  if (!citados.length && /^\s*sim\b/i.test(declarada ?? "")) return [PUBLICACAO_DECLARADA];
+  return citados;
 }
 
 /**
@@ -318,10 +346,60 @@ function coordenadasDaTask(bruto, especies) {
 }
 
 /**
+ * `**Some do banco:**` (VEGA-38 T30): as entradas como o plano as escreve, entre crases (ou
+ * separadas por `·`). A forma quem confere é o `plan-check`; o núcleo só mostra e compara o texto.
+ */
+function entradasQueSomem(field) {
+  const text = String(field ?? "").trim();
+  const quoted = [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
+  if (!quoted.length) return text.replace(/\.$/, "").split(/\s*[·;]\s*/).filter(Boolean);
+  // O que sobrou fora das crases também vai para a pergunta: calado, ninguém o veria.
+  const outside = text.replace(/`[^`]*`/g, " ").replace(/[\s·;,.]+/g, " ").trim();
+  return outside ? [...quoted, outside] : quoted;
+}
+
+/** Operação em que o objeto fica: o gate pergunta de novo na publicação (a mesma leitura de `keepsObject`). */
+const OBJECT_STAYS_RE = /^(?:retype|delete-rows)\s|^drop\s+(?:default|not-null)\s/;
+
+/** O que some do banco no plano e ainda não foi mostrado num sim (`shown`: os nomes das marcas). */
+export function namesNotShown(plano, shown = new Set()) {
+  const seen = new Set(shown);
+  const out = [];
+  for (const f of plano?.fases ?? [])
+    for (const id of f.tasks)
+      for (const nome of plano.porId.get(id)?.someDoBanco ?? []) {
+        if (seen.has(nome)) continue;
+        seen.add(nome);
+        out.push({ fase: f.id, task: id, nome });
+      }
+  return out;
+}
+
+/** Os campos da pergunta do sim do ciclo para os nomes `pending`; sem nomes, nenhum. */
+export function namesQuestionFields(pending = []) {
+  if (!pending.length) return {};
+  const fases = [...new Set(pending.map((p) => p.fase))].map((fase) => ({
+    fase,
+    nomes: pending.filter((p) => p.fase === fase).map((p) => ({ nome: p.nome, perguntaNaPublicacao: OBJECT_STAYS_RE.test(p.nome) })),
+  }));
+  const porFase = fases.map((f) => `${f.fase}: ${f.nomes.map((n) => `\`${n.nome}\`${n.perguntaNaPublicacao ? " (pergunta de novo na publicação)" : ""}`).join(", ")}`);
+  return { someDoBanco: fases, listaNaPergunta: `Some do banco — ${porFase.join("; ")}` };
+}
+
+/**
+ * O que a pergunta mostra de `nome`: ele entre crases, no título, no contexto ou no texto da opção
+ * que autoriza (`sim`). Comentário HTML não aparece na tela e não conta.
+ */
+export function nameIsShown(abertura, sim, nome) {
+  const visible = (abertura?.itens ?? []).flatMap((it) => [it?.titulo, it?.contexto, ...(it?.opcoes ?? []).map((o) => (String(o?.texto ?? "").trim() === sim ? o.texto : null))]);
+  return visible.some((t) => typeof t === "string" && t.replace(/<!--[\s\S]*?(?:-->|$)/g, " ").includes(`\`${nome}\``));
+}
+
+/**
  * Plano parseado a partir do texto (puro — sem git). `codigo` é o código do
  * adaptador (`codigoDoAdaptador(repo)`); sem ele, o da árvore do núcleo.
  */
-export function lerPlano(texto, codigo = codigoDoNucleo()) {
+export function lerPlano(texto, codigo = codigoDoNucleo(), { newMode = false } = {}) {
   const { ciclo, rito = null, fases: phases, tasks, declaracoes: decl } = codigo.plano.ler(texto);
   // Tier (T30): da tarefa (`**Tier:**`), senão da fase (o heading, lido pelo adaptador como `tier`), senão `inherit`.
   const invalidasDeTier = [];
@@ -336,7 +414,7 @@ export function lerPlano(texto, codigo = codigoDoNucleo()) {
   const lista = [];
   for (const [i, t] of tasks.entries()) {
     const d = decl.porTask.get(t.id);
-    const explicitas = tasksEmInputs(t.bullets.get("Inputs") ?? "");
+    const explicitas = tasksEmInputs(t.bullets.get("Inputs") ?? "", newMode);
     // Leitura conservadora: sem task em Inputs e sem independência declarada,
     // depende da anterior no §3.
     const deps = explicitas.length
@@ -346,9 +424,8 @@ export function lerPlano(texto, codigo = codigoDoNucleo()) {
         : [tasks[i - 1].id];
     const texto = [t.title, ...t.bullets.values()].join("\n");
     const outputs = pathsEntreCrases(t.bullets.get("Outputs") ?? "");
-    // `**Publicação:** não` (T40, AC-VEGA20-20): a task que só cita o verbo não publica — a citação
-    // não a marca sensível nem para a conferência; sem a linha, ou com `sim`, os verbos do texto.
-    const publicacao = declaraQueNaoPublica(t.bullets.get("Publicação")) ? [] : codigo.publicacao.filter((p) => texto.includes(p));
+    // `**Publicação:**` (T40, AC-VEGA20-20; VEGA-38 T11): a declaração é a fonte (`publicacaoDaTask`).
+    const publicacao = publicacaoDaTask(t.bullets.get("Publicação"), texto, codigo.publicacao);
     // O verbo só na linha `**Publicação:**`: verbo nos Steps (ou em outro campo) diz que a task publica.
     const soNaLinha =
       publicacao.length > 0 &&
@@ -368,7 +445,8 @@ export function lerPlano(texto, codigo = codigoDoNucleo()) {
       empurraNoMeio: d.empurraNoMeio === true || bulletSim(t.bullets.get("Empurra no meio")),
       verificacaoVence: d.verificacaoVence === true || bulletSim(t.bullets.get("Verificação vence")),
       // O subject de commit da task (`**Commit:**`), quando o plano o declara: a task feita fora da condução se acha por ele.
-      commit: (t.bullets.get("Commit") ?? "").trim() || null,
+      // Subject quebrado em linhas volta a ser uma só.
+      commit: (t.bullets.get("Commit") ?? "").replace(/\s*\n\s*/g, " ").trim() || null,
       prazoMin: d.prazoMin ?? BOTOES.prazoPadraoMin,
       outputs,
       // Caminhos entre crases dos Steps: o `trazer` lê neles os segmentos de tela que a task muda (P21/P24).
@@ -383,6 +461,8 @@ export function lerPlano(texto, codigo = codigoDoNucleo()) {
       // Marcas do `satisfies`: a conferência do operador (T14) casa por elas com o adaptador.
       marcas: marcasDo(t.satisfiesRaw),
       publicacao,
+      // A linha `**Publicação:**` como escrita: parte da identidade da publicação (VEGA-38 T67).
+      publicacaoDeclarada: t.bullets.get("Publicação") ?? null,
       // Publicação do Pós-merge do fechamento (texto declarado), ou null: a conferência fecha
       // `nao-se-aplica` sem o sim do operador, com o motivo lido do plano.
       // Só quando o verbo vem da própria linha: verbo de publicação nos Steps (ou em outro campo) diz
@@ -394,6 +474,9 @@ export function lerPlano(texto, codigo = codigoDoNucleo()) {
         ? publicacaoEmOutraTask(t.bullets.get("Publicação"), codigo.publicacao, t.id, tasks.map((x) => x.id))
         : null,
       protegida: outputs.filter((o) => casaProtegido(o, codigo.caminhosProtegidos)),
+      someDoBanco: entradasQueSomem(t.bullets.get("Some do banco")),
+      // Ocupa o recurso `banco` do ciclo (VEGA-38 T25): migration nos Outputs ou `**Receita:** migration`.
+      migracao: outputs.some((o) => casaProtegido(o, codigo.migracoes ?? [])) || /\bmigration\b/i.test(t.bullets.get("Receita") ?? ""),
       simProprio: simProprio({
         clinica: outputs.filter((o) => casaProtegido(o, codigo.caminhosQuePerguntam ?? codigo.caminhosProtegidos)),
         publicacao,
@@ -463,7 +546,10 @@ export function codigoDoPlano(plano) {
 /** Caminho do plano vivo do ciclo na árvore de um commit, onde o adaptador diz (`plano.raiz`/`plano.casa`). */
 export function caminhoDoCanonico(repo, commit, ciclo, codigo = codigoDoAdaptador(repo)) {
   const arquivos = git(repo, ["ls-tree", "-r", "--name-only", commit, "--", codigo.plano.raiz]).split("\n");
-  const hits = arquivos.filter((p) => p && codigo.plano.casa(p, ciclo));
+  const casados = arquivos.filter((p) => p && codigo.plano.casa(p, ciclo));
+  // Com `canonico.md` na pasta vale o antigo: um `plan.md` ao lado dele não é o plano (D-VEGA38-11).
+  const antigos = casados.filter((p) => p.endsWith("/canonico.md"));
+  const hits = antigos.length ? antigos : casados;
   if (hits.length !== 1)
     throw new ErroPlano(
       "canonico-ausente",
@@ -478,7 +564,7 @@ export function lerPlanoNoCommit(repo, commit, ciclo) {
   const caminho = caminhoDoCanonico(repo, commit, ciclo, codigo);
   const blob = git(repo, ["rev-parse", `${commit}:${caminho}`]).trim();
   const texto = git(repo, ["show", `${commit}:${caminho}`]);
-  const plano = lerPlano(texto, codigo);
+  const plano = lerPlano(texto, codigo, { newMode: isNewMode(repo, ciclo) });
   // Ausente cai na leitura conservadora (T5); declarado fora do vocabulário
   // não: `Workstation` lido como `servidor` abriria filha onde a task não roda.
   if (plano.invalidas.length)
@@ -506,6 +592,22 @@ export function lerPlanoCongelado(repo, ciclo, marca) {
       `autorização de ${marca.fase} (${marca.sha}) grava Conducao-Plano ${marca.plano}, a árvore dela tem ${lido.blob}`,
     );
   return lido;
+}
+
+/**
+ * O plano com as dependências que as marcas gravaram (`Conducao: T<k> dependencia`, VEGA-38 T22):
+ * passam a contar como declaradas. A que fecharia um ciclo de dependências fica de fora.
+ */
+export function withMarkedDependencies(plano, marks) {
+  const found = marks.filter((m) => m.tipo === "dependencia" && plano.porId.has(m.task) && plano.porId.has(m.origem));
+  if (!found.length) return plano;
+  const byId = new Map([...plano.porId].map(([id, t]) => [id, { ...t, deps: [...t.deps] }]));
+  const reaches = (from, to, seen = new Set()) =>
+    from === to || (!seen.has(from) && Boolean(seen.add(from)) && (byId.get(from)?.deps ?? []).some((d) => reaches(d, to, seen)));
+  for (const m of found) if (!reaches(m.origem, m.task) && !byId.get(m.task).deps.includes(m.origem)) byId.get(m.task).deps.push(m.origem);
+  const out = { ...plano, tasks: plano.tasks.map((t) => byId.get(t.id)), porId: byId };
+  Object.defineProperty(out, "codigo", { value: plano.codigo });
+  return out;
 }
 
 /** Tasks que mudaram de classe entre dois planos (inclui as que nasceram ou sumiram). */

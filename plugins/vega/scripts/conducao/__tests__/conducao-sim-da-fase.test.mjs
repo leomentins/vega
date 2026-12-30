@@ -22,9 +22,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { lerPlanoNoCommit } from "../ler-plano.mjs";
 import { decidir, estadoDasTasks, rulingDoReplano } from "../conducao.mjs";
 import { lerPlano } from "../ler-plano.mjs";
-import { CASOS, gateDaMarcaDeOrigem, gravarCasosHerdados, lerConsentimentos, pedidoDeCaso, seguePorRepeticao } from "../consentimento.mjs";
+import { CASOS, gateDaMarcaDeOrigem, gravarCasosHerdados, lerConsentimentos, pedidoDeCaso, seguePorRepeticao, opcaoDaPublicacao } from "../consentimento.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
@@ -98,8 +99,11 @@ function novoRepo(t, texto = PADRAO()) {
   g("commit", "-q", "-m", "plano");
   const vazio = (...linhas) => g("commit", "-q", "--allow-empty", ...linhas.flatMap((l) => ["-m", l]));
   const blob = () => g("rev-parse", `HEAD:${CAMINHO}`);
+  let asked = 0;
+  /** A pergunta que a marca do sim cita: uma por marca, respondida pelo dublê do registro. */
+  const question = () => `Conducao-Pergunta: p-${String(++asked).padStart(16, "d")}`;
   const autorizar = (fase) => {
-    vazio(`Conducao: ${fase} autorizada`, "sim do Rita, no turno dele", `Conducao-Plano: ${blob()}`);
+    vazio(`Conducao: ${fase} autorizada`, "sim do Rita, no turno dele", `Conducao-Plano: ${blob()}\n${question()}`);
     return g("rev-parse", "HEAD");
   };
   /** Re-plano: o canonico com `de` trocado por `para`, num commit com `subject`. */
@@ -323,18 +327,24 @@ test("re-plano de ruling que traz task sensivel de outra fase para a fase autori
   assert.equal(p.motivo, "plano-mudou", JSON.stringify(p));
 });
 
-test("registrar-conferencia --publicacao feita exige o sim de Rita na primeira publicacao do ciclo", (t) => {
-  const r = novoRepo(t, canonico([{ id: "F1", tasks: [task("T1", { estacao: "condutora", steps: "publica com `vercel --prod`" })] }]));
-  r.autorizar("F1");
+test("registrar-conferencia --publicacao feita exige o sim de Rita só na publicacao fora do plano autorizado", (t) => {
+  const r = novoRepo(t, canonico([{ id: "F1", tasks: [task("T1", { estacao: "condutora" })] }]));
+  const aut = r.autorizar("F1");
+  // A publicação entra depois do sim, por autorização herdada: o operador não a viu.
+  r.replanejar("**Steps:** faz", "**Steps:** publica com `vercel --prod`", RULING);
+  r.vazio("Conducao: F1 autorizada", "sim do Rita, no turno dele", `Conducao-Plano: ${r.blob()}\nConducao-Herdada: ${aut}`);
   const base = ["registrar-conferencia", "T1", "--condutora", "--verificacao", "verde", "--publicacao", "feita", "--sessao", "m"];
   const sem = r.cli(...base);
   assert.equal(sem.status, 1);
   assert.match(sem.stderr, /sim-da-publicacao-ausente/);
-  const com = r.cli(...base, "--sim", "pode publicar a T1");
+  const texto = r.cli(...base, "--sim", "pode publicar a T1");
+  assert.match(texto.stderr, /sim-da-publicacao-ausente/);
+  const opcao = opcaoDaPublicacao(CICLO, lerPlanoNoCommit(r.dir, "HEAD", CICLO).plano.porId.get("T1"));
+  const com = r.cli(...base, "--sim", opcao, "--pergunta", "p-00000000000000a1", "--sessao-da-maestra", "session_m");
   assert.equal(com.status, 0, com.stderr);
-  // A marca conferida, não o HEAD: depois dela vem o registro do caso `publicacao-do-ciclo`.
   const { sha } = JSON.parse(com.stdout.trim());
-  assert.match(r.g("log", "-1", "--format=%B", sha), /^Publicada com o sim do operador: pode publicar a T1$/m);
+  assert.ok(r.g("log", "-1", "--format=%B", sha).split("\n").includes(`Publicada com o sim do operador: ${opcao}`));
+  assert.deepEqual(lerConsentimentos(r.dir, { ciclo: CICLO }), []);
 });
 
 test("re-plano de ruling com trazida pendente na fase pergunta plano-mudou", (t) => {
@@ -364,9 +374,9 @@ test("commit de plano que nao e de ruling pergunta plano-mudou, sozinho ou junto
   assert.equal(r.proximo().motivo, "plano-mudou");
 });
 
-// ── 6. a primeira publicação do ciclo pede o sim; as seguintes, não ──────────
+// ── 6. a publicação declarada no plano do sim não pergunta ───────────────────
 
-test("primeira publicacao do ciclo pede o sim de Rita: trazer e fazer-condutora saem com simParaPublicar", (t) => {
+test("publicacao declarada no plano autorizado segue: trazer e fazer-condutora saem sem simParaPublicar", (t) => {
   const r = novoRepo(t);
   r.autorizar("F1");
   r.emVoo("T1", 1, "abc123");
@@ -374,60 +384,19 @@ test("primeira publicacao do ciclo pede o sim de Rita: trazer e fazer-condutora 
   const tr = r.proximo({ filhas: [filha] });
   assert.equal(tr.acao, "trazer", JSON.stringify(tr));
   assert.deepEqual(tr.publicacao, ["db push", "db-publish"]);
-  assert.equal(tr.simParaPublicar, true);
+  assert.equal(tr.simParaPublicar, false);
 
   const m = novoRepo(t, canonico([{ id: "F1", tasks: [task("T1", { estacao: "condutora", steps: "publica com `vercel --prod`" })] }]));
-  m.autorizar("F1");
+  const aut = m.autorizar("F1");
   const fm = m.proximo();
   assert.equal(fm.acao, "fazer-condutora", JSON.stringify(fm));
   assert.deepEqual(fm.publicacao, ["vercel --prod"]);
-  assert.equal(fm.simParaPublicar, true);
-
-  const c = novoRepo(t, canonico([{ id: "F1", tasks: [task("T1", { estacao: "condutora" })] }]));
-  c.autorizar("F1");
-  assert.equal(c.proximo().simParaPublicar, false);
-});
-
-test("primeira publicação do ciclo pede o sim e as seguintes do mesmo ciclo não perguntam", (t) => {
-  const publica = (id) => task(id, { estacao: "condutora", steps: "aplica a migration com `db-publish.mjs … db push`" });
-  const r = novoRepo(t, canonico([{ id: "F1", tasks: [publica("T1"), publica("T2")] }]));
-  r.autorizar("F1");
-  const conferir = (id, ...mais) => r.cli("registrar-conferencia", id, "--condutora", "--verificacao", "verde", "--publicacao", "feita", "--sessao", "m", ...mais);
-
-  // A primeira publicação do ciclo pede o sim: sem ele recusa, com ele grava o caso.
-  const p1 = r.proximo();
-  assert.equal(p1.acao, "fazer-condutora", JSON.stringify(p1));
-  assert.equal(p1.task, "T1");
-  assert.equal(p1.simParaPublicar, true);
-  const sem = conferir("T1");
-  assert.equal(sem.status, 1);
-  assert.match(sem.stderr, /sim-da-publicacao-ausente/);
-  assert.deepEqual(lerConsentimentos(r.dir, { ciclo: CICLO }), []);
-  const com = conferir("T1", "--sim", "pode publicar no ciclo");
+  assert.equal(fm.simParaPublicar, false);
+  const com = m.cli("registrar-conferencia", "T1", "--condutora", "--verificacao", "verde", "--publicacao", "feita", "--sessao", "m");
   assert.equal(com.status, 0, com.stderr);
-  const s1 = JSON.parse(com.stdout.trim());
-  assert.equal(s1.acao, "conferida", JSON.stringify(s1));
-  assert.equal(s1.consentimento.caso, CASOS.publicacaoDoCiclo);
-  const casos = lerConsentimentos(r.dir, { ciclo: CICLO });
-  assert.deepEqual(
-    casos.map((c) => [c.caso, c.task, c.tipo, c.sim, c.origem]),
-    [[CASOS.publicacaoDoCiclo, "T1", "publicacao", "pode publicar no ciclo", s1.sha]],
-  );
-  assert.equal(casos[0].sha, s1.consentimento.sha);
-
-  // A seguinte, no mesmo ciclo, não pergunta: fecha sem --sim, citando o sim e a origem.
-  const p2 = r.proximo();
-  assert.equal(p2.acao, "fazer-condutora", JSON.stringify(p2));
-  assert.equal(p2.task, "T2");
-  assert.equal(p2.simParaPublicar, false);
-  const seguinte = conferir("T2");
-  assert.equal(seguinte.status, 0, seguinte.stderr);
-  const s2 = JSON.parse(seguinte.stdout.trim());
-  assert.equal(s2.acao, "conferida", JSON.stringify(s2));
-  assert.equal(s2.consentimento, undefined);
-  const corpo = r.g("log", "-1", "--format=%B", s2.sha);
-  assert.ok(corpo.split("\n").includes(`Publicada com o sim do ciclo: pode publicar no ciclo (origem ${s1.sha})`), corpo);
-  assert.equal(lerConsentimentos(r.dir, { ciclo: CICLO }).length, 1);
+  const { sha } = JSON.parse(com.stdout.trim());
+  assert.ok(m.g("log", "-1", "--format=%B", sha).split("\n").includes(`Publicada com o sim do ciclo: declarada no plano autorizado (origem ${aut})`));
+  assert.deepEqual(lerConsentimentos(m.dir, { ciclo: CICLO }), []);
 });
 
 // ── 7. contraprova: sem o reconhecedor de ruling, a herança some ──────────────

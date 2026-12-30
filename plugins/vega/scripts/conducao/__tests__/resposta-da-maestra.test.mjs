@@ -96,7 +96,7 @@ test("autorizar-ciclo com --maestra recusa o sim que veio de outra sessão, sem 
     origemEfetiva: () => ({ origem: "digitado-no-hub-conferido", recibo }),
     perguntaDoAutorizar: () => ({
       origem: "digitado-no-hub-conferido",
-      abertura: { pergunta_id: ID, ciclo: "X-1", ponteiro: "autorizar-ciclo:F1", itens: [{ numero: 1, opcoes: [{ letra: "a", texto: SIM }, { letra: "b", texto: "não" }] }] },
+      abertura: { pergunta_id: ID, ciclo: "X-1", ponteiro: "autorizar-ciclo:F1", itens: [{ numero: 1, recomendada: "a", opcoes: [{ letra: "a", texto: SIM }, { letra: "b", texto: "não" }] }] },
       escolhas: [{ numero: 1, letra: "a" }],
     }),
   });
@@ -129,7 +129,7 @@ test("em 3 níveis o repasse de pé só pelo texto da mensagem nunca autoriza o 
     origemEfetiva: () => ({ origem: "repasse-hub", recibo: `${MAESTRA} ev-qualquer`, motivo: "sem-chamada" }),
     perguntaDoAutorizar: () => ({
       origem: "repasse-hub",
-      abertura: { pergunta_id: ID, ciclo: "X-1", ponteiro: "autorizar-ciclo:F1", itens: [{ numero: 1, opcoes: [{ letra: "a", texto: SIM }] }] },
+      abertura: { pergunta_id: ID, ciclo: "X-1", ponteiro: "autorizar-ciclo:F1", itens: [{ numero: 1, recomendada: "a", opcoes: [{ letra: "a", texto: SIM }] }] },
       escolhas: [{ numero: 1, letra: "a" }],
     }),
   };

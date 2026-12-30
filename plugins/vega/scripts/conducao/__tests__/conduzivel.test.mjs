@@ -17,7 +17,7 @@ import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(AQUI, "..", "..", "..");
-const CONTRATO = readFileSync(path.join(RAIZ, "skills", "conducao", "references", "conduzivel.md"), "utf8");
+const CONTRATO = readFileSync(path.join(RAIZ, "skills", "conduct", "references", "conduzivel.md"), "utf8");
 const EXEMPLO = readFileSync(path.join(AQUI, "fixtures", "exemplo-superpowers.md"), "utf8");
 const CICLO = "fase-2";
 
@@ -128,7 +128,7 @@ describe("o contrato cobre os achados da execução", () => {
   test("Outputs num núcleo dividido por lugar (A6) e dependência de dado × de ordem (A7)", () => {
     assert.match(CONTRATO, /^\*\*Núcleo dividido por lugar\.\*\*/m);
     assert.match(CONTRATO, /^## Dependência de dado e dependência de ordem$/m);
-    const planejar = readFileSync(path.join(RAIZ, "skills", "conducao", "references", "planejar.md"), "utf8");
+    const planejar = readFileSync(path.join(RAIZ, "skills", "conduct", "references", "planejar.md"), "utf8");
     assert.match(planejar, /Procurar ativamente tarefas independentes/);
     assert.match(planejar, /sondas e medições/);
   });

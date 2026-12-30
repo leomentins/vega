@@ -41,6 +41,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { lerAdaptador } from "./adaptador.mjs";
 import { lerLog } from "./log-eventos.mjs";
+import { tituloNormalizado } from "./normalized-title.mjs";
+
+export { tituloNormalizado };
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ_PADRAO = path.resolve(AQUI, "..", "..", "..", "..", "..");
@@ -203,17 +206,6 @@ export function medirParadas({ aberturas, logs, desde = null, ate = null }) {
 }
 
 // ── por espécie (VEGA-42 T2) ────────────────────────────────────────────────
-
-/** Título sem acento, minúsculo, com número e id colapsados: a mesma espécie volta com outro número de decisão. */
-export function tituloNormalizado(titulo) {
-  return String(titulo ?? "")
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase()
-    .replace(/\b[a-z]*\d[a-z0-9-]*\b/g, "#")
-    .replace(/\s+/g, " ")
-    .trim();
-}
 
 const hashDe = (texto) => createHash("sha256").update(texto).digest("hex").slice(0, 12);
 

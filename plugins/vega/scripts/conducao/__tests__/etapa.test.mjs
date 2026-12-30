@@ -196,7 +196,7 @@ test("etapa: o effort vem da régua de despacho, nunca inventado", () => {
   const critico = pedidoDaEtapa({ repo: RAIZ, ciclo: "C", etapa: "revisar-esboco", arvore, ramo: "ciclo-C", despacho: DESPACHO });
   assert.ok(ESCADA.includes(critico.effort), String(critico.effort));
   const parecer = pedidoDaEtapa({ repo: RAIZ, ciclo: "C", etapa: "revisar-plano", rodada: 1, arvore, ramo: "ciclo-C", despacho: DESPACHO });
-  assert.ok(ESCADA.includes(parecer.effort));
+  assert.equal(parecer.effort, "medium");
   const herda = pedidoDaEtapa({ repo: RAIZ, ciclo: "C", etapa: "escrever-plano", arvore, ramo: "ciclo-C", despacho: DESPACHO });
   assert.equal(herda.effort, null);
   const sem = pedidoDaEtapa({ repo: RAIZ, ciclo: "C", etapa: "revisar-esboco", arvore, ramo: "ciclo-C", despacho: null });

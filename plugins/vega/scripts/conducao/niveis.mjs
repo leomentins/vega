@@ -74,7 +74,7 @@ export const ESCOLHA_DA_LETRA = Object.freeze({ a: "compactar", b: "limpar", c: 
 export function textoDaRetomada({ ciclo, sessao, ordinal, raiz, comando, herdeira = null }) {
   const verbos = `node ${raiz}/scripts/conducao/conducao.mjs`;
   return [
-    `Maestra de ${ciclo} (condução em 3 níveis), a mesma sessão ${sessao} depois do ${comando}, pela skill ${raiz}/skills/conducao/SKILL.md §Três níveis e ${raiz}/skills/conducao/references/maestra.md.`,
+    `Maestra de ${ciclo} (condução em 3 níveis), a mesma sessão ${sessao} depois do ${comando}, pela skill ${raiz}/skills/conduct/SKILL.md §Três níveis e ${raiz}/skills/conduct/references/maestra.md.`,
     `1. ${verbos} maestra-retomar --ciclo ${ciclo}: o registro das condutoras que as maestras deste ciclo criaram (sessão, fase, nonce) e os pedidos pendentes no origin. Pedido pendente sem reserva ⇒ o verbo maestra com --nonce dele; reservado sem atendimento ⇒ references/maestra.md (pedido-em-atendimento).`,
     `2. node ${raiz}/scripts/pergunta/comando.mjs ler --abertas: as perguntas ainda sem resposta. A inscrição na proposta do ciclo segue nesta sessão (o id não mudou): não se inscrever de novo.`,
     `3. Seguir o laço da maestra (references/maestra.md). Toda chamada do verbo maestra desta sessão leva --ordinal ${ordinal} --compactou${herdeira ? ` --herdeira ${herdeira}` : ""}: no próximo corte a recomendação já é a herdeira.`,
@@ -112,13 +112,23 @@ export function maestrasEmTresNiveis({ depth, limit }) {
 }
 
 /** Linha que a condutora nascida da maestra recebe no prompt: o arranjo de 3 níveis, sem ler a skill inteira. */
-export function linhaDaMaestra(maestra) {
+export function linhaDaMaestra(maestra, { newMode = false, closing = false } = {}) {
   return [
     `Três níveis: a maestra deste ciclo é ${maestra} (o parent_session_id desta sessão).`,
     `Some "maestra": "${maestra}" à entrada de todo proximo e "linhagem" (lineage do get_session desta sessão).`,
-    `Na passagem o proximo emite pedir-herdeira: rodar o comando da ação, mandar a mensagem da ação à maestra por send_message e esperar a resposta HERDEIRA <sessão> <nonce> <maestra>; a maestra que responde passa a ser a da entrada; nunca create_session da herdeira.`,
-    `A inscrição na proposta é da maestra o ciclo inteiro: nunca subscribe_pr_activity nem unsubscribe_pr_activity nesta sessão, nem na passagem. A linha CI <sha8> <estado> que ela manda só acorda: seguir empurrando o ramo e lendo o veredito pelo gh com o ci da entrada do proximo; o estado da linha nunca vale como veredito.`,
-    `A publicação é da maestra: em task que publica, o proximo traz publicacaoPelaMaestra; nunca db push nem vercel --prod nesta sessão — empurrar o ramo, mandar a ela PUBLICAR com a ponta e as migrations, e conferir o resultado que ela devolve em PUBLICADA.`,
+    ...(newMode && closing
+      ? [`A publicação e a mescla são da maestra; o ramo e a posse passam a esta sessão no fechamento, pelos passos acima. Terminado o que é dela, mandar MESCLAR <N> <sha>.`]
+      : newMode
+      ? [
+          `O ramo, a posse, o push, o CI, a publicação e a mescla são da maestra; esta sessão grava só na linha da fase (references/condutora.md §Modo novo).`,
+          `Task conferida é task entregue: mandar à maestra ENTREGA <T<k>> <sha8> por send_message; a que publica se confere antes com --publicacao pendente. O que ela manda de volta (JUNÇÃO RECUSADA, CI VERMELHO, CARIMBO, undo-delivery, ENTROU, VERDE, BANCO LIVRE, PUBLICADA, SIM DO CICLO) só acorda: seguir o proximo.`,
+          `Gravado o autorizar-ciclo, mandar à maestra SIM-DO-CICLO <F<n>> (rodar o maestra-laco) por send_message; em esperar sim-do-ciclo-pendente, parar até ela mandar SIM DO CICLO. Encerrada a sessão (encerrar-sessao), mandar ENCERRADA <F<n>> (rodar o maestra-laco).`,
+        ]
+      : [
+          `Na passagem o proximo emite pedir-herdeira: rodar o comando da ação, mandar a mensagem da ação à maestra por send_message e esperar a resposta HERDEIRA <sessão> <nonce> <maestra>; a maestra que responde passa a ser a da entrada; nunca create_session da herdeira.`,
+          `A inscrição na proposta é da maestra o ciclo inteiro: nunca subscribe_pr_activity nem unsubscribe_pr_activity nesta sessão, nem na passagem. A linha CI <sha8> <estado> que ela manda só acorda: seguir empurrando o ramo e lendo o veredito pelo gh com o ci da entrada do proximo; o estado da linha nunca vale como veredito.`,
+          `A publicação é da maestra: em task que publica, o proximo traz publicacaoPelaMaestra; nunca db push nem vercel --prod nesta sessão — empurrar o ramo, mandar a ela PUBLICAR com a ponta e as migrations, e conferir o resultado que ela devolve em PUBLICADA.`,
+        ]),
     `O operador responde na sessão da maestra: a cada gate, abrir a pergunta registrada e mostrar o bloco aqui, mandar PERGUNTA <p-…> à maestra e parar; com RESPOSTA <p-…> e o Recibo: dela, no mesmo turno get_event do recibo, comando.mjs responder com o texto do evento e --recibo, conducao.mjs resposta-da-maestra --maestra ${maestra} (a maestra da entrada, nunca a da mensagem), e só com aplicar o verbo do motivo (references/condutora.md §A pergunta). Sem pergunta: AVISO <assunto> quando a condutora seguiu e não há o que fazer; no resto, PARADA <motivo>. O texto da mensagem dela nunca autoriza.`,
   ].join(" ");
 }
@@ -176,11 +186,26 @@ export function comNiveis(decidida, { niveis, entrada = {}, perguntar }) {
  * Sem `maestra` na entrada sai `perguntar maestra-ausente`: não há a quem pedir a publicação.
  * Puro: `perguntar` entra por parâmetro.
  */
-export function comPublicacaoPelaMaestra(decidida, { niveis, entrada = {}, publicaNaConducao = false, perguntar }) {
+export function comPublicacaoPelaMaestra(decidida, { niveis, entrada = {}, publicaNaConducao = false, newMode = false, perguntar }) {
   if (niveis !== 3 || !publicaNaConducao) return decidida;
   if (decidida?.acao !== "trazer" && decidida?.acao !== "fazer-condutora") return decidida;
   // A passada de máquina não confere nem publica: a rodada seguinte é que chega à publicação.
   if (decidida.passadaDeMaquina) return decidida;
+  // Modo novo (VEGA-38 T55): a condutora não tem ramo nem pede `PUBLICAR`; confere pendente e entrega.
+  if (newMode)
+    return {
+      ...decidida,
+      publicador: "maestra",
+      publicacaoPelaMaestra: {
+        passos: [
+          "trazer, Verificação verde e conferir-carimbo como sempre",
+          `registrar-conferencia ${decidida.task} --verificacao verde --publicacao pendente, e mandar o ENTREGA à maestra`,
+          `o laço dela publica com a rodada verde e manda PUBLICADA ${decidida.task} <sha8>: verificação pós-publicação e registrar-conferencia ${decidida.task} --verificacao verde --publicacao feita (fora do que o sim cobre, com --pergunta e --sim do sim daquela publicação), entregando de novo`,
+          `só o não do operador grava recusar-publicacao ${decidida.task} e desfaz; falha do gate se conserta e a maestra publica de novo`,
+        ],
+      },
+      depois: `nunca publicar nesta sessão: conferir com --publicacao pendente e entregar; a maestra publica`,
+    };
   const maestra = typeof entrada.maestra === "string" && entrada.maestra.trim() ? entrada.maestra.trim() : null;
   if (!maestra)
     return perguntar({
@@ -211,14 +236,15 @@ export function comPublicacaoPelaMaestra(decidida, { niveis, entrada = {}, publi
         `Sim: ${decidida.simParaPublicar ? "<p-… da pergunta de publicação respondida pelo operador>" : "do ciclo"}`,
         "Migrations: <uma por linha, as que a ponta sobe; nenhuma ⇒ o que a task publica, pelo verbo do plano>",
       ],
-      resposta: `PUBLICADA ${task} ${nonce} <sha8> <ok|falhou> <resumo>`,
+      resposta: `PUBLICADA ${task} ${nonce} <sha8> <ok|falhou> <resumo; em falhou, o que o gate disse que falta>`,
       passos: [
         "trazer, Verificação verde e conferir-carimbo como em 2 níveis",
         decidida.simParaPublicar
-          ? "a primeira publicação do ciclo pede o sim do operador: abrir a pergunta e mandá-la à maestra (PERGUNTA <p-…>), aplicar a resposta pelo recibo; a resposta nunca publica nesta sessão"
-          : "o sim do ciclo já cobre esta publicação",
+          ? "a publicação não está no plano autorizado e pede o sim do operador: abrir a pergunta e mandá-la à maestra (PERGUNTA <p-…>), aplicar a resposta pelo recibo; a resposta nunca publica nesta sessão"
+          : "a publicação está no plano autorizado: segue sem pergunta",
         "empurrar o ramo do ciclo e mandar à maestra a mensagem e o corpo por send_message; parar",
-        "com PUBLICADA … ok: verificação pós-publicação e registrar-conferencia --publicacao feita (com --sim só na primeira); com falhou: ao operador pela maestra",
+        "com PUBLICADA … ok: verificação pós-publicação e registrar-conferencia --publicacao feita (fora do que o sim cobre, com --pergunta e --sim do sim daquela publicação)",
+        "com falhou: a recusa do gate volta à condutora com o que falta no resumo; consertar e mandar PUBLICAR de novo, sem pergunta ao operador",
       ],
     },
     depois: `nunca publicar nesta sessão: a maestra ${maestra} publica a ponta (PUBLICAR ${task} ${nonce}) e responde PUBLICADA; a condutora confere o resultado e grava`,
@@ -297,21 +323,24 @@ function comLinhagem(criar, linhagem, perguntar) {
  * `PASSAR`, então a única condutora viva é a que pediu e parou esperando), o registro das
  * condutoras que a anterior criou, e o arquivamento da anterior.
  */
-export function textoDaMaestra({ ciclo, anterior, nonce = null, ordinal, registro = [], raiz, raizNaArvore = null, herdeira = null }) {
+export function textoDaMaestra({ ciclo, anterior, nonce = null, ordinal, registro = [], raiz, raizNaArvore = null, herdeira = null, newMode = false }) {
   // A herdeira nasce na árvore dela: o plugin é o desta árvore, não o da maestra que a cria.
   if (raizNaArvore) raiz = raizNaArvore;
   const verbos = `node ${raiz}/scripts/conducao/conducao.mjs`;
   const pendente = nonce
-    ? `2. ${verbos} maestra --ciclo ${ciclo} --sessao <id desta sessão> --linhagem <depth>/<limit> --contexto <used_tokens>/<max_tokens> --ordinal ${ordinal} --nonce ${nonce} --anterior ${anterior}${herdeira ? ` --herdeira ${herdeira}` : ""}, e executar a ação: criar-condutora (create_session com o texto e o modelo da ação), depois o atender da ação (o verbo que grava o atendimento no origin) e o responder (send_message com a mensagem, trocando <sessão criada> pelo id que o create_session devolveu).`
+    ? `2. ${verbos} maestra --ciclo ${ciclo} --sessao <id desta sessão> --linhagem <depth>/<limit> --contexto <used_tokens>/<max_tokens> --ordinal ${ordinal} --nonce ${nonce} --anterior ${anterior}${herdeira ? ` --herdeira ${herdeira}` : ""}, e executar a ação: criar-condutora (create_session com o texto, o modelo e o esforço da ação), depois o atender da ação (o verbo que grava o atendimento no origin) e o responder (send_message com a mensagem, trocando <sessão criada> pelo id que o create_session devolveu).`
     : `2. Nenhum pedido pendente: esperar o próximo PASSAR de uma condutora deste ciclo.`;
   return [
-    `Maestra de ${ciclo} (condução em 3 níveis), herdeira da maestra ${anterior}${raizNaArvore ? ", <árvore> é o diretório de trabalho desta sessão," : ""} pela skill ${raiz}/skills/conducao/SKILL.md §Três níveis e ${raiz}/skills/conducao/references/maestra.md.`,
+    `Maestra de ${ciclo} (condução em 3 níveis), herdeira da maestra ${anterior}${raizNaArvore ? ", <árvore> é o diretório de trabalho desta sessão," : ""} pela skill ${raiz}/skills/conduct/SKILL.md §Três níveis e ${raiz}/skills/conduct/references/maestra.md.`,
     `1. get_session desta sessão (sem session_id): lineage (depth/limit) e external_metadata.context_usage (used_tokens/max_tokens).`,
     pendente,
+    ...(newMode
+      ? [`   Antes do passo 3, o ramo e a posse passam a esta sessão: (i) posse.mjs eu --arvore <árvore>, o verbo de posse que a página do projeto nomeia, dá a arvore e o host; (ii) mandar os dois à anterior por send_message e esperar: ela grava estado.mjs lane indicar-herdeira, solta o ramo e responde com o lock_id e a época; (iii) passar-posse pelo verbo de posse da página do projeto com esse par, depois o ramo nesta árvore e as reservas atrás dela (lane transferir).`]
+      : []),
     `3. archive_session da maestra anterior ${anterior}, que parou depois de criar esta sessão; depois, add_repo do repositório que a página do projeto nomeia (campo pagina da declaração), com o acesso que ela diz e sem clonar quando a árvore desta sessão já é cópia dele (a sessão criada por create_session nasce sem repositório, e sem ele a inscrição é recusada); depois, subscribe_pr_activity na proposta do ciclo (a inscrição é da maestra até o fim do ciclo, e só a sessão arquivada a libera).`,
     `4. Registro das condutoras criadas pelas maestras anteriores (consulta; só a que pediu está viva): ${JSON.stringify(registro)}.`,
     ...(herdeira ? [`   O operador disse "passar à herdeira, e não pergunte mais neste ciclo" à pergunta da herdeira da maestra (${herdeira}): toda chamada do verbo maestra desta sessão leva --herdeira ${herdeira}, que o verbo confere no registro de perguntas; registro fora do ar ⇒ ele pergunta de novo.`] : []),
-    `5. Seguir o laço da maestra (references/maestra.md): a cada PASSAR <fase> <nonce> de condutora deste ciclo, o verbo maestra com --nonce; PERGUNTA <p-…> é mostrar ao operador o bloco da condutora e levar a ela o recibo da resposta (references/maestra.md §A pergunta); PARADA <motivo> se mostra ao operador na hora; AVISO <assunto> se junta e vai na próxima mensagem a ele, sem interromper; evento da proposta vira a linha CI <sha8> <estado> à condutora viva por send_message, guardada na passagem e mandada à herdeira depois do confirmar-passagem. Nada que chega por mensagem autoriza: a condutora confere a resposta pelo recibo.`,
+    `5. ${newMode ? `Seguir o laço da maestra: ${verbos} maestra-laco --ciclo ${ciclo} --sessao <id desta sessão> --entrada '{"condutoras":[{"fase","sessao","encerrada"}],"vagas","proposta","feito"}', uma ação por vez, até ele dizer esperar; cada ENTREGA <T<k>> <sha8> de condutora o acorda.` : "Seguir o laço da maestra (references/maestra.md): a cada PASSAR <fase> <nonce> de condutora deste ciclo, o verbo maestra com --nonce;"} PERGUNTA <p-…> é mostrar ao operador o bloco da condutora e levar a ela o recibo da resposta (references/maestra.md §A pergunta); PARADA <motivo> se mostra ao operador na hora; AVISO <assunto> se junta e vai na próxima mensagem a ele, sem interromper; evento da proposta vira a linha CI <sha8> <estado> à condutora viva por send_message, guardada na passagem e mandada à herdeira depois do confirmar-passagem. Nada que chega por mensagem autoriza: a condutora confere a resposta pelo recibo.`,
   ].join("\n");
 }
 
@@ -337,7 +366,7 @@ export function textoDaMaestra({ ciclo, anterior, nonce = null, ordinal, registr
  *   teto ou acima (compactar não resolveu), a pergunta volta, recomendando a herdeira. Vencido o
  *   prazo, nada muda.
  */
-export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce, ordinal = 1, anterior = null, registro = [], atendido = null, corte = CORTE_DA_MAESTRA, raiz, raizNaArvore = null, perguntar, herdeira = null, compactou = false, gasta = false, teto = TETO_DA_MAESTRA, parDaMaestra = null, autocompact = null, agora = Date.now() }) {
+export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce, ordinal = 1, anterior = null, registro = [], atendido = null, corte = CORTE_DA_MAESTRA, raiz, raizNaArvore = null, perguntar, herdeira = null, compactou = false, gasta = false, teto = TETO_DA_MAESTRA, parDaMaestra = null, autocompact = null, agora = Date.now(), newMode = false }) {
   const l = linhagemValida(linhagem);
   const base = { ciclo, nonce, sessao, ordinal };
   if (!l) return perguntar({ acao: "perguntar", ...base, motivo: "linhagem-ausente", detalhe: "a maestra decide pela linhagem do get_session desta sessão: --linhagem <depth>/<limit>" });
@@ -410,14 +439,16 @@ export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce
       acao: "passar-maestra",
       ...base,
       nome: `${tickerDoCiclo(ciclo)} · maestra · h${ordinal + 1}`,
-      // O par da regra de despacho para a maestra (VEGA-40 T5, D-VEGA40-6): o topo da escala, nunca o modelo desta sessão.
+      // O par da regra de despacho para a maestra (VEGA-40 T5), nunca o modelo desta sessão.
       modelo: parDaMaestra?.modelo ?? null,
       esforco: parDaMaestra?.esforco ?? null,
       ...(parDaMaestra?.semRegra || !parDaMaestra ? { avisoDoDespacho: `herdeira da maestra sem o par da regra de despacho (${parDaMaestra?.semRegra ?? "sem par"}): o session_context.model desta sessão` } : {}),
       linhagem: conta,
       contexto: { usados, max, corte },
-      texto: textoDaMaestra({ ciclo, anterior: sessao, nonce, ordinal: ordinal + 1, registro, raiz, raizNaArvore, herdeira: consentida === "sempre" ? herdeira.pergunta : null }),
-      depois: "create_session com o texto, o modelo e o esforço da ação (model e effort; nunca o session_context.model desta sessão) e parar; a herdeira arquiva esta",
+      texto: textoDaMaestra({ ciclo, anterior: sessao, nonce, ordinal: ordinal + 1, registro, raiz, raizNaArvore, herdeira: consentida === "sempre" ? herdeira.pergunta : null, newMode }),
+      depois: newMode
+        ? `create_session com o texto, o modelo e o esforço da ação (model e effort; nunca o session_context.model desta sessão) e esperar a arvore e o host que a herdeira manda: gravar estado.mjs lane indicar-herdeira --ciclo ${ciclo} --arvore <a> --host <h> nesta árvore, soltar o ramo (git switch --detach), responder com o lock_id e a época (posse.mjs dona --arvore <esta árvore> --ciclo ${ciclo}) e parar; a herdeira arquiva esta`
+        : "create_session com o texto, o modelo e o esforço da ação (model e effort; nunca o session_context.model desta sessão) e parar; a herdeira arquiva esta",
     };
   const responder = criar.tipo === "herdeira" && criar.de ? { para: criar.de, mensagem: `HERDEIRA <sessão criada> ${nonce} ${sessao}` } : null;
   const herdeiraSempre = consentida === "sempre" ? herdeira.pergunta : null;
@@ -439,8 +470,9 @@ export function decidirMaestra({ ciclo, sessao, linhagem, contexto, criar, nonce
     nome: criar.nome,
     modelo: criar.modelo ?? null,
     esforco: criar.esforco ?? null,
+    ...(criar.avisoDoDespacho ? { avisoDoDespacho: criar.avisoDoDespacho } : {}),
     tipo: criar.tipo,
-    texto: `${criar.texto}\n${linhaDaMaestra(sessao)}`,
+    texto: `${criar.texto}\n${linhaDaMaestra(sessao, { newMode })}`,
     atender,
     responder,
     ...(anterior ? { arquivarAnterior: anterior } : {}),

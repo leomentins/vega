@@ -463,7 +463,7 @@ testeNaFonte("resposta sim sem escolhas não autoriza, e o motivo é resposta-na
 
 test("o --sim e a opção se comparam no mesmo aparo", (t) => {
   const r = novoRepo(t);
-  const abertura = { evento: "abertura", pergunta_id: "p-00000000000000e2", ciclo: CICLO, ponteiro: "autorizar-ciclo:F1", itens: [{ numero: 1, opcoes: [{ letra: "a", texto: "sim, toca o ciclo " }] }] };
+  const abertura = { evento: "abertura", pergunta_id: "p-00000000000000e2", ciclo: CICLO, ponteiro: "autorizar-ciclo:F1", itens: [{ numero: 1, recomendada: "a", opcoes: [{ letra: "a", texto: "sim, toca o ciclo " }] }] };
   const perguntas = { perguntaDoAutorizar: () => ({ origem: "digitado", motivo: null, abertura, escolhas: [{ numero: 1, letra: "a" }] }) };
   const conferir = (sim) => c.exigirPerguntaDoAutorizar({ repo: r.dir, perguntas, pergunta_id: "p-00000000000000e2", ciclo: CICLO, fase: "F1", sim });
   assert.equal(conferir("  sim, toca o ciclo\n"), "digitado", "o --sim cru com espaço e a opção com espaço casam aparados");

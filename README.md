@@ -21,6 +21,11 @@ Depois, a declaração do projeto (`.vega/declaracao.json`) e os hooks:
 `plugins/vega/INSTALL.md`. A atualização automática fica desligada; o projeto declara a versão
 que instala.
 
+## Skills
+
+`/vega:conduct` conduz o ciclo e `/vega:handoff` troca o comando dele. Os nomes antigos, `/vega:conducao` e
+`/vega:handoff`, seguem abrindo as novas.
+
 ## Camadas
 
 O que está aqui é o corpo: fala em papéis, sem nada de empresa nem de projeto. Onde cada camada

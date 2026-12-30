@@ -174,7 +174,7 @@ const MARCAS_DA_CONDUCAO = Object.freeze([
   { papel: "operaria", re: /^## contrato da operária — T\d{1,3} · nonce `[0-9a-f]{16}`/ },
   // condutora de fase, a primeira (adota o ramo), a de planejamento e a herdeira de condutora:
   // `textoDaProximaSessao` e `textoDaHerdeira` (conducao.mjs)
-  { papel: "condutora", re: /^Conduzir \S+ — [^\n]*pela skill \S*\/skills\/conducao\/SKILL\.md/ },
+  { papel: "condutora", re: /^Conduzir \S+ — [^\n]*pela skill \S*\/skills\/(?:conduct|conducao)\/SKILL\.md/ },
   // condutora de fechamento: `textoDoFechamento` (conducao.mjs), com ou sem o fechamento do projeto
   { papel: "fechamento", re: /^(?:Rode o \S+ do \S+\.|feche o ciclo \S+ numa sessão limpa)\nCiclo conduzido \(worktree: [^\n]*\); archive_session da / },
   // maestra e herdeira de maestra: `textoDaMaestra` (niveis.mjs), o único texto com que uma
@@ -285,7 +285,7 @@ function mensagem(d, { ferramenta, sessaoModelo, tipo, tiers, par }) {
     porque = `${alvo} nasceria sem modelo declarado (herdaria ${herdaria}). Declare \`model\` pela classe da tarefa.`;
   return (
     `DESPACHO-TIER-GUARD recusa — ${porque}\n` +
-    `Classe → tier → modelo no host claude (régua única: tiers.regua em .claude/state/host-parity-baseline.json · /matriz-canonica §Eixo de tier):\n` +
+    `Classe → tier → modelo no host claude (régua única: tiers.regua em .claude/state/host-parity-baseline.json · .claude/dispatch.md §Eixo de tier):\n` +
     resumoDeTier(tiers) +
     "\nEscrever não sobe a critico sozinho; trabalho misto com parte mecânica maior se divide (D19a)." +
     "\nSubir declarado vale sempre; descer, só até o piso do perfil." +

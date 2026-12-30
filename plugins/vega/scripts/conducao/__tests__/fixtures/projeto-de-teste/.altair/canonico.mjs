@@ -36,11 +36,30 @@ export function consentimentoDoProjeto() {
       origemEfetiva: (id) => ({ origem: /^p-[0-9a-f]{16}$/.test(id ?? "") ? "digitado" : null }),
       perguntaDoAutorizar(id, pedido) {
         if (!/^p-[0-9a-f]{16}$/.test(id ?? "")) return { origem: null, motivo: "sem-resposta", sem_registro: false, abertura: null, escolhas: [] };
+        // Duas perguntas que não são a do autorizar (VEGA-38 T67): a de uma parada, respondida "não"
+        // (id de zeros), e a própria de uma publicação (o `sim` é a opção `Publicar T<k> …`).
+        const parada = id === "p-0000000000000000";
+        const pub = pedido?.fase === null ? /^Publicar (T\d+) de (\S+?)(?: e liberar [^(]+|: .+ )\(publicação ([0-9a-f]+)\)$/.exec(pedido?.sim ?? "") : null;
+        const opcoes = pub
+          ? [
+              { letra: "a", texto: pedido.sim },
+              { letra: "b", texto: `Publicar ${pub[1]} de ${pub[2]} e liberar as próximas publicações deste ciclo (publicação ${pub[3]})` },
+              { letra: "c", texto: `Não publicar ${pub[1]}` },
+            ]
+          : [{ letra: "a", texto: pedido?.sim ?? "" }];
+        if (parada || pub)
+          return {
+            origem: "digitado",
+            motivo: null,
+            sem_registro: false,
+            abertura: { evento: "abertura", pergunta_id: id, ciclo: pedido?.ciclo ?? null, ponteiro: parada ? "conducao:pergunta-da-filha:d-1" : `publicacao:${pedido?.ciclo}`, carimbo: new Date(Date.now() + 1000).toISOString(), itens: [{ numero: 1, opcoes }] },
+            escolhas: [{ numero: 1, letra: parada ? "b" : "a" }],
+          };
         return {
           origem: "digitado",
           motivo: null,
           sem_registro: false,
-          abertura: { evento: "abertura", pergunta_id: id, ciclo: pedido?.ciclo ?? null, ponteiro: `autorizar-ciclo:${pedido?.fase ?? ""}`, itens: [{ numero: 1, opcoes: [{ letra: "a", texto: pedido?.sim ?? "" }] }] },
+          abertura: { evento: "abertura", pergunta_id: id, ciclo: pedido?.ciclo ?? null, ponteiro: `autorizar-ciclo:${pedido?.fase ?? ""}`, itens: [{ numero: 1, opcoes: [{ letra: "a", texto: pedido?.sim ?? "" }], recomendada: "a" }] },
           escolhas: [{ numero: 1, letra: "a" }],
         };
       },

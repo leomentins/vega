@@ -301,7 +301,9 @@ const CASOS = [
       assert.equal(r.status, 0, r.linhas.join("\n"));
       assert.deepEqual(r.saida.regeneradas, [{ caminho: GERADA, comando: "node gerar.mjs" }]);
       assert.equal(a.g("rev-parse", "HEAD~2"), head, "os dois commits da T2");
-      assert.equal(a.g("show", `HEAD~1:${GERADA}`), "gerado\nexport const t1 = 1;\nexport const t2 = 2;");
+      // A regeração parte de tudo o que está entrando na faixa (VEGA-38 T20), não só do commit em
+      // conflito: o primeiro já sai com o estado final da gerada.
+      assert.equal(a.g("show", `HEAD~1:${GERADA}`), "gerado\nexport const t1 = 1;\nexport const t2 = 3;");
       assert.equal(a.g("show", `HEAD:${GERADA}`), "gerado\nexport const t1 = 1;\nexport const t2 = 3;");
       assert.equal(a.g("status", "--porcelain"), "");
     },

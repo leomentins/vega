@@ -9,9 +9,11 @@
  *     `tiers.modelo_por_host` em `host-parity-baseline.json`, sem cópia);
  *   - `especies` (opcional): as espécies próprias, para conferir as coordenadas.
  *
- * Tier de partida (D-VEGA40-5, D-VEGA40-6):
- *   - maestra → `critico` (o topo da escala; a herdeira recebe o mesmo, nunca o modelo de quem passa);
- *   - condutora → `parecer`, `critico` quando a fase dela falhou na conferência (`faseFalhou`);
+ * Quem conduz (AC-VEGA38-18; D37a):
+ *   - maestra e condutora (e as herdeiras, e a de fechamento) → `critico` com esforço `low`, nunca o modelo
+ *     de quem cria; a condutora com a fase falhada na conferência (`faseFalhou`) sobe um degrau de esforço.
+ * Tier de partida de quem não conduz (D-VEGA40-5, D-VEGA40-6):
+ *   - etapa do planejamento → `parecer`, `critico` com `faseFalhou` (a etapa de tier `critico`);
  *   - executor, subagente e estágio de Workflow → `parecer`, `critico` com estrago `nao_volta` ou `do_medico`.
  * Tentativa (só do executor, que é quem tem tentativa de task): a 2ª sobe um degrau de esforço
  * no mesmo modelo; a 3ª sobe um tier com o esforço de partida do tier novo, e quem já está no
@@ -20,8 +22,8 @@
  * Codex): `modelo` sai nulo, e a 3ª tentativa sobe só o esforço, dois degraus, sem trocar de tier.
  *
  * Esforço de partida pelo tipo de trabalho (D-VEGA40-8): mecânico `low`; mecânico com brief longo
- * `medium`; execução de plano revisado `medium`; julgamento que ninguém revisa (maestra, plano,
- * revisor) `high`. O degrau anda na escada que o host oferece para aquele modelo (`effort` da
+ * `medium`; execução de plano revisado `medium`; julgamento que ninguém revisa (plano,
+ * revisor) `high`; maestra e condutora não passam pelo tipo de trabalho. O degrau anda na escada que o host oferece para aquele modelo (`effort` da
  * célula: lista = escada; texto = nível fixo; `null` = o host não oferece, e o esforço sai nulo
  * com a razão no motivo).
  */
@@ -42,13 +44,15 @@ export const ESFORCO_DO_TIPO = Object.freeze({
   julgamento: "high",
 });
 
-/** Os papéis que despacham ou são despachados. `estagio` é o estágio `agent()` de Workflow. */
-export const PAPEIS = Object.freeze(["maestra", "condutora", "executor", "subagente", "estagio"]);
+/** O esforço de partida de quem conduz (maestra e condutora), sem tipo de trabalho nem calibração. */
+export const ESFORCO_DA_CONDUCAO = "low";
 
-/** O tipo de trabalho de cada papel quando a classe da tarefa não diz outro. */
+/** Os papéis que despacham ou são despachados. `estagio` é o estágio `agent()` de Workflow; `etapa`, a etapa do planejamento. */
+export const PAPEIS = Object.freeze(["maestra", "condutora", "etapa", "executor", "subagente", "estagio"]);
+
+/** O tipo de trabalho de cada papel quando a classe da tarefa não diz outro (quem conduz não passa por ele). */
 const TIPO_DO_PAPEL = Object.freeze({
-  maestra: "julgamento",
-  condutora: "execucao_de_plano_revisado",
+  etapa: "execucao_de_plano_revisado",
   executor: "execucao_de_plano_revisado",
   subagente: "execucao_de_plano_revisado",
   estagio: "execucao_de_plano_revisado",
@@ -108,12 +112,12 @@ function lerCoordenadas(coordenadas, especies) {
 /**
  * Modelo e esforço de um despacho.
  * @param {object} p
- * @param {"maestra"|"condutora"|"executor"|"subagente"|"estagio"} p.papel
- * @param {Record<string,string>} [p.coordenadas] as quatro coordenadas escritas (`estrago: "nao_volta/publicacao"`); obrigatórias fora de maestra e condutora
+ * @param {"maestra"|"condutora"|"etapa"|"executor"|"subagente"|"estagio"} p.papel
+ * @param {Record<string,string>} [p.coordenadas] as quatro coordenadas escritas (`estrago: "nao_volta/publicacao"`); obrigatórias para executor, subagente e estágio
  * @param {number} [p.tentativa=1] a tentativa da task (só o executor sobe por ela)
  * @param {string} p.host o host que vai servir o despacho (`claude`, `codex`, `cursor`, `grok`)
  * @param {{ tipoPorClasse: Record<string,string>, escadaDoHost: (host: string) => object }} p.adaptador
- * @param {boolean} [p.faseFalhou=false] a fase da condutora falhou na conferência
+ * @param {boolean} [p.faseFalhou=false] a fase da condutora falhou na conferência (na etapa: o tier dela é `critico`)
  * @param {string} [p.tipo] tipo de trabalho declarado (ex.: revisor = `julgamento`), acima do da classe
  *
  * Calibração (VEGA-40 T16, D-VEGA40-8): o adaptador pode dar `calibracao({ classe, tier, modelo, host, escada })`
@@ -147,12 +151,13 @@ export function regraDoDespacho({ papel, coordenadas, tentativa = 1, host, adapt
 
   const motivos = [];
   let tier;
-  if (papel === "maestra") {
+  const conduz = papel === "maestra" || papel === "condutora";
+  if (conduz) {
     tier = "critico";
-    motivos.push("maestra nasce no topo da escala (D-VEGA40-6)");
-  } else if (papel === "condutora") {
+    motivos.push(`${papel} nasce no critico (AC-VEGA38-18)`);
+  } else if (papel === "etapa") {
     tier = faseFalhou ? "critico" : "parecer";
-    motivos.push(faseFalhou ? "condutora com a fase falhada na conferência sobe ao critico (D-VEGA40-6)" : "condutora nasce no parecer (D-VEGA40-6)");
+    motivos.push(`etapa do planejamento nasce no ${tier}`);
   } else if (daTask) {
     tier = daTask.noTopo ? "critico" : daTask.tier;
     motivos.push(daTask.noTopo ? `regra própria ${daTask.nome}: o gatilho dela põe a tentativa no critico` : `regra própria ${daTask.nome}: nasce no ${tier}`);
@@ -168,16 +173,25 @@ export function regraDoDespacho({ papel, coordenadas, tentativa = 1, host, adapt
   const tipoDaClasse = classe ? adaptador.tipoPorClasse?.[classe] : undefined;
   if (classe && tipo === undefined && tipoDaClasse === undefined) throw new Error(`regraDoDespacho: classe ${JSON.stringify(classe)} sem tipo de trabalho em tipoPorClasse do adaptador`);
   const tipoFinal = tipo ?? tipoDaClasse ?? TIPO_DO_PAPEL[papel];
-  if (!Object.hasOwn(ESFORCO_DO_TIPO, tipoFinal)) throw new Error(`regraDoDespacho: tipo de trabalho inexistente ${JSON.stringify(tipoFinal)} (da ${tipoDaClasse ? `classe ${classe}` : `papel ${papel}`})`);
+  if (!conduz && !Object.hasOwn(ESFORCO_DO_TIPO, tipoFinal)) throw new Error(`regraDoDespacho: tipo de trabalho inexistente ${JSON.stringify(tipoFinal)} (da ${tipoDaClasse ? `classe ${classe}` : `papel ${papel}`})`);
   const origemDoTipo = tipo ? "declarado" : tipoDaClasse ? `classe ${classe}` : `papel ${papel}`;
-  const semente = daTask ? daTask.esforco : ESFORCO_DO_TIPO[tipoFinal];
-  motivos.push(daTask ? `esforço de partida ${semente} da regra própria, sem a calibração da classe` : `tipo ${tipoFinal} (${origemDoTipo}): esforço de partida ${semente} (D-VEGA40-8)`);
+  const semente = conduz ? ESFORCO_DA_CONDUCAO : daTask ? daTask.esforco : ESFORCO_DO_TIPO[tipoFinal];
+  motivos.push(
+    conduz
+      ? `quem conduz parte do esforço ${semente}`
+      : daTask
+        ? `esforço de partida ${semente} da regra própria, sem a calibração da classe`
+        : `tipo ${tipoFinal} (${origemDoTipo}): esforço de partida ${semente} (D-VEGA40-8)`,
+  );
 
   const mapa = adaptador.escadaDoHost(host);
   const daConta = hostEscolheOModelo(mapa);
 
   let degraus = 0;
-  if (papel === "executor" && tentativa === 2 && !daTask?.noTopo) {
+  if (papel === "condutora" && faseFalhou) {
+    degraus = 1;
+    motivos.push("condutora com a fase falhada na conferência: um degrau de esforço no mesmo modelo (D37a)");
+  } else if (papel === "executor" && tentativa === 2 && !daTask?.noTopo) {
     degraus = 1;
     motivos.push("tentativa 2: um degrau de esforço no mesmo modelo");
   } else if (papel === "executor" && tentativa === 3) {
@@ -207,7 +221,7 @@ export function regraDoDespacho({ papel, coordenadas, tentativa = 1, host, adapt
     motivos.push(`o host ${host} não oferece esforço em ${nomeDoModelo}${celula.effort_fonte ? `: ${celula.effort_fonte}` : ""}`);
   } else {
     let nivelDePartida = semente;
-    if (!daTask && classe && tipo === undefined && typeof adaptador.calibracao === "function") {
+    if (!conduz && !daTask && classe && tipo === undefined && typeof adaptador.calibracao === "function") {
       const c = adaptador.calibracao({ classe, tier, modelo, host, escada, semente: nivelDePartida });
       // A regra é síncrona: calibração assíncrona seria descartada calada.
       if (c && typeof c.then === "function") throw new Error("regraDoDespacho: adaptador.calibracao devolveu promessa; a regra é síncrona (leia as linhas medidas antes)");
@@ -218,6 +232,8 @@ export function regraDoDespacho({ papel, coordenadas, tentativa = 1, host, adapt
       if (c?.pergunta) pergunta = c.pergunta;
     }
     const partida = indiceDePartida(escada, nivelDePartida);
+    // Escada sem o nível pedido: o par sai com outro esforço, e o motivo diz qual.
+    if (escada[partida] !== nivelDePartida) motivos.push(`o host ${host} não oferece ${nivelDePartida} em ${nomeDoModelo}: sai ${escada[partida]}`);
     const alvo = partida + degraus;
     esforco = escada[Math.min(alvo, escada.length - 1)];
     if (alvo > escada.length - 1) motivos.push(`no topo do esforço que o host ${host} oferece em ${nomeDoModelo}`);

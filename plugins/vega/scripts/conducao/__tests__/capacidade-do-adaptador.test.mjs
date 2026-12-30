@@ -14,7 +14,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { CAPACIDADE_PADRAO, ErroAdaptador, capacidadeDoProjeto, validar, validarCodigo } from "../adaptador.mjs";
-import { comTetoDoAdaptador } from "../conducao.mjs";
+import { comTetoDoAdaptador, decidirComCapacidade } from "../conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const BASE = Object.freeze({
@@ -155,5 +155,36 @@ describe("o proximo sem tetoPonte usa a medição do adaptador", () => {
         String(corpo),
       );
     }
+  });
+});
+
+describe("capacidade ilegível só segura abrir", () => {
+  const ilegivel = () => repoCom(MEDE, "throw new Error('slice ilegível');");
+  /** Regras de mentira: `resto` é o que há além de abrir; abre primeiro quando há vaga. */
+  const regras = (resto, chamadas = []) => (entrada) => {
+    chamadas.push(entrada.tetoPonte);
+    const vivas = entrada.filhas.filter((f) => f.estado !== "ARCHIVED" && f.vez !== "esperando").length;
+    return (entrada.tetoPonte ?? 16) > vivas ? { acao: "abrir" } : resto;
+  };
+
+  test("capacidade ilegível não segura juntar nem arquivar", () => {
+    const repo = ilegivel();
+    for (const acao of ["arquivar", "trazer", "conferir"]) assert.deepEqual(decidirComCapacidade(repo, { filhas: FILHAS }, regras({ acao })), { acao });
+  });
+
+  test("sem nada além de abrir, a leitura ilegível vira recusa", () => {
+    assert.throws(() => decidirComCapacidade(ilegivel(), { filhas: FILHAS }, regras({ acao: "esperar", motivo: "sem-vaga" })), (e) => e.codigo === "capacidade-ilegivel");
+  });
+
+  test("com filha em voo, espera e avisa que nada abre", () => {
+    const saida = decidirComCapacidade(ilegivel(), { filhas: FILHAS }, regras({ acao: "esperar", motivo: "filhas-em-voo" }));
+    assert.equal(saida.acao, "esperar");
+    assert.match(saida.avisoOperador[0], /nada abre/);
+  });
+
+  test("legível, decide uma vez com o teto medido", () => {
+    const chamadas = [];
+    decidirComCapacidade(repoCom(MEDE, "return { filhasNovas: 1 };"), { filhas: FILHAS }, regras({ acao: "arquivar" }, chamadas));
+    assert.deepEqual(chamadas, [3]);
   });
 });

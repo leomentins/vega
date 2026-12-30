@@ -166,10 +166,10 @@ test("sem adaptador de despacho, ou task sem coordenadas, o legado com aviso; o 
 
 // ── AC-VEGA40-3: nenhuma ação de criação com modelo nulo ─────────────────────
 
-test("a condutora nasce no intermediário e sobe ao topo quando a fase falhou", () => {
+test("a condutora nasce no topo em esforço baixo e sobe um degrau quando a fase falhou", () => {
   const fases = [["F1", [task("T1"), task("T2")]]];
   const limpa = ctxDe({ fases });
-  assert.deepEqual(par(parDaCondutora(limpa)), ["m-medio", "medium"]);
+  assert.deepEqual(par(parDaCondutora(limpa)), ["m-forte", "low"]);
   const falhada = ctxDe({ fases, estado: { falhas: [["T2", 1]] } });
   assert.equal(faseFalhou(falhada.plano, falhada.estado, "F1"), true);
   assert.deepEqual(par(parDaCondutora(falhada, { faseFalhou: true })), ["m-forte", "medium"]);
@@ -180,11 +180,11 @@ test("a condutora de fechamento do fechar-ciclo sai com o par da regra, nunca mo
   const a = regraFecharCiclo(ctx);
   assert.equal(a.acao, "fechar-ciclo");
   assert.equal(a.criar.acao, "criar-condutora");
-  assert.deepEqual(par(a.criar), ["m-medio", "medium"]);
+  assert.deepEqual(par(a.criar), ["m-forte", "low"]);
   assert.notEqual(a.criar.modelo, null);
 });
 
-test("a herdeira da passagem passa pela regra, no topo quando a fase dela falhou", () => {
+test("a herdeira da passagem passa pela regra, um degrau acima quando a fase dela falhou", () => {
   const fases = [["F1", [task("T1")]]];
   const passagem = {
     aberta: { tipo: "passagem", sha: "f".repeat(40), fase: "F1", epoca: 4, ramo: `ciclo-${CICLO}`, nota: "n" },
@@ -196,20 +196,20 @@ test("a herdeira da passagem passa pela regra, no topo quando a fase dela falhou
   const base = (estado) => ({ ...ctxDe({ fases, estado }), passagem, textoDaHerdeira: () => "texto" });
   const limpa = regraPassagem(base({}));
   assert.equal(limpa.acao, "criar-condutora");
-  assert.deepEqual(par(limpa), ["m-medio", "medium"]);
+  assert.deepEqual(par(limpa), ["m-forte", "low"]);
   const falhada = regraPassagem(base({ falhas: [["T1", 1]] }));
   assert.deepEqual(par(falhada), ["m-forte", "medium"]);
 });
 
 test("a herdeira da maestra nasce com o par da regra, nunca o modelo da sessão que passa", () => {
   const parDaMaestra = parDoDespacho({ despacho: DESPACHO }, { papel: "maestra" });
-  assert.deepEqual(par(parDaMaestra), ["m-forte", "high"]);
+  assert.deepEqual(par(parDaMaestra), ["m-forte", "low"]);
   const comum = {
     ciclo: CICLO,
     sessao: "session_maestra",
     linhagem: { depth: 0, limit: 10 },
     contexto: { usados: 900, max: 1000 },
-    criar: { tipo: "herdeira", fase: "F2", nome: "x", modelo: "m-medio", esforco: "medium", texto: "t", de: "session_condutora" },
+    criar: { tipo: "herdeira", fase: "F2", nome: "x", modelo: "m-forte", esforco: "low", texto: "t", de: "session_condutora" },
     nonce: "1".repeat(16),
     raiz: "r",
     perguntar: (o) => o,
@@ -218,12 +218,17 @@ test("a herdeira da maestra nasce com o par da regra, nunca o modelo da sessão 
   };
   const passa = decidirMaestra(comum);
   assert.equal(passa.acao, "passar-maestra");
-  assert.deepEqual(par(passa), ["m-forte", "high"]);
+  assert.deepEqual(par(passa), ["m-forte", "low"]);
   assert.doesNotMatch(passa.depois, /model = o session_context/);
   // Abaixo do corte, a condutora pedida leva o par que viajou no pedido.
   const cria = decidirMaestra({ ...comum, contexto: { usados: 10, max: 1000 } });
   assert.equal(cria.acao, "criar-condutora");
-  assert.deepEqual(par(cria), ["m-medio", "medium"]);
+  assert.deepEqual(par(cria), ["m-forte", "low"]);
+});
+
+test("quem carimba não conduz: o par da etapa, nunca o esforço baixo da condutora", () => {
+  const ctx = ctxDe({ fases: [["F1", [task("T1")]]] });
+  assert.deepEqual(par(parDaCondutora(ctx, { papel: "etapa" })), ["m-medio", "medium"]);
 });
 
 // ── a regra própria da task (`regraDaTask` do adaptador) ─────────────────────
