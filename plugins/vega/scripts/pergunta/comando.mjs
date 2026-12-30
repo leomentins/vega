@@ -34,7 +34,8 @@
  *   recusa `conteudo-diferente`, e o número de decisão que outra pergunta do mesmo ciclo (fora de
  *   ciclo, da mesma sessão) já usou recusa `numero-ja-usado`, as duas citando o id existente, salvo
  *   com `supersedes` (`--supersedes <p-id>`), que tem de existir no registro. A abertura grava
- *   `conteudo` e `supersedes`; a reabertura igual de pergunta gravada na v1 mantém o id dela.
+ *   `conteudo` e `supersedes`; os nomes do que some do banco são conteúdo (`nomesDoQueSome`), e a
+ *   pergunta que os mostra não aceita `id` dado (`id-dado-com-nomes`); a reabertura igual de pergunta gravada na v1 mantém o id dela.
  *   Desde a v3 do esquema (VEGA-39 T4) cada item leva as quatro coordenadas: sem elas, recusa
  *   `pergunta fora da forma`; as espécies próprias do projeto vêm de `pecas.especies` (opcional).
  * - `responder` — `--pergunta <id> --literal <texto>`; exige o literal do operador, interpreta-o
@@ -87,7 +88,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { conferirPor, conteudoDaPergunta, criarPergunta, ESQUEMA_VERSAO, ESQUEMAS_ACEITOS, estadoComLigacoes, idDaPergunta, ligacoesDasPerguntas, MANDATOS, mandatoDoPapel, mesmoEscopo, numerosDoItem } from "./forma.mjs";
+import { conferirPor, conteudoDaPergunta, criarPergunta, nomesDoQueSome, ESQUEMA_VERSAO, ESQUEMAS_ACEITOS, estadoComLigacoes, idDaPergunta, ligacoesDasPerguntas, MANDATOS, mandatoDoPapel, mesmoEscopo, numerosDoItem } from "./forma.mjs";
 import { ehAdocaoSemRecomendada, PONTEIRO_DO_AUTORIZAR, SESSAO_DO_CONSENTIMENTO } from "../conducao/consentimento.mjs";
 import { carregar as carregarDestinatarios } from "./destinatarios.mjs";
 import { eventosDoTextoDoListEvents, hostProva, origemEfetiva as origemDaProva, SESSAO_DE_NUVEM, ultimaMensagemDoOperador } from "./prova.mjs";
@@ -456,9 +457,15 @@ function mesmoConteudoDaV1(gravada, p) {
   const itens = p.itens.map((it, i) => {
     const g = gravada.itens[i] ?? {};
     const titulo = typeof g.titulo === "string" && g.titulo ? g.titulo : p.itens.length === 1 && typeof gravada.titulo === "string" && gravada.titulo ? gravada.titulo : it.titulo;
-    return { titulo, opcoes: Array.isArray(g.opcoes) ? g.opcoes : [] };
+    return { titulo, contexto: g.contexto, opcoes: Array.isArray(g.opcoes) ? g.opcoes : [] };
   });
   return conteudoDaPergunta(itens) === p.conteudo;
+}
+
+/** A abertura gravada mostra outra lista do que some do banco? Com paciente, o texto não foi gravado e não se compara. */
+function outraLista(gravada, p) {
+  if (gravada.has_patient_data === true) return false;
+  return JSON.stringify(nomesDoQueSome(gravada.itens ?? [])) !== JSON.stringify(nomesDoQueSome(p.itens));
 }
 
 /** Recusa da reabertura calada (D-VEGA19-56): o código vem primeiro, o id existente citado. */
@@ -479,12 +486,14 @@ function recusaDeReabertura(codigo, existente, detalhe) {
  */
 /**
  * A abertura gravada e a mesma pergunta que se abre agora: o mesmo conteudo, os mesmos numeros, o
- * mesmo ponteiro, a mesma marca de paciente e o mesmo destinatario (papel e mandato).
+ * mesmo ponteiro, a mesma marca de paciente, o mesmo destinatario (papel e mandato) e a mesma lista do
+ * que some do banco (a gravada antes de os nomes entrarem no hash tem o hash da que nao mostra nenhum).
  */
 function mesmaAbertura(a, p) {
   return (
     typeof p.conteudo === "string" &&
     a.conteudo === p.conteudo &&
+    !outraLista(a, p) &&
     numerosDoItem(a.item).join(",") === p.itens.map((it) => it.numero).join(",") &&
     (a.ponteiro ?? null) === (p.ponteiro ?? null) &&
     a.has_patient_data === p.has_patient_data &&
@@ -507,11 +516,21 @@ async function conferirReabertura(registro, args) {
 async function conferirReaberturaNoRegistro(registro, { p, bruta, sessao, ciclo, supersedes: pedido, opcoes }) {
   const aqui = { sessao, ciclo };
   let supersedes = pedido;
+  // A gravada antes de os nomes entrarem no conteúdo, com a mesma lista, mantém o id e a resposta.
+  if (bruta.id == null && nomesDoQueSome(p.itens).length > 0) {
+    const id = idDaPergunta({ sessao, numero: p.numero, assunto: p.assunto, tentativa: bruta.tentativa ?? null, conteudo: conteudoDaPergunta(p.itens, { comNomes: false }), versao: p.versao });
+    if (supersedes === null || supersedes === id) {
+      const { eventos } = await registro.ler({ pergunta_id: id });
+      const antiga = eventos.find((e) => e.pergunta_id === id && e.evento === "abertura");
+      if (antiga && !outraLista(antiga, p) && (supersedes === null || !situacaoDosItens(eventos, id).fechada)) return { pergunta: criarPergunta({ ...bruta, id }, opcoes), existente: antiga };
+    }
+  }
   if (supersedes !== null && supersedes === p.id) {
     // T44 (D-VEGA20-27 item 3): o mesmo conteudo da o mesmo id; superar a si mesma e reabrir a mesma
     // pergunta, que so vale enquanto ela esta aberta (sem resposta). Respondida, a recusa de antes.
     const l = await registro.ler({ pergunta_id: p.id });
-    const aberta = l.eventos.some((e) => e.pergunta_id === p.id && e.evento === "abertura") && !situacaoDosItens(l.eventos, p.id).fechada;
+    const daMesma = l.eventos.find((e) => e.pergunta_id === p.id && e.evento === "abertura");
+    const aberta = Boolean(daMesma) && !outraLista(daMesma, p) && !situacaoDosItens(l.eventos, p.id).fechada;
     if (!aberta) {
       // VEGA-39 T19 (defeito (b) do ATRM-60): a reabertura de conteúdo idêntico de pergunta já
       // respondida ganha id próprio, com a superada na conta (`idDaPergunta`), sem mudar o assunto.
@@ -810,6 +829,11 @@ export async function abrir(entrada, { registro, destinatarios = carregarDestina
   } catch (e) {
     throw new ErroComando(`pergunta fora da forma: ${e.message}`);
   }
+  // O id derivado leva os nomes do que some do banco; o dado à mão podia cair numa abertura com outra
+  // lista (inclusive com o registro fora do ar, sem conferência), e o sim valeria pelos nomes dela.
+  const idDado = bruta.id != null;
+  if (idDado && (nomesDoQueSome(p.itens).length > 0 || p.ponteiro?.startsWith(PONTEIRO_DO_AUTORIZAR)))
+    throw new ErroComando("abrir: id-dado-com-nomes: na pergunta que autoriza o ciclo ou mostra o que some do banco, o id sai do conteudo; abra sem o campo id");
   // A pergunta da condução (`autorizar-ciclo:` ou `conducao:`) só se confere no ciclo dela: sem ciclo
   // resolvido, recusa aqui, na abertura, e não depois da resposta, no verbo que a lê.
   if (ciclo === null && ponteiroDeCiclo(p))
@@ -834,6 +858,13 @@ export async function abrir(entrada, { registro, destinatarios = carregarDestina
   // A reabertura da mesma pergunta mantém o carimbo gravado (T44, D-VEGA20-27 item 3) e não cita a
   // si mesma como superada: o `aberta_em` que o pareador mede não anda.
   const existente = reaberta.existente?.pergunta_id === p.id ? reaberta.existente : null;
+  let gravada = existente;
+  if (!gravada && idDado) {
+    const l = await registro.ler({ pergunta_id: p.id });
+    gravada = l.eventos.find((e) => e.pergunta_id === p.id && e.evento === "abertura") ?? null;
+    if (!gravada && l.sem_registro) throw new ErroComando("abrir: id-dado-sem-registro: com o registro fora do ar nao se sabe o que a abertura desse id mostrou; abra sem o campo id");
+  }
+  if (gravada && outraLista(gravada, p)) throw recusaDeReabertura("conteudo-diferente", p.id, "a abertura gravada mostra outra lista do que some do banco");
   const aberta_em = existente?.carimbo ?? carimbo ?? null;
   const ev = eventoDeAbertura(p, { sessao, ciclo, ...(aberta_em ? { carimbo: aberta_em } : {}), achado, supersedes: supersedes === p.id ? (existente?.supersedes ?? null) : supersedes });
   // O bloco se renderiza ANTES de gravar: chave fora da forma recusa sem deixar abertura sem bloco.

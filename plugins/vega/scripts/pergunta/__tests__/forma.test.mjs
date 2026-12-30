@@ -5,6 +5,7 @@
  */
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { DESTINATARIOS_PADRAO, ESQUEMA_VERSAO, ErroForma, conferirPor, conteudoDaPergunta, criarPergunta, estadoComLigacoes, idDaPergunta, ligacoesDasPerguntas, mandatoDoPapel, numerosDoItem, validar } from "../forma.mjs";
 import { COORDENADAS_DE_TESTE } from "./dubles.mjs";
 import { DESTINATARIOS, ErroPergunta, decisaoDe, formaDe, perguntar } from "../../conducao/pergunta.mjs";
@@ -285,6 +286,23 @@ describe("forma — o conteúdo no id e as ligações (T45, D-VEGA19-56)", () =>
     const outroContexto = base();
     outroContexto.itens[0].contexto = "outro contexto";
     assert.equal(criarPergunta(outroContexto).id, a.id, "contexto fica fora do conteúdo");
+  });
+
+  test("o nome do que some do banco entra no conteúdo; a redação em volta, não", () => {
+    const com = (contexto) => {
+      const p = base();
+      p.itens[0].contexto = contexto;
+      return criarPergunta(p).id;
+    };
+    const lista = com("Some do banco — F1: `drop table public.a`, `rename column public.t.b`");
+    assert.notEqual(lista, com("Some do banco — F1: `drop table public.a`"), "outra lista, outro id");
+    assert.notEqual(com("`drop table public.a`"), com('`drop table public."A"`'), "caixa e aspas mudam o objeto");
+    assert.equal(lista, com("Saem `rename column public.t.b` e `drop table public.a`, na `F1`."), "ordem e redação não");
+    assert.equal(com("`drop table public.a` <!-- `drop table public.b` -->"), com("`drop table public.a`"), "comentário não se vê");
+    assert.equal(com("`dr\0op table public.a`"), com("`drop table public.a`"), "o NUL some na gravação");
+    // Sem nome, o id é o de sempre (valor congelado do esquema de antes).
+    assert.equal(com("leia `git worktree list` antes"), criarPergunta(base()).id);
+    assert.equal(conteudoDaPergunta([{ titulo: "T", opcoes: [{ texto: "x" }] }]), createHash("sha256").update('[["t",["x"]]]').digest("hex").slice(0, 16));
   });
 
   test("id antigo intacto: a v1 calcula o id de antes, sem o conteúdo", () => {

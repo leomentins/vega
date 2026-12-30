@@ -388,9 +388,11 @@ export function namesQuestionFields(pending = []) {
 
 /**
  * O que a pergunta mostra de `nome`: ele entre crases, no título, no contexto ou no texto da opção
- * que autoriza (`sim`). Comentário HTML não aparece na tela e não conta.
+ * que autoriza (`sim`). Comentário HTML não aparece na tela e não conta. Nome com crase dentro não se
+ * delimita: nunca conta como mostrado.
  */
 export function nameIsShown(abertura, sim, nome) {
+  if (String(nome).includes("`")) return false;
   const visible = (abertura?.itens ?? []).flatMap((it) => [it?.titulo, it?.contexto, ...(it?.opcoes ?? []).map((o) => (String(o?.texto ?? "").trim() === sim ? o.texto : null))]);
   return visible.some((t) => typeof t === "string" && t.replace(/<!--[\s\S]*?(?:-->|$)/g, " ").includes(`\`${nome}\``));
 }

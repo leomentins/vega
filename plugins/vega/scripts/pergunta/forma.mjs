@@ -15,7 +15,8 @@
  *   sessão, número, assunto, tentativa e `conteudo`; na v1, sem o conteúdo. O
  *   mesmo estado dá o mesmo id (abrir é idempotente); id já gravado não muda.
  * - `conteudo` — o hash do conteúdo (`conteudoDaPergunta`: título e texto das
- *   opções de cada item, normalizados), sempre derivado; vai a
+ *   opções de cada item, normalizados, e os nomes do que some do banco que a
+ *   pergunta mostra), sempre derivado; vai a
  *   `detalhe.conteudo` (D-VEGA19-56, T45). Só hex, nunca texto: segue na
  *   pergunta com paciente.
  * - `numero` — o número da primeira decisão (o da sessão ou do ciclo); os
@@ -197,15 +198,35 @@ function normalizado(t) {
   return String(t ?? "").normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
+/** `drop table public.x`: as operações de `KINDS` (`destructive-objects.mjs`), que o gate lê pelo nome. */
+const NOME_DO_QUE_SOME = /^\s*(?:drop|rename|retype|delete-rows)\s+\S+\s+\S/;
+
+/**
+ * Os nomes do que some do banco que a pergunta mostra, sem repetição e em ordem. Todo trecho entre
+ * duas crases conta, e comentário HTML não: tem de caber aqui tudo o que o `nameIsShown`
+ * (`conducao/ler-plano.mjs`) aceita como mostrado. Caixa e aspas ficam: mudam o objeto. O NUL sai,
+ * como na gravação.
+ */
+export function nomesDoQueSome(itens) {
+  const textos = itens.flatMap((it) => [it?.titulo, it?.contexto, ...(Array.isArray(it?.opcoes) ? it.opcoes : []).map((o) => o?.texto)]);
+  const trechos = textos.flatMap((t) => String(t ?? "").replace(/\0/g, "").replace(/<!--[\s\S]*?(?:-->|$)/g, " ").split("`").slice(1, -1));
+  return [...new Set(trechos.filter((t) => NOME_DO_QUE_SOME.test(t)).map((t) => t.trim()))].sort();
+}
+
 /**
  * O hash do conteúdo da pergunta (D-VEGA19-56): 16 hex do `sha256` do título e
  * do texto das opções de cada item, normalizados (`normalizado`). Contexto,
  * recomendação e pró/contra ficam fora: a pergunta é a mesma enquanto o que se
- * escolhe é o mesmo.
+ * escolhe é o mesmo. Do contexto entram só os nomes do que some do banco
+ * (`nomesDoQueSome`), porque o sim os autoriza: outra lista é outra pergunta.
+ * Sem nomes, a conta é a de antes (id já gravado não muda); `comNomes: false` dá a conta de antes
+ * também na que os tem, para achar a gravada antes desta regra.
  */
-export function conteudoDaPergunta(itens) {
+export function conteudoDaPergunta(itens, { comNomes = true } = {}) {
   if (!Array.isArray(itens) || itens.length === 0) throw new ErroForma("itens: esperada lista com ao menos uma decisão");
   const base = itens.map((it) => [normalizado(it?.titulo), (Array.isArray(it?.opcoes) ? it.opcoes : []).map((o) => normalizado(o?.texto))]);
+  const nomes = comNomes ? nomesDoQueSome(itens) : [];
+  if (nomes.length) base.push({ some: nomes });
   return createHash("sha256").update(JSON.stringify(base)).digest("hex").slice(0, 16);
 }
 
