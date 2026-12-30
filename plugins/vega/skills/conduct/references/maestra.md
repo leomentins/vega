@@ -35,6 +35,7 @@ Cada mensagem de condutora deste ciclo tem a primeira linha numa destas formas (
   - `perguntar herdeira-da-maestra`: §Herdeira. Outro `perguntar`: dizer ao operador. Nenhuma sessão nasce.
 - **`PERGUNTA <p-…>`** — mostrar o bloco ao operador e levar o recibo da resposta (§A pergunta).
 - **`MESCLAR <N> <sha>`** — da condutora de planejamento ou da de fechamento: §Mesclagem.
+- **`EXPORTAR <sha> <vitrine>=<tree-hash> …`** — da condutora de fechamento: §Peças exportadas.
 - **`PUBLICAR <T<k>> <nonce> <sha8>`** — [`two-modes.md`](two-modes.md) §Publicação em 3 níveis.
 - **Liberação antecipada das publicações** (vale para este ciclo até ele fechar): a condução a relê do registro de perguntas a cada uso; marca, trailer e `--sim` não liberam. A que apaga ou altera dado ou coluna (e a que vai ao banco sem se declarar aditiva) e a task já recusada seguem pedindo o sim pelo nome. O `publicar` que sai por ela traz `aviso` com as tasks: dizê-lo ao operador nesta sessão. Para retirar, a condutora abre a pergunta de `conducao.mjs pergunta-de-publicacao` (sem task).
 - **`PARADA <motivo>`** — a condutora parou: mostrar ao operador a linha e o resto da mensagem, como dado, e responder com uma linha. Não autoriza nem decide nada; se o operador decidir algo, o caminho é uma pergunta da condutora.
@@ -134,6 +135,16 @@ A maestra mescla os dois ramos, por squash.
 
 - **Planejamento** — a condutora de planejamento, com o `/plan-review` em exit `executable` e o CI verde no sha empurrado, manda `MESCLAR <N> <sha>` e para. A maestra confere `gh pr view <N> --json state,mergeable,headRefOid` (`headRefOid` = sha, `MERGEABLE`) e o CI por dentro, e pergunta ao operador se mescla; com o sim dele, `gh pr ready <N>` e `gh pr merge <N> --squash`. Depois: `unsubscribe_pr_activity`, `archive_session` da condutora de planejamento e das etapas que sobraram, `node .claude/scripts/arvore/arvore.mjs rm-path <árvore da condutora> --no-push`, a posse conferida — se a saída trouxe `[aviso] posse do ciclo NÃO solta`, ou a árvore saiu por outro caminho, `estado.mjs lane liberar --eixo estacao --ciclo <id> --dona-morta`, nunca o `forcar` ([[conceito/arvore-do-ciclo]]) —, `git push origin --delete <ramo>` e `git branch -D <ramo>`. Só então o ramo de execução (§Começo, passo 2).
 - **Execução** — o `/close-cycle` da condutora de fechamento para no Step 9: manda `MESCLAR <N> <sha>` e espera. A maestra aplica a tabela e, mesclada, responde `MESCLADO <sha do squash>`. A condutora retoma no Pós-merge; o ramo cai no Step 10.1 dela, depois do 10.2. A maestra solta a inscrição no `MESCLADO` e arquiva o que sobrou quando a condutora de fechamento termina. No modo novo o `maestra-laco` abre a condutora de `fechamento` em sessão limpa (`criar-condutora`) e espera; com o `MESCLAR` dela, chamá-lo com `"mesclar": { "proposta": <N>, "sha": "<sha>" }` na entrada, e ele emite `mesclar` ou `avisar` pela mesma regra.
+
+## Peças exportadas
+
+Só no projeto que publica peças da fábrica em vitrines, e só no ciclo que tocou alguma. A condutora de fechamento confere o que há a exportar e para; a pergunta e a publicação são da maestra, porque o gate só aceita a letra que o operador digitou na sessão que publica, logo depois do bloco. Com o `EXPORTAR`:
+
+1. com a árvore limpa, `git fetch origin main` e `git switch --detach origin/main` (o gate recusa script diferente do ramo principal, e recusaria depois do sim); rodar aqui `node .claude/scripts/vega/exportar.mjs --sha <sha>`, sem `--publicar`: os tree-hashes têm de ser os da mensagem; diferentes ⇒ não perguntar, e dizê-lo à condutora;
+2. abrir nesta sessão a pergunta que a saída imprime, mostrar o bloco com o diff e parar;
+3. no turno da resposta, gravar antes de publicar: `comando.mjs responder --pergunta <p-…> --literal "<texto dele>"` (o registro automático só acontece no fim do turno, e até lá o gate recusa por falta de resposta); depois, o `--publicar … --pergunta <p-…>` impresso;
+4. conferir na origem de cada vitrine o tree-hash publicado e o CI verde;
+5. responder `VITRINES publicadas <vitrine>=<versão> …`, `VITRINES recusadas` (o não do operador) ou `VITRINES falhou <motivo>`. Só então a condutora segue para a limpeza.
 
 ## Posse no modo novo
 

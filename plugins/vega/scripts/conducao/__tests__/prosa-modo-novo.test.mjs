@@ -60,6 +60,19 @@ test("a regra da mescla mora em um lugar e os outros apontam", () => {
     assert.match(ler(a), /maestra\.md`? §Mesclagem/, nome(a));
 });
 
+test("em ciclo conduzido a exportação se pergunta e se publica na maestra", () => {
+  const maestra = ler(path.join(CONDUCAO, "references", "maestra.md"));
+  const secao = /^## Peças exportadas\n([\s\S]*?)^## /m.exec(maestra)?.[1] ?? "";
+  // A resposta entra no registro antes do `--publicar`, no mesmo turno.
+  assert.match(secao, /comando\.mjs responder[\s\S]*--publicar/);
+  assert.match(maestra, /`EXPORTAR <sha> /);
+  assert.match(ler(path.join(CONDUCAO, "references", "condutora.md")), /`EXPORTAR`/);
+  for (const a of DO_PROJETO.filter((p) => p.includes("close-cycle"))) {
+    assert.match(ler(a), /`maestra\.md` §Peças exportadas/);
+    assert.match(ler(a), /não abrir a pergunta aqui/);
+  }
+});
+
 test("todo verbo citado existe no script", () => {
   const fonte = ler(path.join(PLUGIN, "scripts", "conducao", "conducao.mjs"));
   const citados = new Map();

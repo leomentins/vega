@@ -27,7 +27,7 @@ O que vai à maestra por `send_message`, pela primeira linha:
 - **`PERGUNTA <p-…>`** — pergunta registrada ao operador (§A pergunta).
 - **`PARADA <motivo>`** — só quando a condutora parou e não segue sozinha: recusa de verbo, passo que sai ≠ 0.
 - **`AVISO <assunto>`** — a condutora seguiu e não há o que fazer: o `avisoOperador` ou o `aviso` de uma ação que andou. O `avisar` que a deixou esperando é `PARADA`; na dúvida, também.
-- **`ENTREGA`** (modo novo), **`PASSAR`** e **`PUBLICAR`** (modo antigo) e **`MESCLAR`**, e no modo novo **`SIM-DO-CICLO`** e **`ENCERRADA`** — a linha que a ação, ou o rito do planejamento e do fechamento, manda.
+- **`ENTREGA`** (modo novo), **`PASSAR`** e **`PUBLICAR`** (modo antigo), **`MESCLAR`** e **`EXPORTAR`** (peças exportadas, no fechamento), e no modo novo **`SIM-DO-CICLO`** e **`ENCERRADA`** — a linha que a ação, ou o rito do planejamento e do fechamento, manda.
 
 ## A pergunta
 
