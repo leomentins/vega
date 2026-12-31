@@ -17,7 +17,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,10 +25,11 @@ import { modoDoCiclo, validar } from "../adaptador.mjs";
 import { maestra, ramoDoCiclo } from "../conducao.mjs";
 import { pedidoDaEtapa } from "../etapa.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
+import { doMolde } from "./molde.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(AQUI, "fixtures", "projeto-de-teste");
-const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
 const CICLO = "TESTE-7-reorganiza";
 const RAMO = `conducao/${CICLO}`;
 const CAMINHO = `.agents/ciclo/teste/${CICLO}/canonico.md`;
@@ -106,21 +107,29 @@ function escreverEm(dir, arquivos) {
 function ambiente(t, { decl = COM_O_MODO, tasks = PADRAO, antes = null, noRamoDaConducao = (decl.semRamo ?? []).length > 0, niveis = 2 } = {}) {
   const raiz = pastaTemporaria("conducao-sem-ramo-");
   t.after(() => rmSync(raiz, { recursive: true, force: true }));
+  const montar = (pasta) => {
+    const origin = path.join(pasta, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+    const dir = path.join(pasta, "condutora");
+    mkdirSync(dir);
+    const g = gitEm(dir);
+    g("init", "-q", "-b", "main");
+    configurar(g);
+    g("remote", "add", "origin", origin);
+    escreverEm(dir, { "README.md": "fixture\n", [CAMINHO]: canonico(tasks), ".altair/adaptador.json": `${JSON.stringify(decl, null, 2)}\n` });
+    g("add", "-A");
+    g("commit", "-q", "-m", "plano");
+    g("commit", "-q", "--allow-empty", "-m", `Conducao: ciclo niveis ${niveis}`, "-m", `Conducao-Niveis: ${niveis}`);
+    if (antes) antes(g, dir);
+    g("push", "-q", "origin", "main");
+    if (noRamoDaConducao) g("switch", "-q", "--no-track", "-c", RAMO);
+  };
+  // `antes` é uma função do caso: não entra na chave do molde.
+  if (antes) montar(raiz);
+  else doMolde(raiz, [decl, tasks, noRamoDaConducao, niveis], montar);
   const origin = path.join(raiz, "origin.git");
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
   const dir = path.join(raiz, "condutora");
-  mkdirSync(dir);
   const g = gitEm(dir);
-  g("init", "-q", "-b", "main");
-  configurar(g);
-  g("remote", "add", "origin", origin);
-  escreverEm(dir, { "README.md": "fixture\n", [CAMINHO]: canonico(tasks), ".altair/adaptador.json": `${JSON.stringify(decl, null, 2)}\n` });
-  g("add", "-A");
-  g("commit", "-q", "-m", "plano");
-  g("commit", "-q", "--allow-empty", "-m", `Conducao: ciclo niveis ${niveis}`, "-m", `Conducao-Niveis: ${niveis}`);
-  if (antes) antes(g, dir);
-  g("push", "-q", "origin", "main");
-  if (noRamoDaConducao) g("switch", "-q", "--no-track", "-c", RAMO);
   const clone = (nome) => {
     const d = path.join(raiz, nome);
     execFileSync("git", ["clone", "-q", origin, d]);
@@ -129,7 +138,7 @@ function ambiente(t, { decl = COM_O_MODO, tasks = PADRAO, antes = null, noRamoDa
     return { d, c };
   };
   const cli = (...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    const r = rodar([...args, "--repo", dir, "--ciclo", CICLO], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     const linhas = r.stdout.split("\n").filter(Boolean);
     return { status: r.status, stderr: r.stderr, saida: linhas.length === 1 ? JSON.parse(linhas[0]) : null, linhas };
   };
@@ -181,7 +190,7 @@ test("sem nenhum ciclo-<id>: com o modo o ramo do ciclo é o local da condução
 
 test("proximo na árvore do ramo da condução, sem --repo: acha a árvore por ele e emite a primeira ação", (t) => {
   const a = ambiente(t);
-  const r = spawnSync(process.execPath, [SCRIPT, "proximo", "--ciclo", CICLO], { cwd: a.dir, encoding: "utf8" });
+  const r = rodar(["proximo", "--ciclo", CICLO], { cwd: a.dir });
   assert.equal(r.status, 0, r.stderr);
   const p = JSON.parse(r.stdout.trim().split("\n").at(-1));
   assert.equal(p.acao, "perguntar");
@@ -417,7 +426,7 @@ test("as marcas do ciclo sem ramo levam o id do ciclo, e outro ciclo no mesmo ma
   assert.deepEqual(lerMarcas(a.dir, "HEAD", "OUTRO-2").filter((m) => m.tipo === "conferida" || m.tipo === "autorizada"), []);
   // Um ciclo com ramo nascido deste main: a T1 dele não sai feita pela marca do outro.
   a.g("switch", "-q", "-c", "ciclo-OUTRO-2");
-  const r = spawnSync(process.execPath, [SCRIPT, "proximo", "--repo", a.dir, "--ciclo", "OUTRO-2"], { encoding: "utf8" });
+  const r = rodar(["proximo", "--repo", a.dir, "--ciclo", "OUTRO-2"]);
   assert.doesNotMatch(r.stdout, /"acao":"reconhecer-feita"/);
 });
 
@@ -501,13 +510,13 @@ test("o principal aberto no clone principal: a maestra de uma worktree cria o ra
   assert.equal(a.g("rev-parse", `refs/heads/${RAMO}`), a.noOrigin("refs/heads/main"), "o ramo da condução nasce na ponta do main do origin");
   // A primeira condutora abre o ramo na árvore dela; proximo sem --repo, de lá, acha a árvore (o main no clone não conta).
   gc("switch", "-q", RAMO);
-  const p = spawnSync(process.execPath, [SCRIPT, "proximo", "--ciclo", CICLO], { cwd: arvore, encoding: "utf8" });
+  const p = rodar(["proximo", "--ciclo", CICLO], { cwd: arvore });
   assert.equal(p.status, 0, p.stderr);
   assert.equal(JSON.parse(p.stdout.trim().split("\n").at(-1)).motivo, "autorizar-ciclo");
   // Uma escrita da condutora (em 3 níveis a autorização pede a maestra; o caminho ao main é o mesmo
   // `levarAoPrincipal` de toda marca, pelo empurrar-copia).
   gc("commit", "-q", "--allow-empty", "-m", "nota da condutora");
-  const s = spawnSync(process.execPath, [SCRIPT, "empurrar-copia", "--repo", arvore, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const s = rodar(["empurrar-copia", "--repo", arvore, "--ciclo", CICLO], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   assert.equal(s.status, 0, s.stderr);
   const saida = JSON.parse(s.stdout.trim().split("\n").at(-1));
   assert.equal(saida.principal.levado, true, JSON.stringify(saida));

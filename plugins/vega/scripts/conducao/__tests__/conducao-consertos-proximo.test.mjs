@@ -14,16 +14,15 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { executaveisDaVerificacao } from "../conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
+import { doMolde } from "./molde.mjs";
 
-const AQUI = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
 const CICLO = "TESTE-1-conducao";
 const CAMINHO = `.agents/ciclo/teste/${CICLO}/canonico.md`;
 const RULING = `${CICLO}-F1/D-TESTE1-7 — re-plano de T3: depende da T1`;
@@ -82,22 +81,26 @@ const PADRAO = ({ t4 = "faz" } = {}) =>
 function novoRepo(t, texto = PADRAO()) {
   const raiz = pastaTemporaria("conducao-consertos-");
   t.after(() => rmSync(raiz, { recursive: true, force: true }));
-  const origin = path.join(raiz, "origin.git");
-  execFileSync("git", ["init", "-q", "--bare", origin]);
+  doMolde(raiz, texto, (pasta) => {
+    const origin = path.join(pasta, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", origin]);
+    const dir = path.join(pasta, "maestra");
+    mkdirSync(dir);
+    const g = (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    g("init", "-q", "-b", "ciclo-teste");
+    for (const [k, v] of [["core.hooksPath", "/dev/null"], ["user.name", "teste"], ["user.email", "teste@example.invalid"], ["commit.gpgsign", "false"]])
+      g("config", k, v);
+    g("remote", "add", "origin", origin);
+    // Sem marca o ciclo roda em 3 níveis: estes testes exercitam o caminho de 2, declarado antes do plano.
+    g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo niveis 2", "-m", "Conducao-Niveis: 2");
+    mkdirSync(path.join(dir, path.dirname(CAMINHO)), { recursive: true });
+    writeFileSync(path.join(dir, CAMINHO), texto);
+    writeFileSync(path.join(dir, "README.md"), "fixture\n");
+    g("add", "-A");
+    g("commit", "-q", "-m", "plano");
+  });
   const dir = path.join(raiz, "maestra");
-  mkdirSync(dir);
   const g = (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  g("init", "-q", "-b", "ciclo-teste");
-  for (const [k, v] of [["core.hooksPath", "/dev/null"], ["user.name", "teste"], ["user.email", "teste@example.invalid"], ["commit.gpgsign", "false"]])
-    g("config", k, v);
-  g("remote", "add", "origin", origin);
-  // Sem marca o ciclo roda em 3 níveis: estes testes exercitam o caminho de 2, declarado antes do plano.
-  g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo niveis 2", "-m", "Conducao-Niveis: 2");
-  mkdirSync(path.join(dir, path.dirname(CAMINHO)), { recursive: true });
-  writeFileSync(path.join(dir, CAMINHO), texto);
-  writeFileSync(path.join(dir, "README.md"), "fixture\n");
-  g("add", "-A");
-  g("commit", "-q", "-m", "plano");
   const vazio = (...linhas) => g("commit", "-q", "--allow-empty", ...linhas.flatMap((l) => ["-m", l]));
   const blob = () => g("rev-parse", `HEAD:${CAMINHO}`);
   const autorizar = (fase) => {
@@ -112,7 +115,7 @@ function novoRepo(t, texto = PADRAO()) {
     return g("rev-parse", "HEAD");
   };
   const conferida = (id, nonceX = `n-${id}`) => vazio(`Conducao: ${id} conferida`, `Conducao-Task: ${id}\nConducao-Nonce: ${nonceX}`);
-  const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8" });
+  const cli = (...args) => rodar([...args, "--repo", dir, "--ciclo", CICLO]);
   const proximo = (entrada) => {
     const r = cli("proximo", ...(entrada ? ["--entrada", JSON.stringify(entrada)] : []));
     assert.equal(r.status, 0, r.stderr);

@@ -200,7 +200,7 @@
               "pattern": "^[A-Za-z0-9@._:][A-Za-z0-9@._:-]{0,254}$"
             }
           },
-          "description": "Só na v5: a unidade de usuário (systemd) da ponte; o `pre-voo` confere `Restart` ≠ `no`. Ausente ⇒ aviso `nao-declarada`."
+          "description": "Só na v5: a unidade de usuário (systemd) da ponte; o `pre-voo` confere `Restart` ≠ `no` (no Windows, sem systemd, sai `nao-se-aplica`). Ausente ⇒ aviso `nao-declarada`."
         },
         "instrucoes": {
           "type": "array",

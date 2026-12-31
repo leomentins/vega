@@ -18,6 +18,7 @@ import { BOTOES } from "../botoes.mjs";
 import { ErroPlano } from "../ler-plano.mjs";
 import { ESPECIES_DE_CONSERTO, consertoDeProtocolo, regraTrazidaSemConferencia } from "../regras.mjs";
 import { exigirPosseComConserto, refazerMarcador, refs, trazer, trocarLeitorDaPosse } from "../git-conducao.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -95,12 +96,14 @@ function ambiente(t) {
   const f = gitEm(filha);
   configurar(f);
   const ok = (...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", maestra, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    const r = rodar([...args, "--repo", maestra, "--ciclo", CICLO], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     assert.equal(r.status, 0, `${args.join(" ")} → ${r.status}\n${r.stderr}\n${r.stdout}`);
     return JSON.parse(r.stdout.split("\n").filter(Boolean).at(-1));
   };
   ok("autorizar-ciclo", "F1", "--sim", "sim, pode tocar a F1", "--pergunta", "p-00000000000000a1");
-  ok("abrir", "T1", "--tentativa", "1", "--nonce", "nonceT11", "--modo-maestra", "auto");
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  const abriu = spawnSync(process.execPath, [SCRIPT, "abrir", "T1", "--tentativa", "1", "--nonce", "nonceT11", "--modo-maestra", "auto", "--repo", maestra, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  assert.equal(abriu.status, 0, abriu.stderr);
   f("fetch", "-q", "origin", `+${refs.tentativa(CICLO, "T1", 1)}:refs/remotes/tentativa`);
   f("checkout", "-q", "--detach", "refs/remotes/tentativa");
   mkdirSync(path.join(filha, "src"), { recursive: true });

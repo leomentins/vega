@@ -34,6 +34,7 @@ import { fileURLToPath } from "node:url";
 import { lerApproval } from "../git-conducao.mjs";
 import { conferirRodada } from "../verbos.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -139,13 +140,12 @@ function amarrar(raiz) {
   const g = gitEm(maestra);
   const f = gitEm(filha);
   const cli = (...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", maestra, "--ciclo", CICLO], {
-      encoding: "utf8",
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    });
+    const r = rodar([...args, "--repo", maestra, "--ciclo", CICLO], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     const linhas = r.stdout.split("\n").filter(Boolean);
     return { status: r.status, stderr: r.stderr, saida: linhas.length === 1 ? JSON.parse(linhas[0]) : null, linhas };
   };
+  const cliPorProcesso = (...args) =>
+    spawnSync(process.execPath, [SCRIPT, ...args, "--repo", maestra, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   const ok = (...args) => {
     const r = cli(...args);
     assert.equal(r.status, 0, `${args.join(" ")} → ${r.status}\n${r.stderr}\n${r.linhas.join("\n")}`);
@@ -184,7 +184,7 @@ function amarrar(raiz) {
     ok("trazer", tk, "--tentativa", String(n), "--sessao", `filha-${tk}-${n}`);
   };
   const marcas = () => g("log", "--format=%s", "--grep=^Conducao: ").split("\n");
-  return { g, f, maestra, filha, cli, ok, recusa, proximo, abrirPeloProximo, rodada, marcas };
+  return { g, f, maestra, filha, cli, cliPorProcesso, ok, recusa, proximo, abrirPeloProximo, rodada, marcas };
 }
 
 function ambiente(t, tasks = [GATE, task("T2")]) {
@@ -372,7 +372,10 @@ test("task que não é conferência do operador recusa --rodada needs-rework e c
 test("approval ausente no HEAD recusa --rodada", (t) => {
   const { a } = deFoto(t, "aberta");
   a.rodada("T1", 1, { "src/t1.mjs": "export const t1 = 1;\n" });
-  a.recusa("approval-ausente", "registrar-conferencia", "T1", "--rodada", "needs-rework");
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  const r = a.cliPorProcesso("registrar-conferencia", "T1", "--rodada", "needs-rework");
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /^conducao: approval-ausente:/m);
   assert.ok(!a.marcas().some((m) => /rodada$/.test(m)));
 });
 

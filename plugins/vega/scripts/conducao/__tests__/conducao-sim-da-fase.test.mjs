@@ -27,6 +27,7 @@ import { decidir, estadoDasTasks, rulingDoReplano } from "../conducao.mjs";
 import { lerPlano } from "../ler-plano.mjs";
 import { CASOS, gateDaMarcaDeOrigem, gravarCasosHerdados, lerConsentimentos, pedidoDeCaso, seguePorRepeticao, opcaoDaPublicacao } from "../consentimento.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -114,7 +115,7 @@ function novoRepo(t, texto = PADRAO()) {
     g("commit", "-q", "-am", subject);
     return g("rev-parse", "HEAD");
   };
-  const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8" });
+  const cli = (...args) => rodar([...args, "--repo", dir, "--ciclo", CICLO]);
   const proximo = (entrada) => {
     const r = cli("proximo", ...(entrada ? ["--entrada", JSON.stringify(entrada)] : []));
     assert.equal(r.status, 0, r.stderr);
@@ -208,7 +209,8 @@ test("re-plano de ruling que so troca dependencias herda a autorizacao da fase",
   assert.match(h.aviso, new RegExp(`herdada pelo re-plano ${replano.slice(0, 8)}`));
 
   // Nonce de outro estado: o verbo recusa e não grava nada.
-  const errado = r.cli("herdar-autorizacao", "F1", "--nonce", "0".repeat(16));
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  const errado = spawnSync(process.execPath, [SCRIPT, "herdar-autorizacao", "F1", "--nonce", "0".repeat(16), "--repo", r.dir, "--ciclo", CICLO], { encoding: "utf8" });
   assert.equal(errado.status, 1);
   assert.match(errado.stderr, /heranca-recusada/);
   assert.equal(r.g("rev-parse", "HEAD"), replano);

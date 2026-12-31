@@ -30,13 +30,14 @@
  * que a faixa descende do marcador da referência local.
  */
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PRINCIPAL_PADRAO, codigoDoAdaptador, lerAdaptador, modoDoCiclo, nomeDoOperador, paginaDoProjeto, posseDoProjeto } from "./adaptador.mjs";
 import { isNewMode, NEW_MODE_SUBJECT } from "./stop-scope.mjs";
 import { publishBranchMark } from "./join.mjs";
+import { linkEntry, removeLinkedTree } from "./linked-tree.mjs";
 import { lineLocalRef, linePhase, lineRef, joinRef } from "./phase-line.mjs";
 import { ErroGitPrazo, PRAZO_REDE_MS, ambienteDoRamo, git as rodar, tentarGit as tentar, verificacaoDoRamo } from "./git-exec.mjs";
 import { ErroPlano, caminhoDoCanonico, casaAlgum, casaProtegido, lerPlanoCongelado, lerPlanoNoCommit, nameIsShown, namesNotShown, namesQuestionFields, publicaNaConducao } from "./ler-plano.mjs";
@@ -2945,9 +2946,10 @@ export function conflitoSoEmGeradas(conflitos, geradas) {
  * Liga na árvore temporária as dependências já instaladas na do ciclo: cada `node_modules` (o da
  * raiz e o de cada pacote) vira pasta com um link por entrada; o link de workspace, que aponta para
  * dentro da árvore do ciclo, aponta para o mesmo lugar da temporária, para o comando compilar o que
- * está entrando. `.bin` vai copiado: os atalhos dele resolvem caminho relativo à própria pasta.
+ * está entrando. `.bin` vai copiado: os atalhos dele resolvem caminho relativo à própria pasta. Quem
+ * apaga a árvore usa `removeLinkedTree`: no Windows, o git apagaria as dependências de verdade.
  */
-export function ligarDependencias(repo, destino) {
+export function ligarDependencias(repo, destino, { plataforma = process.platform } = {}) {
   const raiz = realpathSync(repo);
   const pacotes = tentar(destino, ["ls-files", "-z", "--", "package.json", "*/package.json"]);
   if (pacotes.status !== 0) return { erro: `git ls-files na árvore de regenerar: ${pacotes.erro}` };
@@ -2962,8 +2964,8 @@ export function ligarDependencias(repo, destino) {
       else if (item.isSymbolicLink() && existsSync(origem)) {
         const real = path.relative(raiz, realpathSync(origem));
         const doRamo = !real.startsWith("..") && !path.isAbsolute(real) && !real.split(path.sep).includes("node_modules");
-        symlinkSync(doRamo ? path.join(destino, real) : origem, alvo);
-      } else symlinkSync(origem, alvo);
+        linkEntry(doRamo ? path.join(destino, real) : origem, alvo, { plataforma });
+      } else linkEntry(origem, alvo, { plataforma });
     }
   };
   for (const p of nulos(pacotes.saida ?? "")) {
@@ -3064,9 +3066,7 @@ function regerarEmArvoreLimpa(repo, { faixa, alvo }) {
   } finally {
     // A limpeza que falha avisa e não toma o lugar do resultado.
     try {
-      const saiu = tentar(repo, ["worktree", "remove", "--force", destino]);
-      rmSync(pasta, { recursive: true, force: true });
-      if (saiu.status !== 0) tentar(repo, ["worktree", "prune"]);
+      removeLinkedTree(repo, destino, { folder: pasta });
     } catch (e) {
       process.stderr.write(`conducao: a árvore temporária ${pasta} ficou para trás (${String(e?.message ?? e).split("\n")[0]})\n`);
     }

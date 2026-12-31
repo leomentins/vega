@@ -22,15 +22,14 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 import { comPerguntasAbertas, decidir } from "../conducao.mjs";
+import { rodar } from "./in-process.mjs";
+import { doMolde } from "./molde.mjs";
 
-const AQUI = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
 const CICLO = "TESTE-9-pergunta-aberta";
 const PASTA = `.agents/ciclo/teste/${CICLO}`;
 const CAMINHO = `${PASTA}/canonico.md`;
@@ -110,27 +109,32 @@ function escreverEm(dir, arquivos) {
 function ambiente(t) {
   const raiz = pastaTemporaria("conducao-pergunta-aberta-");
   t.after(() => rmSync(raiz, { recursive: true, force: true }));
-  const origin = path.join(raiz, "origin.git");
-  execFileSync("git", ["init", "-q", "--bare", origin]);
+  doMolde(raiz, "pergunta-aberta", (pasta) => {
+    const origin = path.join(pasta, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", origin]);
+    const maestra = path.join(pasta, "maestra");
+    mkdirSync(maestra);
+    const g = gitEm(maestra);
+    g("init", "-q", "-b", "ciclo-teste");
+    configurar(g);
+    g("remote", "add", "origin", origin);
+    escreverEm(maestra, { "README.md": "fixture\n", [CAMINHO]: canonico(PLANO) });
+    g("add", "-A");
+    g("commit", "-q", "-m", "plano");
+    g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo niveis 2", "-m", "Conducao-Niveis: 2");
+    g("push", "-q", "origin", "ciclo-teste");
+    const filha = path.join(pasta, "filha");
+    execFileSync("git", ["clone", "-q", origin, filha]);
+    const f = gitEm(filha);
+    configurar(f);
+  });
   const maestra = path.join(raiz, "maestra");
-  mkdirSync(maestra);
-  const g = gitEm(maestra);
-  g("init", "-q", "-b", "ciclo-teste");
-  configurar(g);
-  g("remote", "add", "origin", origin);
-  escreverEm(maestra, { "README.md": "fixture\n", [CAMINHO]: canonico(PLANO) });
-  g("add", "-A");
-  g("commit", "-q", "-m", "plano");
-  g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo niveis 2", "-m", "Conducao-Niveis: 2");
-  g("push", "-q", "origin", "ciclo-teste");
   const filha = path.join(raiz, "filha");
-  execFileSync("git", ["clone", "-q", origin, filha]);
+  const g = gitEm(maestra);
   const f = gitEm(filha);
-  configurar(f);
 
   const cli = (...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", maestra, "--ciclo", CICLO], {
-      encoding: "utf8",
+    const r = rodar([...args, "--repo", maestra, "--ciclo", CICLO], {
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     });
     const linhas = r.stdout.split("\n").filter(Boolean);

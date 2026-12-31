@@ -20,7 +20,8 @@
  *                      como duplicata aqui e não prova o plugin ligado em
  *                      `plugin-carregado` — nos dois, o lado que recusa
  *   ponte-com-restart  `systemctl --user show <sessao.ponte.unidade>` dá `Restart` ≠ `no`;
- *                      sem a unidade declarada sai `nao-declarada`, como aviso
+ *                      sem a unidade declarada sai `nao-declarada`, como aviso; no
+ *                      Windows, que não tem systemd, sai `nao-se-aplica`
  *   trafego-ligado     a variável que desliga o tráfego não essencial
  *                      (`sessao.variavelDoTrafego`) não está definida no ambiente do
  *                      processo nem no `env` de um `settings`
@@ -100,9 +101,39 @@ const COMANDOS_DO_PROJETO = Object.freeze([
   /^node "\$\{[A-Z]+_PROJECT_DIR:-\$\(git rev-parse --show-toplevel\)\}"\/\.[a-z]+\/skills\/vega\/hooks\/operaria-alcance-guard\.js$/,
 ]);
 
+/**
+ * `argv` com o executável de verdade. No Windows o programa do npm é um atalho `.cmd`, que não roda sem
+ * shell: do atalho sai o arquivo que ele chama (`"%dp0%\\<caminho>" %*`), `.exe` direto e script pelo
+ * Node. `{ argv }`, ou `{ argv, atalho }` com o `.cmd` que não se soube abrir.
+ */
+export function directCommand(argv, { env = process.env, plataforma = process.platform } = {}) {
+  if (plataforma !== "win32" || /[\\/]/.test(argv[0]) || path.extname(argv[0])) return { argv };
+  for (const pasta of String(env.PATH ?? env.Path ?? "").split(path.delimiter).filter(Boolean)) {
+    const base = path.join(pasta, argv[0]);
+    if (existsSync(`${base}.exe`)) return { argv: [`${base}.exe`, ...argv.slice(1)] };
+    if (!existsSync(`${base}.cmd`)) continue;
+    let texto = "";
+    try {
+      texto = readFileSync(`${base}.cmd`, "utf8");
+    } catch {
+      // ilegível: sai como atalho que não se soube abrir, com o caminho dito.
+    }
+    const alvo = /"%(?:~dp0|dp0%)\\([^"%]+)"\s+%\*/i.exec(texto)?.[1];
+    const arquivo = alvo && path.join(pasta, ...alvo.split("\\"));
+    if (arquivo && existsSync(arquivo)) {
+      if (/\.exe$/i.test(arquivo)) return { argv: [arquivo, ...argv.slice(1)] };
+      if (/\.[cm]?js$/i.test(arquivo)) return { argv: [process.execPath, arquivo, ...argv.slice(1)] };
+    }
+    return { argv, atalho: `${base}.cmd` };
+  }
+  return { argv };
+}
+
 /** Roda `argv` sem shell, com prazo; `{ ok, stdout }` ou `{ ok: false, encontrado, ausente }`. */
-export function rodar(argv, { cwd, env, prazoMs = PRAZO_MS }) {
-  const r = spawnSync(argv[0], argv.slice(1), { cwd, env, encoding: "utf8", timeout: prazoMs, shell: false, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024 });
+export function rodar(argv, { cwd, env, prazoMs = PRAZO_MS, plataforma = process.platform }) {
+  const direto = directCommand(argv, { env, plataforma });
+  if (direto.atalho) return { ok: false, encontrado: `${argv[0]} instalado como ${direto.atalho}, e o executável que ele chama não foi achado` };
+  const r = spawnSync(direto.argv[0], direto.argv.slice(1), { cwd, env, encoding: "utf8", timeout: prazoMs, shell: false, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024 });
   const linha = argv.join(" ");
   if (r.error?.code === "ENOENT") return { ok: false, ausente: true, encontrado: `comando ausente: ${argv[0]}` };
   if (r.error?.code === "ETIMEDOUT" || (r.signal && !r.error)) return { ok: false, encontrado: `sem resposta em ${prazoMs} ms: ${linha}` };
@@ -227,10 +258,13 @@ const motivosDe = (duvidosas) => [...new Set(duvidosas.map((d) => d.motivo))].jo
 /** O sufixo que cita as instalações descartadas por serem de outro projeto. */
 const descartadas = (lista) => (lista.outros?.length ? ` — descartada(s) por ser(em) de outro projeto: ${lista.outros.join(", ")}` : "");
 
+/** Os arquivos que `caminho` pode nomear: no Windows o do programa leva extensão (`node.exe`, `pnpm.cmd`), e o nome escrito não (o npm grava ao lado um script sh sem extensão, que só vale por último). */
+export const executableNames = (caminho, plataforma = process.platform) => (plataforma === "win32" ? [".exe", ".cmd", ""] : [""]).map((x) => caminho + x);
+
 /** `nome` resolvido pelo PATH de `env` até o arquivo real, ou `null`. */
-function binarioNoPath(nome, env) {
+export function binarioNoPath(nome, env, plataforma = process.platform) {
   const candidatos = nome.includes("/") ? [nome] : String(env.PATH ?? "").split(path.delimiter).filter(Boolean).map((d) => path.join(d, nome));
-  for (const c of candidatos) {
+  for (const c of candidatos.flatMap((f) => executableNames(f, plataforma))) {
     try {
       accessSync(c, FS.X_OK);
       return realpathSync(c);
@@ -280,8 +314,8 @@ export function ancestrais(pid = process.ppid, { raizProc = "/proc", limite = 64
  * `=`) resolve, contra o cwd dela, à raiz deste plugin. `{ pid, argumento }` ou
  * `{ motivo }`.
  */
-export function pluginNaSessao(decl, { env = process.env, lerAncestrais = ancestrais, raizDoPlugin = adaptador.RAIZ_DO_PLUGIN } = {}) {
-  const bin = decl.sessao.cli ? binarioNoPath(decl.sessao.cli[0], env) : null;
+export function pluginNaSessao(decl, { env = process.env, plataforma = process.platform, lerAncestrais = ancestrais, raizDoPlugin = adaptador.RAIZ_DO_PLUGIN } = {}) {
+  const bin = decl.sessao.cli ? binarioNoPath(decl.sessao.cli[0], env, plataforma) : null;
   if (!bin) return { motivo: "binário do host fora do PATH" };
   let raiz;
   try {
@@ -383,11 +417,16 @@ function instalacaoUnica(decl, lista, settings) {
   return conferida(C, "ok", `${lista.entradas.length + lista.duvidosas.length} instalação(ões) na lista${duvida}, settings sem hook do plugin${descartadas(lista)}`);
 }
 
-/** `systemctl --user show <unidade> -p Restart -p LoadState` → `Restart` ≠ `no`. */
-function ponteComRestart(decl, { env, prazoMs }) {
+/**
+ * `systemctl --user show <unidade> -p Restart -p LoadState` → `Restart` ≠ `no`. No
+ * Windows não há systemd, e a sessão nasce no app, sem a ponte: `nao-se-aplica`. Em
+ * toda outra plataforma o comando ausente segue falha.
+ */
+export function ponteComRestart(decl, { env, prazoMs, plataforma = process.platform }) {
   const C = "ponte-com-restart";
   const unidade = decl.sessao.ponte?.unidade;
   if (!unidade) return conferida(C, "nao-declarada", "sessao.ponte.unidade não declarada", "declarar sessao.ponte.unidade para conferir a ponte");
+  if (plataforma === "win32") return conferida(C, "nao-se-aplica", `${unidade} não conferida: o Windows não tem systemd`);
   const r = rodar(["systemctl", "--user", "show", unidade, "-p", "Restart", "-p", "LoadState"], { env, prazoMs });
   if (!r.ok) return conferida(C, "falha", r.encontrado, r.ausente ? "rodar a condução numa máquina com systemd de usuário, ou tirar sessao.ponte da declaração" : `conferir a unidade com systemctl --user status ${unidade}`);
   const props = Object.fromEntries(
@@ -604,11 +643,11 @@ export function avisosDeTier(plano, decl) {
  * O pré-voo. `env` é o ambiente conferido e o das execuções (PATH incluso);
  * `ciclo` liga o aviso de tier. Devolve a saída do verbo, pronta para o JSON.
  */
-export function preVoo({ repo, ciclo = null, env = process.env, prazoMs = PRAZO_MS, herdeira = false, entrada = {}, lerPosse = lerPosseDaCerca }) {
+export function preVoo({ repo, ciclo = null, env = process.env, prazoMs = PRAZO_MS, herdeira = false, entrada = {}, lerPosse = lerPosseDaCerca, plataforma = process.platform }) {
   const decl = adaptador.lerAdaptador(repo, { env });
   const lista = decl.sessao.cli ? lerLista(decl, { repo, env, prazoMs }) : { erro: "sessao.cli não declarado" };
   const settings = decl.sessao.settings.length ? lerSettings(decl, repo) : { lidos: [] };
-  const conferencias = [pluginCarregado(decl, lista, () => pluginNaSessao(decl, { env })), instalacaoUnica(decl, lista, settings), ponteComRestart(decl, { env, prazoMs }), trafegoLigado(decl, settings, env)];
+  const conferencias = [pluginCarregado(decl, lista, () => pluginNaSessao(decl, { env, plataforma })), instalacaoUnica(decl, lista, settings), ponteComRestart(decl, { env, prazoMs, plataforma }), trafegoLigado(decl, settings, env)];
   let daHerdeira = null;
   if (herdeira) {
     const h = conferenciasDaHerdeira({ repo, ciclo, entrada, temCi: decl.ci !== false && !(ciclo && adaptador.modoDoCiclo(repo, ciclo).semRamo), lerPosse });

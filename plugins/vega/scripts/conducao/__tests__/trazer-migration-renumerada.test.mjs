@@ -27,6 +27,7 @@ import * as c from "../consentimento.mjs";
 import { decidirNoTrazer } from "../verbos.mjs";
 import { caminhoDoContrato } from "../git-conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -252,7 +253,7 @@ function montar(t, { jaExiste = false, declaradaExiste = false } = {}) {
   const f = gitEm(filha);
   configurar(f);
   const cli = (...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", maestra, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    const r = rodar([...args, "--repo", maestra, "--ciclo", CICLO], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     const linhas = r.stdout.split("\n").filter(Boolean);
     return { status: r.status, stderr: r.stderr, saida: linhas.length === 1 ? JSON.parse(linhas[0]) : null, linhas };
   };
@@ -271,7 +272,9 @@ function montar(t, { jaExiste = false, declaradaExiste = false } = {}) {
     f("push", "-q", "origin", `HEAD:${ref}`);
   };
   ok("autorizar-ciclo", "F1", "--sim", "sim, pode tocar a F1", "--pergunta", "p-00000000000000b1");
-  ok("abrir", "T12", "--tentativa", "1", "--nonce", "nonceT121", "--modo-maestra", "auto");
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  const abriu = spawnSync(process.execPath, [SCRIPT, "abrir", "T12", "--tentativa", "1", "--nonce", "nonceT121", "--modo-maestra", "auto", "--repo", maestra, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  assert.equal(abriu.status, 0, abriu.stderr);
   return { cli, ok, filhaTrabalha };
 }
 

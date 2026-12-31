@@ -16,16 +16,17 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { lerNota } from "../conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar as rodarAqui } from "./in-process.mjs";
+import { doMolde } from "./molde.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
 const FIXTURE = path.join(AQUI, "fixtures", "replay-ciclo.json");
 const GRAVADO = "REPLAY-21-ciclo-gravado";
 const CANONICO_GRAVADO = path.join(AQUI, "fixtures", "replay-canonico.md");
@@ -40,11 +41,14 @@ function novoRepo(ciclo, { bare = false } = {}) {
     return { dir, g, limpar: () => rmSync(dir, { recursive: true, force: true }) };
   }
   const caminho = `.agents/ciclo/teste/${ciclo}/canonico.md`;
-  g("init", "-q", "-b", `ciclo-${ciclo}`);
-  g("config", "core.hooksPath", "/dev/null");
-  g("config", "user.name", "teste");
-  g("config", "user.email", "teste@example.invalid");
-  g("config", "commit.gpgsign", "false");
+  doMolde(dir, ciclo, (pasta) => {
+    const git = (...a) => execFileSync("git", ["-C", pasta, ...a], { stdio: "ignore" });
+    git("init", "-q", "-b", `ciclo-${ciclo}`);
+    git("config", "core.hooksPath", "/dev/null");
+    git("config", "user.name", "teste");
+    git("config", "user.email", "teste@example.invalid");
+    git("config", "commit.gpgsign", "false");
+  });
   const escrever = (texto, msg = "plano") => {
     mkdirSync(path.join(dir, path.dirname(caminho)), { recursive: true });
     writeFileSync(path.join(dir, caminho), texto);
@@ -75,7 +79,7 @@ function novoRepo(ciclo, { bare = false } = {}) {
 }
 
 function rodar(args) {
-  const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
+  const r = rodarAqui(args);
   const linhas = r.stdout.split("\n").filter(Boolean);
   return { ...r, linhas, json: linhas.length === 1 ? JSON.parse(linhas[0]) : null };
 }
@@ -297,6 +301,33 @@ test("auditar acusa ordem, trailers, workstation sem manual e conferencia antes 
     const a = auditarRepo(r);
     assert.equal(a.status, 1, `${c.nome}: ${a.stdout}${a.stderr}`);
     assert.ok(a.json.violacoes.some((v) => v.regra === c.regra), `${c.nome}: ${JSON.stringify(a.json.violacoes)}`);
+  }
+});
+
+test("auditar julga a ordem da task desfeita e refeita pela entrega refeita, nunca pela so reconferida", (t) => {
+  const desfaz = (id) => (r) => r.vazio(`Conducao: ${id} tentativa 1 desfeita`, `Conducao-Task: ${id}\nConducao-Tentativa: 1`);
+  const confere = (id, opcoes) => (r) => r.conferida(id, opcoes);
+  const casos = [
+    { nome: "refeita depois da dependencia", passos: [confere("T3"), desfaz("T3"), confere("T2"), confere("T3")], acusa: [] },
+    { nome: "desfeita duas vezes, vale a ultima", passos: [confere("T3"), desfaz("T3"), confere("T3"), confere("T2"), desfaz("T3"), confere("T3")], acusa: [] },
+    { nome: "refeita ainda antes da dependencia", passos: [confere("T3"), desfaz("T3"), confere("T3"), confere("T2")], acusa: ["T3<T2"] },
+    { nome: "refeita antes da dependencia e reconferida depois", passos: [confere("T3"), desfaz("T3"), confere("T3"), confere("T2"), confere("T3")], acusa: ["T3<T2"] },
+    { nome: "conserto reconferido sem desfazer", passos: [confere("T3"), confere("T2"), confere("T3")], acusa: ["T3<T2"] },
+    { nome: "publicacao pendente gravada feita depois", passos: [confere("T3", { publicacao: "pendente" }), confere("T2"), confere("T3", { publicacao: "feita" })], acusa: ["T3<T2"] },
+    { nome: "desfeita e nao refeita", passos: [confere("T3"), confere("T2"), desfaz("T3")], acusa: ["T3<T2"] },
+    { nome: "desfeita de outra task", passos: [confere("T3"), desfaz("T2"), confere("T2"), confere("T3")], acusa: ["T3<T2"] },
+    { nome: "dependencia reconferida depois da task", passos: [confere("T2"), confere("T3"), confere("T2")], acusa: [] },
+  ];
+  for (const c of casos) {
+    const r = novoRepo(CICLO);
+    t.after(r.limpar);
+    r.escrever(canonicoMinimo(CICLO, [["T2", {}], ["T3", { inputs: "T2" }]]));
+    r.autorizar("F1");
+    for (const passo of c.passos) passo(r);
+    const a = auditarRepo(r);
+    const ordem = a.json.violacoes.filter((v) => v.regra === "conferida-antes-da-dependencia");
+    assert.deepEqual(ordem.map((v) => `${v.task}<${v.dependencia}`), c.acusa, `${c.nome}: ${a.stdout}${a.stderr}`);
+    assert.equal(a.status, c.acusa.length ? 1 : 0, `${c.nome}: ${a.stdout}${a.stderr}`);
   }
 });
 

@@ -12,13 +12,14 @@
  * ambiente sem credencial de produção. Quem liga tudo ao laço é a maestra (T35).
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { codigoDoAdaptador } from "./adaptador.mjs";
 import { PRAZO_REDE_MS, ambienteDoRamo, git, tentarGit, verificacaoDoRamo } from "./git-exec.mjs";
 import { empurrarRamo, fixarListaNaArvore, ligarDependencias } from "./git-conducao.mjs";
+import { removeLinkedTree } from "./linked-tree.mjs";
 import { publicaNaConducao } from "./ler-plano.mjs";
 import { activeConferred, lerMarcas } from "./marcas.mjs";
 import { MIGRATION_TRAILER, addedMigrations, parseTrailer, readDatabaseState } from "./migration-order.mjs";
@@ -229,9 +230,7 @@ export function runTestAt({ repo, sha, file, env = {} }) {
     if (r.error && r.error.code !== "ETIMEDOUT") throw r.error;
     return r.status === 0 ? "passa" : "falha";
   } finally {
-    tentarGit(repo, ["worktree", "remove", "--force", dir]);
-    rmSync(folder, { recursive: true, force: true });
-    tentarGit(repo, ["worktree", "prune"]);
+    removeLinkedTree(repo, dir, { folder });
   }
 }
 

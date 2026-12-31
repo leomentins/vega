@@ -23,6 +23,7 @@ import { decidirNoTrazer } from "../verbos.mjs";
 import { trazer } from "../git-conducao.mjs";
 import { foiConstruida, ponteiroDa } from "../pergunta.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const CICLO = "X-1";
 const CANONICO = ".agents/ciclo/vega/X-1/canonico.md";
@@ -258,7 +259,7 @@ function ambienteGit(t) {
   const f = em(filha);
   configurar(f);
   const cli = (...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", maestra, "--ciclo", CICLO_GIT], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    const r = rodar([...args, "--repo", maestra, "--ciclo", CICLO_GIT], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     const linhas = r.stdout.split("\n").filter(Boolean);
     return { status: r.status, stderr: r.stderr, saida: linhas.length === 1 ? JSON.parse(linhas[0]) : null, linhas };
   };
@@ -271,12 +272,14 @@ function ambienteGit(t) {
     f("commit", "-q", "-m", `${CICLO_GIT}-F1/T1 — trabalho`);
     f("push", "-q", "origin", `HEAD:${ref}`);
   };
-  return { maestra, g, cli, filhaTrabalha };
+  const cliPorProcesso = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", maestra, "--ciclo", CICLO_GIT], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  return { maestra, g, cli, cliPorProcesso, filhaTrabalha };
 }
 
 test("registro não gravado no trazer pergunta e mantém o trabalho", (t) => {
   const a = ambienteGit(t);
-  assert.equal(a.cli("autorizar-ciclo", "F1", "--sim", "sim, pode tocar a F1", "--pergunta", "p-00000000000000a1").status, 0);
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  assert.equal(a.cliPorProcesso("autorizar-ciclo", "F1", "--sim", "sim, pode tocar a F1", "--pergunta", "p-00000000000000a1").status, 0);
   const aberta = a.cli("abrir", "T1", "--tentativa", "1", "--nonce", "nonceT11", "--modo-maestra", "auto");
   assert.equal(aberta.status, 0, aberta.stderr + aberta.linhas.join("\n"));
   a.filhaTrabalha();

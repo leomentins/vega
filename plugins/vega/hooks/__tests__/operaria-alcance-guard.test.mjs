@@ -228,6 +228,7 @@ test("o hooks.json do plugin liga o hook às duas ferramentas e a nenhuma outra"
   assert.ok(rx.test(ARQUIVAR));
   assert.ok(rx.test(MENSAGEM));
   assert.ok(rx.test("Bash"), "o push de aviso da operária passa pelo Bash");
+  assert.ok(rx.test("PowerShell"), "no Windows o comando também sai pela ferramenta PowerShell");
   for (const outra of [
     "mcp__claude-code-remote__get_session",
     "mcp__claude-code-remote__create_session",
@@ -633,6 +634,48 @@ test("escrita em refs/conducao-local pelo Bash recusa em qualquer sessão; ler n
   ]) {
     assert.strictEqual(decisaoOuNada("Bash", { command }, MAESTRA), null, command);
   }
+});
+
+test("PowerShell: os dois juízos do Bash valem, na grafia dele", () => {
+  const local = "refs/conducao-local/LABS-24-x/T22/1";
+  for (const command of [
+    `git update-ref ${local} HEAD`,
+    `git.exe update-ref -d ${local}`,
+    `& "C:\\Program Files\\Git\\cmd\\git.exe" update-ref ${local} HEAD`,
+    `git \`\n  update-ref ${local} HEAD`,
+    `$r = "${local}"; git -C $env:REPO update-ref $r HEAD`,
+    `if ($?) { git fetch origin +refs/conducao/LABS-24-x/T22/1:${local} }`,
+    "Remove-Item -Recurse -Force .git\\refs\\conducao-local",
+    "del .git\\refs\\conducao-local\\C\\T1\\1",
+    "'x' >.git\\refs\\conducao-local\\C\\T1\\1",
+    "(Get-Content .git\\packed-refs) -notmatch 'conducao-local' | Set-Content .git\\packed-refs",
+    "[IO.File]::Delete('.git\\refs\\conducao-local\\C\\T1\\1')",
+    "Remove-Item (Join-Path .git refs conducao-local)",
+    "Get-ChildItem .git\\refs\\conducao-local -Recurse | Remove-Item",
+    "(Get-Item .git\\refs\\conducao-local\\C\\T1\\1).Delete()",
+    `git -C (Get-Location) update-ref ${local} HEAD`,
+    `git -C (Join-Path (Get-Location) x) update-ref ${local} HEAD`,
+    `Start-Process git -ArgumentList 'update-ref','${local}','HEAD'`,
+    `Start-Process git -ArgumentList @('update-ref', '${local}', 'HEAD') -Wait`,
+  ]) {
+    for (const sessao of [MAESTRA, OPERARIA_T27, undefined])
+      assert.strictEqual(decisaoOuNada("PowerShell", { command }, sessao), "deny", command);
+  }
+  for (const command of [
+    `git rev-parse ${local}`,
+    `git log -1 --format='%s' ${local} | Select-Object -First 1`,
+    `if ($true) { git fetch origin }; git rev-parse ${local}`,
+    "Get-Content .git\\refs\\conducao-local\\C\\T1\\1",
+    "Remove-Item .git\\index.lock",
+    `git -C (Get-Location) log -1 --format='%(refname)' ${local}`,
+    "Get-ChildItem",
+  ]) {
+    assert.strictEqual(decisaoOuNada("PowerShell", { command }, MAESTRA), null, command);
+  }
+  const aviso = (n) => ({ command: `git push origin '${SHA_AVISO}:refs/conducao-aviso/ATRM-51-x/T27/${n}'` });
+  assert.strictEqual(decisaoOuNada("PowerShell", aviso(1), OPERARIA_T27), "allow");
+  assert.strictEqual(decisaoOuNada("PowerShell", aviso(2), OPERARIA_T27), "deny");
+  assert.strictEqual(decisaoOuNada("PowerShell", aviso(1), MAESTRA), null);
 });
 
 // D29a (D-VEGA43-25): o erro interno deste guarda recusa (exit 2) com qualquer mode-file, ou sem ele.

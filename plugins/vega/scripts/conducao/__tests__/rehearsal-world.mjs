@@ -2,18 +2,20 @@
  * rehearsal-world.mjs — o mundo por script do ensaio de um ciclo de duas fases (VEGA-38 T37):
  * origin local, `gh` e peças de mentira, a condutora e a maestra que executam o que o verbo manda.
  * Usado pelos casos do ensaio e pelos consertos da T59.
+ * O verbo roda dentro do teste (`in-process.mjs`); o `maestra-laco` devolve promessa, e por isso
+ * `Maestra` é assíncrona.
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 import { PROJETO_DE_TESTE } from "../adaptador.mjs";
+import { rodar } from "./in-process.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT = path.resolve(HERE, "../conducao.mjs");
 export const CYCLE = "TESTE-37-ensaio";
 export const PLAN = `.agents/ciclo/teste/${CYCLE}/canonico.md`;
 export const BRANCH = `ciclo-${CYCLE}`;
@@ -112,30 +114,44 @@ export const WORK = {
   T5: { "src/t5.mjs": "export const t5 = 5;\n" },
 };
 
-/**
- * O ciclo aberto: `main` com o projeto de teste, o ramo com o plano e o sim do operador ao ciclo.
- * `newMode: false` é o mesmo plano sem a marca do modo novo.
- */
-export function world(t, { tasks, newMode = true, files = {}, extra = "", authorize = true }) {
-  const base = pastaTemporaria("rehearsal-");
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+/** Nada do ensaio toca o estado da máquina: log, vigia e árvore de publicação ficam na pasta dele. */
+const environment = (base) => ({
+  ...process.env,
+  PATH: `${path.join(base, "bin")}${path.delimiter}${process.env.PATH}`,
+  HOME: path.join(base, "home"),
+  XDG_STATE_HOME: path.join(base, "state"),
+  XDG_CACHE_HOME: path.join(base, "cache"),
+  XDG_CONFIG_HOME: path.join(base, "config"),
+  GIT_TERMINAL_PROMPT: "0",
+  REHEARSAL_DIR: base,
+  REHEARSAL_APPLIED: path.join(base, "applied.txt"),
+});
+
+/** Um verbo, como a sessão o roda: a última linha é o JSON da saída. O `maestra-laco` devolve promessa. */
+function commands(env) {
+  const verb = (dir, ...args) => {
+    const read = (r) => {
+      const last = r.stdout.trim().split("\n").at(-1);
+      return { status: r.status, stderr: r.stderr, json: last?.startsWith("{") ? JSON.parse(last) : null };
+    };
+    const r = rodar([...args, "--repo", dir, "--ciclo", CYCLE], { env });
+    return typeof r.then === "function" ? r.then(read) : read(r);
+  };
+  const ok = (dir, ...args) => {
+    const r = verb(dir, ...args);
+    assert.equal(r.status, 0, `${args.join(" ")} → ${r.status}\n${r.stderr}\n${JSON.stringify(r.json)}`);
+    return r.json;
+  };
+  return { verb, ok };
+}
+
+/** Monta em `base` o ciclo aberto de `world`. */
+function mount(base, { tasks, newMode, files, extra, authorize }) {
   const origin = path.join(base, "origin.git");
   const repo = path.join(base, "repo");
-  const applied = path.join(base, "applied.txt");
   write(base, "bin/gh", GH);
   chmodSync(path.join(base, "bin/gh"), 0o755);
-  // Nada do ensaio toca o estado da máquina: log, vigia e árvore de publicação ficam na pasta dele.
-  const env = {
-    ...process.env,
-    PATH: `${path.join(base, "bin")}${path.delimiter}${process.env.PATH}`,
-    HOME: path.join(base, "home"),
-    XDG_STATE_HOME: path.join(base, "state"),
-    XDG_CACHE_HOME: path.join(base, "cache"),
-    XDG_CONFIG_HOME: path.join(base, "config"),
-    GIT_TERMINAL_PROMPT: "0",
-    REHEARSAL_DIR: base,
-    REHEARSAL_APPLIED: applied,
-  };
+  const env = environment(base);
   mkdirSync(env.HOME, { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
@@ -154,18 +170,7 @@ export function world(t, { tasks, newMode = true, files = {}, extra = "", author
   g("commit", "-q", "-m", "base");
   g("push", "-q", "origin", "main");
 
-  /** Um verbo, como a sessão o roda: a última linha é o JSON da saída. */
-  const verb = (dir, ...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CYCLE], { encoding: "utf8", env, maxBuffer: 16 * 1024 * 1024 });
-    const last = r.stdout.trim().split("\n").at(-1);
-    return { status: r.status, stderr: r.stderr, json: last?.startsWith("{") ? JSON.parse(last) : null };
-  };
-  const ok = (dir, ...args) => {
-    const r = verb(dir, ...args);
-    assert.equal(r.status, 0, `${args.join(" ")} → ${r.status}\n${r.stderr}\n${JSON.stringify(r.json)}`);
-    return r.json;
-  };
-
+  const { verb, ok } = commands(env);
   if (newMode) {
     ok(repo, "criar-ramo", "--tipo", "execucao", "--modo", "ramo-na-maestra");
     g("fetch", "-q", "origin");
@@ -184,6 +189,41 @@ export function world(t, { tasks, newMode = true, files = {}, extra = "", author
     assert.equal(authorized.json?.desfecho ?? authorized.json?.acao, "autorizada", `${authorized.stderr}${JSON.stringify(authorized.json)}`);
     if (newMode) g("push", "-q", "origin", BRANCH);
   }
+}
+
+/**
+ * Moldes: cada combinação é montada uma vez por arquivo de teste, e o caso recebe uma cópia
+ * (`cp -a`) com o origin reapontado para ela (o caminho absoluto vai na config).
+ */
+const MOLDS_DIR = pastaTemporaria("rehearsal-molds-");
+const molds = new Map();
+
+function mold(options) {
+  const key = JSON.stringify(options);
+  let dir = molds.get(key);
+  if (dir) return dir;
+  dir = path.join(MOLDS_DIR, String(molds.size));
+  mkdirSync(dir);
+  mount(dir, options);
+  molds.set(key, dir);
+  return dir;
+}
+
+/**
+ * O ciclo aberto: `main` com o projeto de teste, o ramo com o plano e o sim do operador ao ciclo.
+ * `newMode: false` é o mesmo plano sem a marca do modo novo.
+ */
+export function world(t, { tasks, newMode = true, files = {}, extra = "", authorize = true }) {
+  const base = pastaTemporaria("rehearsal-");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  execFileSync("cp", ["-a", `${mold({ tasks, newMode, files, extra, authorize })}/.`, base]);
+  const origin = path.join(base, "origin.git");
+  const repo = path.join(base, "repo");
+  const applied = path.join(base, "applied.txt");
+  const env = environment(base);
+  const g = gitIn(repo);
+  g("remote", "set-url", "origin", origin);
+  const { verb, ok } = commands(env);
 
   const originRef = (ref) => {
     const r = spawnSync("git", ["-C", origin, "rev-parse", "-q", "--verify", ref], { encoding: "utf8" });
@@ -308,7 +348,7 @@ export class Maestra {
     Object.assign(this, { w, conductors: [], done: [], results: [], messages: [], published: [], questions: [], seen: [], mergeRequest: null, merged: false });
   }
 
-  next(extra = {}) {
+  async next(extra = {}) {
     const entry = {
       condutoras: this.conductors,
       feito: this.done,
@@ -316,15 +356,15 @@ export class Maestra {
       ...(this.mergeRequest ? { mesclar: this.mergeRequest } : {}),
       ...extra,
     };
-    const r = this.w.verb(this.w.repo, "maestra-laco", "--sessao", "s-maestra", "--entrada", JSON.stringify(entry));
+    const r = await this.w.verb(this.w.repo, "maestra-laco", "--sessao", "s-maestra", "--entrada", JSON.stringify(entry));
     assert.ok(r.json, `maestra-laco → ${r.status}\n${r.stderr}`);
     this.seen.push(r.json);
     return r.json;
   }
 
   /** Um passo executado; devolve a ação. */
-  step() {
-    const a = this.next();
+  async step() {
+    const a = await this.next();
     if (a.acao === "criar-condutora") {
       this.conductors.push({ fase: a.fase, sessao: `s-${a.fase}` });
       if (a.fase !== "fechamento") {
@@ -370,9 +410,9 @@ export class Maestra {
   }
 
   /** Passos até o laço só esperar. */
-  run() {
+  async run() {
     for (let i = 0; i < 40; i++) {
-      const a = this.step();
+      const a = await this.step();
       if (a.acao === "esperar" || a.acao === "mesclar") return a;
     }
     throw new Error(`o laço não parou: ${JSON.stringify(this.seen.slice(-4))}`);
@@ -391,13 +431,13 @@ export function closeIfDone(maestra, conductor) {
  * Roda maestra e condutoras em rodízio até o ciclo mesclar ou nada mais andar. `deliver` diz quais
  * operárias entregam na volta (por padrão, todas as que estão em curso).
  */
-export function play(maestra, { deliver = () => true, files = {}, turns = 30 } = {}) {
+export async function play(maestra, { deliver = () => true, files = {}, turns = 30 } = {}) {
   const w = maestra.w;
   const signature = () => [w.g("rev-parse", "HEAD"), maestra.done.length, maestra.conductors.length, ...Object.values(w.lines).map((c) => gitIn(c.dir)("rev-parse", "HEAD"))].join();
   for (let turn = 0; turn < turns; turn++) {
     const before = signature();
     let delivered = false;
-    maestra.run();
+    await maestra.run();
     if (maestra.merged) return;
     for (const c of Object.values(w.lines)) {
       if (maestra.conductors.find((x) => x.fase === c.phase)?.encerrada) continue;
@@ -420,9 +460,9 @@ export const inMain = (w, file) => w.originRef(`refs/heads/main:${file}`) !== nu
 export const opened = (conductor) => conductor.children.filter((c) => c.estado !== "ARCHIVED").map((c) => c.task);
 
 /** A maestra abre as duas fases e cada condutora abre o que pode. */
-export function start(w) {
+export async function start(w) {
   const maestra = new Maestra(w);
-  maestra.run();
+  await maestra.run();
   const f1 = w.conductor("F1");
   const f2 = w.conductor("F2");
   f1.run();

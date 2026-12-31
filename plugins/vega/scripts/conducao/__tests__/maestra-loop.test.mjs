@@ -92,6 +92,22 @@ test("duas fases prontas abrem duas condutoras", () => {
   assert.equal(nextMaestraStep(state(s.plan, { slots: 0 })).acao, "esperar");
 });
 
+test("fase presa a outra por uma task dela mesma não abre condutora", () => {
+  // O caso do BNFT-4: a T27 só depende da T26, da mesma fase, e a T26 espera a T8, da F1.
+  const plan = planOf(task("T8", "F1"), task("T26", "F2", { deps: ["T8"] }), task("T27", "F2", { deps: ["T26"] }));
+  const waiting = nextMaestraStep(state(plan, { conductors: [conductor("F1")] }));
+  assert.equal(waiting.acao, "esperar", JSON.stringify(waiting));
+  // A T8 no ramo solta a T26; com a T26 feita na linha, a pronta é a T27.
+  for (const done of [["T8"], ["T8", "T26"]]) {
+    const a = nextMaestraStep(state(plan, { conductors: [conductor("F1")], done: new Set(done), joined: new Set(["T8"]) }));
+    assert.deepEqual([a.acao, a.fase], ["criar-condutora", "F2"], done.join());
+  }
+  // Uma task sem dependência basta, com as outras ainda presas.
+  const loose = planOf(task("T8", "F1"), task("T26", "F2", { deps: ["T8"] }), task("T27", "F2", { deps: ["T26"] }), task("T28", "F2"));
+  const a = nextMaestraStep(state(loose, { conductors: [conductor("F1")] }));
+  assert.deepEqual([a.acao, a.fase], ["criar-condutora", "F2"]);
+});
+
 test("a entrega é juntada com pergunta aberta ao operador", () => {
   const s = state(planOf(task("T1", "F1"), task("T2", "F2")), {
     openQuestions: ["p-aberta"],

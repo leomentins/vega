@@ -21,6 +21,7 @@ import { diferencaDoPlano, mudancasDeAlcance, mudancasQuePerguntam } from "../co
 import { CASOS, eventosDoConsentimento, lerConsentimentos } from "../consentimento.mjs";
 import { blocoDaTask, motivoDoReplano, replanoSozinho } from "../verbos.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -116,7 +117,7 @@ function ambiente(t, { antes = null, conferidas = ["T1", "T2"] } = {}) {
       `Conducao: ${id} conferida`,
       `Conducao-Task: ${id}\nConducao-Sha-Filha: 0000000\nConducao-Sessao-Filha: s\nConducao-Nonce: n-${id}\nConducao-Verificacao: verde\nConducao-Publicacao: nao-se-aplica`,
     );
-  const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8" });
+  const cli = (...args) => rodar([...args, "--repo", dir, "--ciclo", CICLO]);
   const proximo = (entrada, ...extra) => {
     g("push", "-q", "origin", "HEAD:refs/heads/ciclo-teste");
     const r = cli("proximo", "--entrada", JSON.stringify({ inscrita: true, ...(entrada ?? {}) }), ...extra);
@@ -252,7 +253,8 @@ test("fase reaberta por CI com 1 task e fechamento novo herda com aviso, grava o
   // Sem a fase reaberta seguir sozinha, sairia `plano-mudou` com `reaberta: true`.
   assert.notEqual(h.motivo, "plano-mudou");
 
-  const ok = a.cli("herdar-autorizacao", "F1", "--nonce", h.nonce);
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  const ok = spawnSync(process.execPath, [SCRIPT, "herdar-autorizacao", "F1", "--nonce", h.nonce, "--repo", a.dir, "--ciclo", CICLO], { encoding: "utf8" });
   assert.equal(ok.status, 0, ok.stderr);
   const saida = JSON.parse(ok.stdout.trim());
   assert.equal(saida.avisarOperador, true);

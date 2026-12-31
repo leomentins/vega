@@ -23,6 +23,7 @@ import { MOTIVO_SEM_NIVEL, proximo } from "../conducao.mjs";
 import { nomeDaCondutora, nomeDaOperaria } from "../regras.mjs";
 import { ErroPlano } from "../ler-plano.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -99,7 +100,7 @@ function ambiente(t, canonico = CANONICO) {
       `Conducao: ${id} conferida`,
       `Conducao-Task: ${id}\nConducao-Sha-Filha: 0000000\nConducao-Sessao-Filha: s\nConducao-Nonce: n-${id}\nConducao-Verificacao: verde\nConducao-Publicacao: nao-se-aplica`,
     );
-  const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8" });
+  const cli = (...args) => rodar([...args, "--repo", dir, "--ciclo", CICLO]);
   // Os passos do ramo no fechamento (VEGA-37 T9) já dados: o ramo no origin no HEAD e a
   // condutora inscrita na proposta — o que estes testes provam é o estado do CI depois deles.
   const proximoCli = (entrada) => {
@@ -188,7 +189,8 @@ test("a marca grava o CI devido, a herdeira o lê do git e o conserto pede push"
   const e = a.proximo({ ci: { sha: head, veredito: "rodando", run: 77 } });
   assert.equal(e.acao, "encerrar-sessao");
   // Sem o `--ci-devido` a dívida sumiria: o verbo recusa.
-  const sem = a.cli("encerrar-sessao", "--fase", "F1", "--nonce", e.nonce);
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  const sem = spawnSync(process.execPath, [SCRIPT, "encerrar-sessao", "--fase", "F1", "--nonce", e.nonce, "--repo", a.dir, "--ciclo", CICLO], { encoding: "utf8" });
   assert.notEqual(sem.status, 0);
   assert.match(sem.stdout + sem.stderr, /ci-devido/);
   assert.equal(a.head(), head);

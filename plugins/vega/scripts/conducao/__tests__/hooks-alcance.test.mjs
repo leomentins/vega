@@ -182,15 +182,15 @@ test("echo só vale depois do pipe; comentário não conta", () => {
 
 test("modo de guard em .claude/state cai no alcance; o caminho do projeto, só pelo adaptador", () => {
   const caminhos = [
-    ".claude/state/pre-push-bateria-mode",
+    ".claude/state/secrets-scan-mode",
     ".claude/state/review-carimbo/abcd1234.md",
     "apps/web/src/app/page.tsx",
     "./ferramentas/publicar/publicar.mjs",
     "apps/web/implantar.json",
   ];
-  assert.deepEqual(alcanca(caminhos), [".claude/state/pre-push-bateria-mode", ".claude/state/review-carimbo/abcd1234.md"]);
+  assert.deepEqual(alcanca(caminhos), [".claude/state/secrets-scan-mode", ".claude/state/review-carimbo/abcd1234.md"]);
   assert.deepEqual(alcanca(caminhos, ALCANCE_EFETIVO), [
-    ".claude/state/pre-push-bateria-mode",
+    ".claude/state/secrets-scan-mode",
     ".claude/state/review-carimbo/abcd1234.md",
     "ferramentas/publicar/publicar.mjs",
     "apps/web/implantar.json",

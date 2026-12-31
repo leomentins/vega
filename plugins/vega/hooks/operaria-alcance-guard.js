@@ -59,6 +59,10 @@
 //     Node, que não passa por aqui); a condutora que buscou a tentativa do origin por cima da local
 //     apagou o marcador e o `trazer` parou em `marcador-invalido`. Para ver a tentativa:
 //     `conducao.mjs arquivos-da-tentativa T<k> --tentativa <n>`. Ler (`rev-parse`, `log`, `show`) passa.
+//   - `PowerShell` (a outra ferramenta de shell do Windows) passa pelos mesmos dois juízos do `Bash`,
+//     com a escrita de arquivo na grafia dele (`Remove-Item`, `Set-Content`, `.git\refs\…`). Não vê:
+//     nome da referência montado em pedaços, `Start-Process git` com outro parâmetro de valor antes da
+//     lista de argumentos, `-EncodedCommand` e script em arquivo.
 // Todo o resto ⇒ `deny` com a forma que passa no motivo, inclusive ferramenta que não é nenhuma
 // das três (matcher alargado por engano) e entrada vazia ou ilegível.
 //
@@ -188,12 +192,42 @@ function escreveNaRefLocal(comando) {
   return ESCRITA_DE_REF_RE.test(semRefs) || (/\.git\//.test(c) && ESCRITA_DE_ARQUIVO_RE.test(semRefs));
 }
 
+// Cmdlet, apelido ou método do .NET que grava, move ou apaga arquivo, além do que o Bash já conta.
+const ESCRITA_DE_ARQUIVO_PS_RE =
+  /(?:^|[\s;&|(])(?:Remove-Item|ri|del|erase|rd|rmdir|Move-Item|mi|move|Copy-Item|cpi|copy|Rename-Item|rni|ren|New-Item|ni|Set-Content|sc|Add-Content|ac|Clear-Content|clc|Out-File|Tee-Object)(?=[\s;|&)]|$)|::(?:Write|Append|Delete|Move|Copy|Create|Replace)\w*\s*\(|\.(?:Delete|MoveTo|CopyTo|Create\w*)\s*\(/i;
+
+/** O mesmo juízo de `escreveNaRefLocal` sobre o comando da ferramenta PowerShell. */
+function escreveNaRefLocalPowerShell(comando) {
+  const c = String(comando)
+    .replace(/`\r?\n/g, " ")
+    .replace(/`(.)/g, "$1")
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u201C-\u201E]/g, '"')
+    .replace(/\\/g, "/")
+    .replace(/\$\{([^{}]*)\}/g, "$$$1")
+    .replace(/[{}]/g, ";")
+    .replace(/>/g, "> ")
+    .replace(/\bgit(?:\.exe)?["']?(?=\s)/gi, "git");
+  if (!/conducao-local/i.test(c)) return false;
+  if (/\.git(?![\w-])/i.test(c) && ESCRITA_DE_ARQUIVO_PS_RE.test(c)) return true;
+  // `git -C (Get-Location) update-ref …`: o parêntese é um argumento só, e o miolo se lê à parte. A
+  // lista do `Start-Process git -ArgumentList` fica no lugar.
+  let texto = c.replace(/(\s-Arg\w*\s+)@?\(([^()]*)\)/gi, "$1$2");
+  for (let m; (m = /[$@]?\(([^()]*)\)/.exec(texto)); )
+    texto = texto.replace(m[0], () => "$SUB") + `\n${m[1]}`;
+  // A segunda leitura, sem aspa nem vírgula, vê o verbo citado (`'update-ref','refs/…'`).
+  return (
+    escreveNaRefLocal(texto) ||
+    escreveNaRefLocal(texto.replace(/["']/g, "").replace(/,/g, " "))
+  );
+}
+
 /**
  * `Bash`: `deny` para escrita em `refs/conducao-local/…` (qualquer sessão); `allow` só para o push do
  * aviso da própria tentativa; `null` = não decide.
  */
 function decidirBash(input, args) {
-  if (typeof args.command === "string" && escreveNaRefLocal(args.command))
+  if (typeof args.command === "string" && (input.tool_name === "PowerShell" ? escreveNaRefLocalPowerShell : escreveNaRefLocal)(args.command))
     return {
       decisao: "deny",
       reason:
@@ -228,7 +262,7 @@ function decidir(input, env = process.env) {
     input && input.tool_input && typeof input.tool_input === "object"
       ? input.tool_input
       : {};
-  if (tool === "Bash") return decidirBash(input, args);
+  if (tool === "Bash" || tool === "PowerShell") return decidirBash(input, args);
   // Forma exata de cada ferramenta: só as chaves permitidas, com o tipo certo e alvo não vazio.
   const alvoValido =
     typeof args.session_id === "string" && args.session_id.trim() !== "";
@@ -297,7 +331,7 @@ function decidir(input, env = process.env) {
     );
   }
   return recusa(
-    `ferramenta ${String(tool || "(sem nome)")} chegou a este hook, que só decide archive_session, send_message e o push de aviso por Bash; a chamada foi recusada aqui (matcher alargado por engano?).`,
+    `ferramenta ${String(tool || "(sem nome)")} chegou a este hook, que só decide archive_session, send_message e o push de aviso por Bash ou PowerShell; a chamada foi recusada aqui (matcher alargado por engano?).`,
   );
 }
 
@@ -357,7 +391,7 @@ if (require.main === module) {
         process.exit(2);
       }
     }
-    if (d === null) process.exit(0); // `Bash` fora do aviso: não decide, vale o fluxo normal
+    if (d === null) process.exit(0); // comando de shell fora do aviso: não decide, vale o fluxo normal
     try {
       require("node:fs").writeSync(
         1,

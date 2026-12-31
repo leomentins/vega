@@ -315,9 +315,9 @@ test("o fechamento espera as condutoras das fases encerrarem", async (t) => {
   assert.deepEqual([...(await state()).closedPhases], ["F1"]);
 });
 
-test("a condutora criada pelo laço leva o nonce do pedido", (t) => {
+test("a condutora criada pelo laço leva o nonce do pedido", async (t) => {
   const w = world(t, { tasks: ["T1"] });
-  const created = new Maestra(w).next();
+  const created = await new Maestra(w).next();
   assert.equal(created.acao, "criar-condutora", JSON.stringify(created));
   assert.match(created.nonce ?? "", /^[0-9a-f]{16}$/);
   assert.ok(created.texto.includes(`nonce \`${created.nonce}\``), created.texto);
@@ -325,9 +325,9 @@ test("a condutora criada pelo laço leva o nonce do pedido", (t) => {
   assert.doesNotMatch(served.aviso ?? "", /sem ação|sem pedido|no log/, JSON.stringify(served));
 });
 
-test("o texto da condutora do modo novo não se contradiz sobre o ramo", (t) => {
+test("o texto da condutora do modo novo não se contradiz sobre o ramo", async (t) => {
   const w = world(t, { tasks: ["T1"] });
-  const { texto } = new Maestra(w).next();
+  const { texto } = await new Maestra(w).next();
   assert.doesNotMatch(texto, /o ramo do ciclo abre nela/);
   assert.match(texto, /linha da fase/);
   // A do fechamento toma o ramo e a posse: a linha da maestra não diz o contrário.
@@ -336,7 +336,7 @@ test("o texto da condutora do modo novo não se contradiz sobre o ramo", (t) => 
   assert.match(closing, /MESCLAR/);
 });
 
-test("com a pergunta do sim do ciclo aberta a outra fase não abre outra", (t) => {
+test("com a pergunta do sim do ciclo aberta a outra fase não abre outra", async (t) => {
   const w = world(t, { tasks: ["T1", "T2"], authorize: false });
   const f1 = w.conductor("F1");
   const f2 = w.conductor("F2");
@@ -353,7 +353,7 @@ test("com a pergunta do sim do ciclo aberta a outra fase não abre outra", (t) =
   // A maestra acorda a que esperava.
   const maestra = new Maestra(w);
   maestra.conductors.push({ fase: "F1", sessao: "s-F1" }, { fase: "F2", sessao: "s-F2" });
-  const woke = maestra.next();
+  const woke = await maestra.next();
   assert.deepEqual([woke.acao, woke.fase, woke.mensagem?.startsWith("SIM DO CICLO")], ["mensagem", "F2", true], JSON.stringify(woke));
   const after = f2.next();
   assert.equal(after.acao, "herdar-autorizacao", JSON.stringify(after));

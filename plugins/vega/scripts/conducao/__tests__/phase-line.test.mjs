@@ -13,6 +13,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFi
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../../../../../..");
@@ -145,7 +146,7 @@ function world(t, { newMode = true } = {}) {
 }
 
 function run(dir, args) {
-  const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CYCLE], { encoding: "utf8" });
+  const r = rodar([...args, "--repo", dir, "--ciclo", CYCLE]);
   return { ...r, json: r.stdout.trim() ? JSON.parse(r.stdout.trim().split("\n").at(-1)) : null };
 }
 
@@ -195,7 +196,9 @@ test("a fase vê a task da outra depois de juntada, e não antes", (t) => {
   next(f1, "F1");
   next(f2, "F2");
   w.authorize(f2, "F2");
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
   const other = spawnSync(process.execPath, [SCRIPT, "proximo", "--fase", "F1", "--repo", f2, "--ciclo", CYCLE], { encoding: "utf8" });
+  assert.equal(other.status, 1, other.stdout + other.stderr);
   assert.match(other.stdout + other.stderr, /linha da F2, não da F1/);
   w.conferred(f2, "T2");
   const before = next(f2, "F2");

@@ -33,6 +33,7 @@ import * as pergunta from "../pergunta.mjs";
 import { TEXTO_DA_CALIBRACAO } from "../regras.mjs";
 import { ACAO_DA_VOLTA, exigirVoltaAMando, voltasDoRamo } from "../verbos.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -135,10 +136,11 @@ function trazidaPendente(t) {
   const f = gitEm(filha);
   configurar(f);
   const cli = (...args) =>
-    spawnSync(process.execPath, [SCRIPT, ...args, "--repo", repo, "--ciclo", CICLO], {
-      encoding: "utf8",
+    rodar([...args, "--repo", repo, "--ciclo", CICLO], {
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ALTAIR_CONDUCAO_LOG_DIR: log },
     });
+  const cliPorProcesso = (...args) =>
+    spawnSync(process.execPath, [SCRIPT, ...args, "--repo", repo, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ALTAIR_CONDUCAO_LOG_DIR: log } });
   const ok = (...args) => {
     const r = cli(...args);
     assert.equal(r.status, 0, `${args.join(" ")} → ${r.status}\n${r.stderr}\n${r.stdout}`);
@@ -157,7 +159,7 @@ function trazidaPendente(t) {
   f("commit", "-q", "-m", `${CICLO}-F1/T1 — parte da máquina`);
   f("push", "-q", "origin", `HEAD:${ref}`);
   ok("trazer", "T1", "--tentativa", "1", "--sessao", "filha-T1-1");
-  return { repo, g, log, cli, ok };
+  return { repo, g, log, cli, cliPorProcesso, ok };
 }
 
 let relogio = Date.parse("2026-11-02T12:00:00Z");
@@ -333,7 +335,8 @@ test("o verbo voltar-a-perguntar rearma, pela CLI, sem comando para o operador",
   const fixture = perguntas(MOTIVO, SEQUENCIAS_PARA_APOSENTAR + 1);
   assert.equal(comAposentadoria(parada(MOTIVO), { repo: REPO_DE_TESTE, plano, historico: historicoCom(fixture, a.log) }).acao, "aposentada");
   // O motivo que nunca parou não tem volta: o erro de digitação recusa, sem gravar.
-  const fantasma = a.cli("voltar-a-perguntar", "--motivo", "conferencia-do-operdor", "--recibo", RECIBO);
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  const fantasma = a.cliPorProcesso("voltar-a-perguntar", "--motivo", "conferencia-do-operdor", "--recibo", RECIBO);
   assert.equal(fantasma.status, 1, fantasma.stdout);
   assert.match(fantasma.stderr, /motivo-desconhecido/);
   // A parada do motivo no log (o proximo pela CLI a grava), e então a volta.

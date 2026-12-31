@@ -791,9 +791,10 @@ export function contextoDaDecisao(params, injetados) {
     autorizacaoDoCiclo && planoHead && planoHeadBlob && !mudancasQuePerguntam(autorizacaoDoCiclo.plano, planoHead).length,
   );
   // Plano mudado desde a última autorização sem ser por ruling: o sim do ciclo
-  // só o cobre sem mudança de alcance (`mudancasDeAlcance`).
+  // só o cobre sem mudança de alcance (`mudancasDeAlcance`). O ruling do que a junção trouxe de outra
+  // fase não conta: mudança de alcance ou de classe nele só passa pela pré-autorização, que lê a restrição do plano.
   const replanoSoDeRuling =
-    !planoHeadBlob || planoHeadBlob === planoBlob || (Array.isArray(replanos) && replanos.length > 0 && replanos.every((c) => rulingDoReplano(c.subject, ciclo, reconhecer)));
+    !planoHeadBlob || planoHeadBlob === planoBlob || (Array.isArray(replanos) && replanos.length > 0 && replanos.every((c) => !c.junction && rulingDoReplano(c.subject, ciclo, reconhecer)));
   const semMudarAlcance = !planoHead || !mudancasDeAlcance(plano, planoHead).length;
   // VEGA-38 T30: nome que o sim do ciclo não mostrou. Re-plano que o acrescenta não herda: pergunta.
   const shownNames = autorizacoes.flatMap((a) => a.some ?? []);
@@ -1683,7 +1684,7 @@ export function regraReplano(ctx) {
   const aditivas = todasMudancas.filter((m) => sensivelAditivaNaOrdem({ de: plano, para: planoHead, faseId: fase.id, mudanca: m }));
   const mudou = todasMudancas.filter((m) => !aditivas.includes(m));
   const rulings = daFase && Array.isArray(replanos) && replanos.length
-    ? replanos.map((c) => rulingDoReplano(c.subject, ciclo, reconhecer))
+    ? replanos.map((c) => (c.junction ? null : rulingDoReplano(c.subject, ciclo, reconhecer)))
     : [];
   // Sob o sim do ciclo, o re-plano sem ruling (commit à mão, merge de main que
   // muda o canonico) também herda, desde que não mude classe nem sensibilidade.

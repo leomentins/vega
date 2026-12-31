@@ -34,6 +34,7 @@ import {
   isConductorLine,
 } from "./git-conducao.mjs";
 import { ErroPlano, casaAlgum, casaProtegido, lerPlanoNoCommit, withMarkedDependencies } from "./ler-plano.mjs";
+import { removeLinkedTree } from "./linked-tree.mjs";
 import { activeConferred, lerMarcas } from "./marcas.mjs";
 import { perguntar } from "./pergunta.mjs";
 import {
@@ -586,9 +587,7 @@ function joinLocked({ repo, ciclo, task, sha, undo, green }) {
     publishJoined(repo, ciclo, tip);
     return { acao: "juntada", ...base, fase: phase, antes: tip, depois: mark, conferidas: [...declared, ...related.map((r) => r.comando)], ...(unmeasured.length ? { dependenciasNaoMedidas: unmeasured } : {}), ...(touched.length ? { travas: touched } : {}) };
   } finally {
-    tentarGit(repo, ["worktree", "remove", "--force", dir]);
-    rmSync(folder, { recursive: true, force: true });
-    tentarGit(repo, ["worktree", "prune"]);
+    removeLinkedTree(repo, dir, { folder });
   }
 }
 

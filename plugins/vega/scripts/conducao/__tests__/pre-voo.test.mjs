@@ -16,8 +16,9 @@ import path from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { validar } from "../adaptador.mjs";
-import { pedeJulgamento } from "../pre-voo.mjs";
+import { pedeJulgamento, ponteComRestart, preVoo as preVooDireto } from "../pre-voo.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const NUCLEO = path.resolve(AQUI, "..");
@@ -115,7 +116,7 @@ function projeto({ lista = LISTA_VERDE, listaStatus = 0, restart = "always", loa
 
 function preVoo(p, { ciclo = null, env = {} } = {}) {
   const args = [CLI, "pre-voo", "--repo", p.repo, ...(ciclo ? ["--ciclo", ciclo] : [])];
-  const r = spawnSync(process.execPath, args, { encoding: "utf8", env: { ...p.env, ...env } });
+  const r = rodar(args.slice(1), { env: { ...p.env, ...env } });
   const linhas = r.stdout.split("\n").filter(Boolean);
   assert.equal(linhas.length, 1, `uma linha JSON: ${r.stdout}\n${r.stderr}`);
   return { status: r.status, saida: JSON.parse(linhas[0]), stderr: r.stderr };
@@ -296,6 +297,27 @@ describe("pré-voo: uma falha por conferência", () => {
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.saida.conferencias.find((c) => c.conferencia === "ponte-com-restart").estado, "nao-declarada");
     assert.deepEqual(r.saida.avisos.map((a) => [a.tipo, a.conferencia]), [["nao-declarada", "ponte-com-restart"]]);
+  });
+
+  test("ponte no Windows: não se aplica, e nada se executa", () => {
+    const p = projeto();
+    const r = preVooDireto({ repo: p.repo, env: { ...p.env, PATH: "" }, plataforma: "win32" });
+    const ponte = r.conferencias.find((c) => c.conferencia === "ponte-com-restart");
+    assert.equal(ponte.estado, "nao-se-aplica");
+    assert.match(ponte.encontrado, new RegExp(UNIDADE.replace(/\./g, "\\.")));
+    assert.ok(!(r.falhas ?? []).some((f) => f.conferencia === "ponte-com-restart"));
+  });
+
+  test("contraprova: fora do Windows, systemctl ausente segue falha", () => {
+    for (const plataforma of ["linux", "darwin"]) {
+      const c = ponteComRestart(DECLARACAO, { env: { PATH: "" }, prazoMs: 5000, plataforma });
+      assert.equal(c.estado, "falha", plataforma);
+      assert.match(c.encontrado, /comando ausente: systemctl/);
+    }
+  });
+
+  test("Windows sem unidade declarada: segue nao-declarada", () => {
+    assert.equal(ponteComRestart({ sessao: {} }, { env: {}, prazoMs: 5000, plataforma: "win32" }).estado, "nao-declarada");
   });
 
   test("tráfego não essencial desligado no ambiente do processo: pergunta", () => {

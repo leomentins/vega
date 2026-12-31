@@ -6,16 +6,17 @@
  * rebase segue como antes. Fixture sintética, sem dado de paciente.
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { caminhoDoContrato, trazer } from "../git-conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
+import { doMolde } from "./molde.mjs";
 
 const CICLO_REAL = "TESTE-36-entrega";
 const CANONICO_REAL = `.agents/ciclo/teste/${CICLO_REAL}/canonico.md`;
-const SCRIPT = path.resolve(import.meta.dirname, "..", "conducao.mjs");
 
 function canonicoReal() {
   return [
@@ -53,6 +54,42 @@ function canonicoReal() {
   ].join("\n");
 }
 
+const em = (dir) => (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const configurar = (g) => {
+  g("config", "core.hooksPath", "/dev/null");
+  g("config", "user.name", "teste");
+  g("config", "user.email", "teste@example.invalid");
+  g("config", "commit.gpgsign", "false");
+};
+const escrever = (dir, arquivos) => {
+  for (const [p, c] of Object.entries(arquivos)) {
+    mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
+    writeFileSync(path.join(dir, p), c);
+  }
+};
+const CONTRATO_DA_PASTA = caminhoDoContrato() ?? ".claude/skills/vega/skills/conduct/references/contrato.md";
+
+/** Origin bare + maestra no ramo do ciclo + clone da filha, sob `pasta`. */
+function montarEntrega(pasta) {
+  const origin = path.join(pasta, "origin.git");
+  execFileSync("git", ["init", "-q", "--bare", origin]);
+  const maestra = path.join(pasta, "maestra");
+  mkdirSync(maestra);
+  const g = em(maestra);
+  g("init", "-q", "-b", "ciclo-teste");
+  configurar(g);
+  g("remote", "add", "origin", origin);
+  escrever(maestra, { "README.md": "base\n", [CANONICO_REAL]: canonicoReal(), [CONTRATO_DA_PASTA]: readFileSync(path.resolve(import.meta.dirname, "../../../skills/conduct/references/contrato.md"), "utf8") });
+  g("add", "-A");
+  g("commit", "-q", "-m", "plano");
+  g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo niveis 2", "-m", "Conducao-Niveis: 2");
+  g("push", "-q", "origin", "ciclo-teste");
+  const filha = path.join(pasta, "filha");
+  execFileSync("git", ["clone", "-q", origin, filha]);
+  const f = em(filha);
+  configurar(f);
+}
+
 /**
  * Origin bare + árvore da maestra + clone da filha. A maestra e a filha mudam o MESMO trecho do README depois da
  * abertura da T1, e o `trazer` real bate em conflito de cherry-pick. `outroTexto` troca o que a filha escreve.
@@ -60,38 +97,12 @@ function canonicoReal() {
 function ambienteDoConflito(t, { textoDaFilha = "filha\n" } = {}) {
   const raiz = pastaTemporaria("conflito-do-trazer-");
   t.after(() => rmSync(raiz, { recursive: true, force: true }));
-  const em = (dir) => (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  const configurar = (g) => {
-    g("config", "core.hooksPath", "/dev/null");
-    g("config", "user.name", "teste");
-    g("config", "user.email", "teste@example.invalid");
-    g("config", "commit.gpgsign", "false");
-  };
-  const escrever = (dir, arquivos) => {
-    for (const [p, c] of Object.entries(arquivos)) {
-      mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
-      writeFileSync(path.join(dir, p), c);
-    }
-  };
-  const contrato = caminhoDoContrato() ?? ".claude/skills/vega/skills/conduct/references/contrato.md";
-  const origin = path.join(raiz, "origin.git");
-  execFileSync("git", ["init", "-q", "--bare", origin]);
+  doMolde(raiz, "entrega", montarEntrega);
   const maestra = path.join(raiz, "maestra");
-  mkdirSync(maestra);
-  const g = em(maestra);
-  g("init", "-q", "-b", "ciclo-teste");
-  configurar(g);
-  g("remote", "add", "origin", origin);
-  escrever(maestra, { "README.md": "base\n", [CANONICO_REAL]: canonicoReal(), [contrato]: readFileSync(path.resolve(import.meta.dirname, "../../../skills/conduct/references/contrato.md"), "utf8") });
-  g("add", "-A");
-  g("commit", "-q", "-m", "plano");
-  g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo niveis 2", "-m", "Conducao-Niveis: 2");
-  g("push", "-q", "origin", "ciclo-teste");
   const filha = path.join(raiz, "filha");
-  execFileSync("git", ["clone", "-q", origin, filha]);
+  const g = em(maestra);
   const f = em(filha);
-  configurar(f);
-  const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", maestra, "--ciclo", CICLO_REAL], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const cli = (...args) => rodar([...args, "--repo", maestra, "--ciclo", CICLO_REAL], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   const aberta = cli("autorizar-ciclo", "F1", "--sim", "sim, pode tocar a F1", "--pergunta", "p-00000000000000a1");
   assert.equal(aberta.status, 0, aberta.stderr);
   const abre = cli("abrir", "T1", "--tentativa", "1", "--nonce", "nonceT32", "--modo-maestra", "auto");
@@ -114,38 +125,12 @@ function ambienteDoConflito(t, { textoDaFilha = "filha\n" } = {}) {
 function ambienteDaEntrega(t) {
   const raiz = pastaTemporaria("entrega-sobre-a-ponta-");
   t.after(() => rmSync(raiz, { recursive: true, force: true }));
-  const em = (dir) => (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  const configurar = (g) => {
-    g("config", "core.hooksPath", "/dev/null");
-    g("config", "user.name", "teste");
-    g("config", "user.email", "teste@example.invalid");
-    g("config", "commit.gpgsign", "false");
-  };
-  const escrever = (dir, arquivos) => {
-    for (const [p, c] of Object.entries(arquivos)) {
-      mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
-      writeFileSync(path.join(dir, p), c);
-    }
-  };
-  const contrato = caminhoDoContrato() ?? ".claude/skills/vega/skills/conduct/references/contrato.md";
-  const origin = path.join(raiz, "origin.git");
-  execFileSync("git", ["init", "-q", "--bare", origin]);
+  doMolde(raiz, "entrega", montarEntrega);
   const maestra = path.join(raiz, "maestra");
-  mkdirSync(maestra);
-  const g = em(maestra);
-  g("init", "-q", "-b", "ciclo-teste");
-  configurar(g);
-  g("remote", "add", "origin", origin);
-  escrever(maestra, { "README.md": "base\n", [CANONICO_REAL]: canonicoReal(), [contrato]: readFileSync(path.resolve(import.meta.dirname, "../../../skills/conduct/references/contrato.md"), "utf8") });
-  g("add", "-A");
-  g("commit", "-q", "-m", "plano");
-  g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo niveis 2", "-m", "Conducao-Niveis: 2");
-  g("push", "-q", "origin", "ciclo-teste");
   const filha = path.join(raiz, "filha");
-  execFileSync("git", ["clone", "-q", origin, filha]);
+  const g = em(maestra);
   const f = em(filha);
-  configurar(f);
-  const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", maestra, "--ciclo", CICLO_REAL], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const cli = (...args) => rodar([...args, "--repo", maestra, "--ciclo", CICLO_REAL], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   const aberta = cli("autorizar-ciclo", "F1", "--sim", "sim, pode tocar a F1", "--pergunta", "p-00000000000000a1");
   assert.equal(aberta.status, 0, aberta.stderr);
   const abre = cli("abrir", "T1", "--tentativa", "1", "--nonce", "nonceT36", "--modo-maestra", "auto");

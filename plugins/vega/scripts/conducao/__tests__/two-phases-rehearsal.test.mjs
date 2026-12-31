@@ -19,27 +19,27 @@ import { BRANCH, CYCLE, Maestra, PHASES, WORK, gitIn, inMain, joinedTasks, opene
 
 // ── os dez casos ─────────────────────────────────────────────────────────────
 
-test("duas fases têm task em curso ao mesmo tempo e o ciclo fecha", (t) => {
+test("duas fases têm task em curso ao mesmo tempo e o ciclo fecha", async (t) => {
   const w = world(t, { tasks: ["T1", "T2"] });
-  const { maestra, f1, f2 } = start(w);
+  const { maestra, f1, f2 } = await start(w);
   assert.deepEqual([opened(f1), opened(f2)], [["T1"], ["T2"]]);
-  play(maestra);
+  await play(maestra);
   assert.ok(maestra.merged, JSON.stringify(maestra.seen.at(-1)));
   assert.deepEqual(joinedTasks(w), ["T1", "T2"]);
   assert.ok(inMain(w, "src/t1.mjs") && inMain(w, "src/t2.mjs"));
   assert.ok(maestra.conductors.filter((c) => PHASES.includes(c.fase)).every((c) => c.encerrada));
 });
 
-test("a pergunta de uma fase não para a outra", (t) => {
+test("a pergunta de uma fase não para a outra", async (t) => {
   const w = world(t, { tasks: ["T1", "T2"] });
-  const { maestra, f1 } = start(w);
+  const { maestra, f1 } = await start(w);
   const child = f1.children[0];
   child.aviso = `T1-FALHA pergunta classe:tecnica trabalho:parado ${child.nonce}`;
   child.estado = "IDLE";
   const asked = f1.run();
   assert.deepEqual([asked.acao, asked.task], ["perguntar", "T1"], JSON.stringify(asked));
   f1.questions.push({ task: "T1", tentativa: 1, motivo: asked.motivo, abertaEm: new Date().toISOString() });
-  play(maestra);
+  await play(maestra);
   // A F2 foi até o fim dela; a F1 segue esperando a resposta, sem nada no ramo.
   assert.deepEqual(joinedTasks(w), ["T2"]);
   assert.ok(maestra.conductors.find((c) => c.fase === "F2").encerrada);
@@ -49,7 +49,7 @@ test("a pergunta de uma fase não para a outra", (t) => {
   f1.questions[0].respondidaEm = new Date().toISOString();
   child.aviso = undefined;
   f1.deliver("T1");
-  play(maestra);
+  await play(maestra);
   assert.ok(maestra.merged, JSON.stringify(maestra.seen.at(-1)));
 });
 
@@ -68,9 +68,9 @@ function repair(conductor, task, files) {
   conductor.w.ok(conductor.dir, "empurrar-copia");
 }
 
-test("a quebra conjunta aparece na junção e volta à fase certa", (t) => {
+test("a quebra conjunta aparece na junção e volta à fase certa", async (t) => {
   const w = world(t, { tasks: ["T6", "T7"] });
-  const { maestra, f2 } = start(w);
+  const { maestra, f2 } = await start(w);
   // A condutora conserta ao receber o recado: o `proximo` traz à linha o que entrou, e o conserto sobe.
   let atRefusal;
   maestra.onMessage = (m) => {
@@ -79,7 +79,7 @@ test("a quebra conjunta aparece na junção e volta à fase certa", (t) => {
     f2.next();
     repair(f2, "T7", { "src/shared.mjs": "export const limit = 1;\nexport const extra = 2;\n" });
   };
-  play(maestra, { files: TOGETHER });
+  await play(maestra, { files: TOGETHER });
   const refused = maestra.messages.filter((m) => m.mensagem.startsWith("JUNÇÃO RECUSADA"));
   assert.deepEqual(refused.map((m) => [m.fase, m.task]), [["F2", "T7"]]);
   assert.match(refused[0].mensagem, /conferencia/);
@@ -116,15 +116,15 @@ console.log(JSON.stringify(state));
 `,
 };
 
-test("a maestra passa o comando no modo novo com uma fase em curso e outra entregue", (t) => {
+test("a maestra passa o comando no modo novo com uma fase em curso e outra entregue", async (t) => {
   const w = world(t, { tasks: ["T1", "T2"], files: OWNERSHIP });
   const hold = (tree, epoca) => writeFileSync(path.join(w.base, "posse.json"), JSON.stringify({ arvore: realpathSync(tree), lock_id: `l${epoca}`, epoca }));
   hold(w.repo, 1);
-  const { maestra, f1, f2 } = start(w);
+  const { maestra, f1, f2 } = await start(w);
   // F1 entregou e a anterior já tem a junção na mão; a F2 segue com a task em curso.
   f1.deliver("T1");
   f1.run();
-  const pending = maestra.next();
+  const pending = await maestra.next();
   assert.equal(pending.acao, "juntar", JSON.stringify(pending));
   assert.deepEqual([opened(f2), f2.children[0].aviso], [["T2"], undefined]);
   const tip = w.originRef(`refs/heads/${BRANCH}`);
@@ -147,7 +147,7 @@ test("a maestra passa o comando no modo novo com uma fase em curso e outra entre
   const verb = (dir, ...args) => w.verb(dir, ...args.map((a) => (a === "s-maestra" ? "s-maestra-h2" : a)));
   const heir = new Maestra({ ...w, repo: heirTree, g: heirGit, verb });
   heir.conductors = maestra.conductors;
-  play(heir);
+  await play(heir);
   assert.ok(heir.merged, JSON.stringify(heir.seen.at(-1)));
   assert.deepEqual(joinedTasks(heir.w), ["T1", "T2"]);
   assert.ok(inMain(w, "src/t1.mjs") && inMain(w, "src/t2.mjs"));
@@ -158,10 +158,10 @@ const HANG = 'if [ -f "$REHEARSAL_DIR/hang" ]; then rm "$REHEARSAL_DIR/hang"; to
 
 test("a maestra que cai no meio da junção retoma do git", async (t) => {
   const w = world(t, { tasks: ["T1", "T2"], extra: `export const juncao = Object.freeze({ conferencia: [], presente: ${JSON.stringify(HANG)} });\n` });
-  const { maestra, f1 } = start(w);
+  const { maestra, f1 } = await start(w);
   f1.deliver("T1");
   f1.run();
-  const join = maestra.next();
+  const join = await maestra.next();
   assert.equal(join.acao, "juntar", JSON.stringify(join));
   writeFileSync(path.join(w.base, "hang"), "");
   const session = spawn("bash", ["-c", join.comando], { cwd: w.repo, env: w.env, detached: true, stdio: "ignore" });
@@ -180,36 +180,36 @@ test("a maestra que cai no meio da junção retoma do git", async (t) => {
   for (const f of readdirSync(path.join(w.repo, ".git")).filter((f) => f.startsWith("conducao-maestra-"))) rmSync(path.join(w.repo, ".git", f));
   const next = new Maestra(w);
   next.conductors = maestra.conductors;
-  play(next);
+  await play(next);
   assert.ok(next.merged, JSON.stringify(next.seen.at(-1)));
   assert.deepEqual(joinedTasks(w), ["T1", "T2"]);
   const merges = w.g("log", "--merges", "--format=%s", "HEAD").split("\n").filter((s) => s === `Junta a F1 ao ciclo ${CYCLE}: T1`);
   assert.equal(merges.length, 1, "a retomada completa a junção, não mescla de novo");
 });
 
-test("CI vermelho de uma fase não para a outra", (t) => {
+test("CI vermelho de uma fase não para a outra", async (t) => {
   const w = world(t, { tasks: ["T1", "T2"] });
-  const { maestra, f1 } = start(w);
+  const { maestra, f1 } = await start(w);
   const broken = { T1: { ...WORK.T1, "src/t1.test.mjs": 'import assert from "node:assert";\nassert.fail("quebrado");\n' } };
-  play(maestra, { files: broken, deliver: (task) => task === "T1" });
+  await play(maestra, { files: broken, deliver: (task) => task === "T1" });
   const red = maestra.messages.filter((m) => m.mensagem.startsWith("CI VERMELHO"));
   assert.deepEqual(red.map((m) => m.fase), ["F1"], JSON.stringify(maestra.seen.at(-1)));
 
   // A F2 entrega com o ramo vermelho, e a entrega entra.
-  play(maestra, { files: broken });
+  await play(maestra, { files: broken });
   assert.deepEqual(joinedTasks(w), ["T1", "T2"]);
   assert.equal(maestra.merged, false);
   assert.ok(!maestra.messages.some((m) => m.fase === "F2" && m.mensagem.startsWith("CI VERMELHO")));
 
   repair(f1, "T1", { "src/t1.test.mjs": "export {};\n" });
   w.ok(f1.dir, "registrar-conferencia", "T1", "--verificacao", "verde", "--publicacao", "nao-se-aplica");
-  play(maestra);
+  await play(maestra);
   assert.ok(maestra.merged, JSON.stringify(maestra.seen.at(-1)));
 });
 
-test("duas mudanças de banco entram uma por vez", (t) => {
+test("duas mudanças de banco entram uma por vez", async (t) => {
   const w = world(t, { tasks: ["T3", "T4"] });
-  const { maestra, f1, f2 } = start(w);
+  const { maestra, f1, f2 } = await start(w);
   assert.deepEqual([opened(f1), opened(f2)], [["T3"], []]);
   assert.equal(f2.seen.at(-1).motivo, "ordem-do-banco", JSON.stringify(f2.seen.at(-1)));
   const before = [];
@@ -218,21 +218,21 @@ test("duas mudanças de banco entram uma por vez", (t) => {
     before.push([x.task, [...maestra.published]]);
     open(x);
   };
-  play(maestra);
+  await play(maestra);
   assert.deepEqual(before, [["T4", ["T3"]]], "a segunda só abre com a primeira publicada");
   assert.deepEqual(maestra.published, ["T3", "T4"]);
   assert.ok(maestra.merged, JSON.stringify(maestra.seen.at(-1)));
 });
 
-test("publicação recusada tira a migration do ramo e a outra fase abre", (t) => {
+test("publicação recusada tira a migration do ramo e a outra fase abre", async (t) => {
   const w = world(t, { tasks: ["T3", "T4"] });
-  const { maestra, f1, f2 } = start(w);
+  const { maestra, f1, f2 } = await start(w);
   maestra.refuse = ["T3"];
   assert.equal(f2.seen.at(-1).motivo, "ordem-do-banco");
   f1.deliver("T3");
   f1.run();
   // Junta, roda o CI, pede a publicação (recusada) e manda desfazer; a entrega do desfazimento entra.
-  for (let i = 0; i < 3; i++) maestra.run();
+  for (let i = 0; i < 3; i++) await maestra.run();
   assert.ok(maestra.messages.some((m) => m.fase === "F1" && m.mensagem.startsWith("undo-delivery T3")), JSON.stringify(maestra.seen.slice(-3)));
   assert.equal(existsSync(path.join(w.repo, Object.keys(WORK.T3)[0])), false);
   assert.deepEqual(maestra.published, []);
@@ -242,10 +242,10 @@ test("publicação recusada tira a migration do ramo e a outra fase abre", (t) =
   assert.deepEqual(opened(f2), ["T4"], JSON.stringify(f2.seen.at(-1)));
 });
 
-test("publicação pendente que é publicada solta quem depende dela", (t) => {
+test("publicação pendente que é publicada solta quem depende dela", async (t) => {
   const w = world(t, { tasks: ["T3", "T5"] });
   const maestra = new Maestra(w);
-  maestra.run();
+  await maestra.run();
   assert.deepEqual(maestra.conductors.map((c) => c.fase), ["F1"], "a fase que depende não abre");
   const f1 = w.conductor("F1");
   f1.run();
@@ -254,9 +254,9 @@ test("publicação pendente que é publicada solta quem depende dela", (t) => {
   for (let i = 0, a = {}; a.acao !== "publicar"; i++) {
     assert.ok(i < 10, JSON.stringify(maestra.seen.slice(-3)));
     assert.ok(!maestra.conductors.some((c) => c.fase === "F2"), "juntada e pendente, a dependente ainda não abre");
-    a = maestra.step();
+    a = await maestra.step();
   }
-  play(maestra);
+  await play(maestra);
   assert.deepEqual(maestra.published, ["T3"]);
   assert.ok(maestra.merged, JSON.stringify(maestra.seen.at(-1)));
   assert.deepEqual(joinedTasks(w).filter((x) => x === "T5"), ["T5"]);

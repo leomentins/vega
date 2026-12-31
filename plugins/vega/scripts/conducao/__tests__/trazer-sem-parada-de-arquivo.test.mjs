@@ -21,7 +21,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -29,9 +29,9 @@ import { fileURLToPath } from "node:url";
 import { caminhoDoContrato } from "../git-conducao.mjs";
 import { settingsMudaAParada } from "../consentimento.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
 const CONTRATO = readFileSync(path.resolve(AQUI, "../../../skills/conduct/references/contrato.md"), "utf8");
 const CICLO = "TESTE-43-conducao";
 const CAMINHO = `.agents/ciclo/teste/${CICLO}/canonico.md`;
@@ -145,7 +145,7 @@ function operar(raiz) {
   const g = gitEm(maestra);
   const f = gitEm(filha);
   const cli = (...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", maestra, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    const r = rodar([...args, "--repo", maestra, "--ciclo", CICLO], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     const linhas = r.stdout.split("\n").filter(Boolean);
     return { status: r.status, stderr: r.stderr, saida: linhas.length === 1 ? JSON.parse(linhas[0]) : null, linhas };
   };

@@ -13,16 +13,15 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { decididasComSessaoDasMarcas, marcasDoLog } from "../marcas.mjs";
 import { sessoesDeQuemConduz } from "../git-conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
+import { doMolde } from "./molde.mjs";
 
-const AQUI = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
 const CICLO = "TESTE-1-conducao";
 const CAMINHO = `.agents/ciclo/teste/${CICLO}/canonico.md`;
 const CONDUTORA = "session_COND0000000001";
@@ -80,29 +79,36 @@ const gitEm = (dir) => (...a) => execFileSync("git", ["-C", dir, ...a], { encodi
 function novoRepo(t, { operaria = true } = {}) {
   const raiz = pastaTemporaria("conducao-sessao-da-marca-");
   t.after(() => rmSync(raiz, { recursive: true, force: true }));
-  const origin = path.join(raiz, "origin.git");
-  execFileSync("git", ["init", "-q", "--bare", origin]);
   const arvores = path.join(raiz, "sistoli", ".claude", "worktrees");
   // A pasta de config da estação, isolada: os transcripts de teste moram nela, nunca nos da máquina.
   const config = path.join(raiz, "config");
   mkdirSync(path.join(config, "projects"), { recursive: true });
   const dir = path.join(arvores, `bridge-cse_${CONDUTORA.slice("session_".length)}`);
-  mkdirSync(dir, { recursive: true });
+  const arvoreRel = path.relative(raiz, dir);
+  const vazioEm = (g) => (...linhas) => g("commit", "-q", "--allow-empty", ...linhas.flatMap((l) => ["-m", l]));
+  doMolde(raiz, "sessao-da-marca", (pasta) => {
+    const bare = path.join(pasta, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", bare]);
+    const arvore = path.join(pasta, arvoreRel);
+    mkdirSync(arvore, { recursive: true });
+    const g = gitEm(arvore);
+    const vazio = vazioEm(g);
+    g("init", "-q", "-b", "ciclo-teste");
+    for (const [k, v] of [["core.hooksPath", "/dev/null"], ["user.name", "teste"], ["user.email", "teste@example.invalid"], ["commit.gpgsign", "false"]])
+      g("config", k, v);
+    g("remote", "add", "origin", bare);
+    mkdirSync(path.join(arvore, path.dirname(CAMINHO)), { recursive: true });
+    writeFileSync(path.join(arvore, CAMINHO), CANONICO);
+    writeFileSync(path.join(arvore, "README.md"), "fixture\n");
+    g("add", "-A");
+    g("commit", "-q", "-m", "plano");
+    vazio("Conducao: F1 autorizada", "sim do operador, no turno dele", `Conducao-Plano: ${g("rev-parse", `HEAD:${CAMINHO}`)}`);
+    g("push", "-q", "origin", "ciclo-teste");
+  }, [arvoreRel]);
   const g = gitEm(dir);
-  g("init", "-q", "-b", "ciclo-teste");
-  for (const [k, v] of [["core.hooksPath", "/dev/null"], ["user.name", "teste"], ["user.email", "teste@example.invalid"], ["commit.gpgsign", "false"]])
-    g("config", k, v);
-  g("remote", "add", "origin", origin);
-  mkdirSync(path.join(dir, path.dirname(CAMINHO)), { recursive: true });
-  writeFileSync(path.join(dir, CAMINHO), CANONICO);
-  writeFileSync(path.join(dir, "README.md"), "fixture\n");
-  g("add", "-A");
-  g("commit", "-q", "-m", "plano");
-  const vazio = (...linhas) => g("commit", "-q", "--allow-empty", ...linhas.flatMap((l) => ["-m", l]));
-  vazio("Conducao: F1 autorizada", "sim do operador, no turno dele", `Conducao-Plano: ${g("rev-parse", `HEAD:${CAMINHO}`)}`);
-  g("push", "-q", "origin", "ciclo-teste");
+  const vazio = vazioEm(g);
   const cli = (verbo, ...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, verbo, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", CLAUDE_CONFIG_DIR: config } });
+    const r = rodar([verbo, ...args, "--repo", dir, "--ciclo", CICLO], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0", CLAUDE_CONFIG_DIR: config } });
     const linhas = r.stdout.split("\n").filter(Boolean);
     return { status: r.status, stderr: r.stderr, saida: linhas.length ? JSON.parse(linhas.at(-1)) : null };
   };

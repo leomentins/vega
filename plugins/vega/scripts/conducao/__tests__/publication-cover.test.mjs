@@ -17,6 +17,7 @@ import { chaveDaPublicacao, opcaoDaPublicacao, publicacaoAutorizada, publicacoes
 import { coberturaDasPublicacoes, nextMaestraStep, publicationsWithoutYes } from "../maestra-loop.mjs";
 import { lerPlanoNoCommit } from "../ler-plano.mjs";
 import { politicaDaConferencia } from "../verbos.mjs";
+import { rodar } from "./in-process.mjs";
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "conducao.mjs");
 const CYCLE = "TESTE-67-cobertura";
@@ -72,7 +73,8 @@ function world(t, tasks) {
   g("commit", "-q", "-m", "plano");
   const mark = (subject, body, trailers) => g("commit", "-q", "--allow-empty", "-m", subject, "-m", body, "-m", trailers);
   mark("Conducao: F1 autorizada", SIM, `Conducao-Plano: ${g("rev-parse", `HEAD:${PLAN}`)}\nConducao-Ciclo: sim\nConducao-Pergunta: p-00000000000000c1`);
-  const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", repo, "--ciclo", CYCLE], { encoding: "utf8" });
+  const cli = (...args) => rodar([...args, "--repo", repo, "--ciclo", CYCLE]);
+  const cliPorProcesso = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", repo, "--ciclo", CYCLE], { encoding: "utf8" });
   const next = () => {
     const r = cli("proximo");
     assert.equal(r.status, 0, r.stderr);
@@ -89,7 +91,7 @@ function world(t, tasks) {
   const task = (id = "T1") => lerPlanoNoCommit(repo, "HEAD", CYCLE).plano.porId.get(id);
   const covered = (id = "T1") => publicacaoAutorizada(coberturaDasPublicacoes(repo, CYCLE), task(id));
   const conferir = (...more) => cli("registrar-conferencia", "T1", "--condutora", "--verificacao", "verde", "--publicacao", "feita", "--sessao", "s", ...more);
-  const authorize = (pergunta = PROPRIA) => cli("autorizar-publicacao", "T1", "--sim", opcaoDaPublicacao(CYCLE, task()), "--pergunta", pergunta, "--maestra", MAESTRA);
+  const authorize = (pergunta = PROPRIA, rodador = cli) => rodador("autorizar-publicacao", "T1", "--sim", opcaoDaPublicacao(CYCLE, task()), "--pergunta", pergunta, "--maestra", MAESTRA);
   const cover = (ids) => publicationsWithoutYes({ repo, ciclo: CYCLE, green: g("rev-parse", "HEAD"), refs: ["HEAD"], plan: lerPlanoNoCommit(repo, "HEAD", CYCLE).plano, tasks: ids });
   /** O passo do laço com a rodada verde no HEAD; `coverage` é a lida do git, salvo quando dada. */
   const step = (extra = {}) => {
@@ -114,7 +116,7 @@ function world(t, tasks) {
       ...extra,
     });
   };
-  return { repo, g, mark, cli, next, replan, task, covered, conferir, authorize, cover, step };
+  return { repo, g, mark, cli, next, replan, task, covered, conferir, authorize, cliPorProcesso, cover, step };
 }
 
 /** Task de mentira para as regras puras. */
@@ -158,7 +160,8 @@ test("um não nunca libera publicação", (t) => {
 test("sim dado a outra pergunta não acrescenta publicação", (t) => {
   const w = world(t, [PLAIN]);
   w.replan([APP]);
-  const other = w.authorize(PARADA);
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  const other = w.authorize(PARADA, w.cliPorProcesso);
   assert.equal(other.status, 1, other.stdout);
   assert.match(other.stderr, /pergunta-de-outra-coisa/);
   // A autorização vinda da resposta de uma parada também não acrescenta.

@@ -23,6 +23,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 import { gravarTroca } from "../marcas.mjs";
+import { rodar as conduzir } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -93,7 +94,7 @@ function novoRepo(t) {
   const marcador = g("commit-tree", g("rev-parse", "HEAD^{tree}"), "-p", g("rev-parse", "HEAD"), "-m", "Conducao: abrir T1 tentativa 1 nonce nonceT1a");
   g("update-ref", `refs/conducao-local/${CICLO}/T1/1`, marcador);
   vazio("Conducao: T1 conferida", "Conducao-Task: T1\nConducao-Sha-Filha: abcdef12\nConducao-Sessao-Filha: s-T1\nConducao-Nonce: nonceT1a");
-  const rodar = (verbo, ...args) => spawnSync(process.execPath, [SCRIPT, verbo, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8" });
+  const rodar = (verbo, ...args) => conduzir([verbo, ...args, "--repo", dir, "--ciclo", CICLO]);
   const proximo = (entrada) => {
     const r = rodar("proximo", "--entrada", JSON.stringify(entrada));
     assert.equal(r.status, 0, r.stderr);
@@ -144,7 +145,8 @@ test("passar recusa a fronteira com filha conferida fora da entrada", (t) => {
   const r = novoRepo(t);
   const nota = path.join(r.dir, "..", "nota.md");
   writeFileSync(nota, "## Objetivo\n\nx\n");
-  const s = r.rodar("passar", "F1", "--nota", nota, "--entrada", JSON.stringify({ filhas: [] }));
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  const s = spawnSync(process.execPath, [SCRIPT, "passar", "F1", "--nota", nota, "--entrada", JSON.stringify({ filhas: [] }), "--repo", r.dir, "--ciclo", CICLO], { encoding: "utf8" });
   assert.notEqual(s.status, 0, s.stdout);
   assert.match(s.stdout + s.stderr, /fronteira-suja/);
   assert.match(s.stdout + s.stderr, /s-T1/);

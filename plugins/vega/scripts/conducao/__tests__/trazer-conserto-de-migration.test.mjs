@@ -32,9 +32,10 @@ import { decidirNoTrazer } from "../verbos.mjs";
 import { caminhoDoContrato } from "../git-conducao.mjs";
 import { validarCodigo } from "../adaptador.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
+import { doMolde } from "./molde.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
 const CONTRATO = readFileSync(path.resolve(AQUI, "../../../skills/conduct/references/contrato.md"), "utf8");
 
 // ── a função pura ────────────────────────────────────────────────────────────
@@ -257,74 +258,80 @@ function escreverEm(dir, arquivos) {
  * aberta e conferida antes da m09. `t5Reaberta`: e reaberta depois dela. `daPropria`: a m10 criada
  * pela própria T22, num commit anterior à tentativa.
  */
-function montar(t, { publicada = false, recriada = false, noMain = false, emVoo = false, t5Fechada = false, t5Reaberta = false, daPropria = false, depoisDoMarcador = false } = {}) {
+function montar(t, opcoes = {}) {
+  const { publicada = false, recriada = false, noMain = false, emVoo = false, t5Fechada = false, t5Reaberta = false, daPropria = false, depoisDoMarcador = false } = opcoes;
   const raiz = pastaTemporaria("trazer-conserto-de-migration-");
   t.after(() => rmSync(raiz, { recursive: true, force: true }));
-  const origin = path.join(raiz, "origin.git");
-  execFileSync("git", ["init", "-q", "--bare", origin]);
-  const maestra = path.join(raiz, "maestra");
-  mkdirSync(maestra);
-  const g = gitEm(maestra);
-  g("init", "-q", "-b", "main");
-  configurar(g);
-  g("remote", "add", "origin", origin);
-  escreverEm(maestra, { "README.md": "fixture\n", [ANTIGA]: "create table antiga();\n", [TELA]: "export default 1;\n" });
-  g("add", "-A");
-  g("commit", "-q", "-m", "base");
-  g("push", "-q", "origin", "main");
-  g("checkout", "-q", "-b", "ciclo-teste");
-  const contrato = caminhoDoContrato();
-  escreverEm(maestra, { [CAMINHO]: canonico(), ...(contrato ? { [contrato]: CONTRATO } : {}) });
-  g("add", "-A");
-  g("commit", "-q", "-m", "plano");
-  if (t5Fechada || t5Reaberta) {
-    g("commit", "-q", "--allow-empty", "-m", "Conducao: abrir T5 tentativa 1 nonce nonceT51");
-    g("commit", "-q", "--allow-empty", "-m", "Conducao: T5 conferida", "-m", "Conducao-Task: T5\nConducao-Verificacao: verde\nConducao-Publicacao: nao-se-aplica");
-  }
-  escreverEm(maestra, { [DO_CICLO]: "create table m09();\n" });
-  g("add", "-A");
-  g("commit", "-q", "-m", `${CICLO}-F1/T1 — m09`);
-  const conferidaComPublicacao = () => g("commit", "-q", "--allow-empty", "-m", "Conducao: T1 conferida", "-m", "Conducao-Task: T1\nConducao-Verificacao: verde\nConducao-Publicacao: feita");
-  if (publicada || recriada) conferidaComPublicacao();
-  if (recriada) {
-    g("rm", "-q", DO_CICLO);
-    g("commit", "-q", "-m", "apaga a m09");
-    escreverEm(maestra, { [DO_CICLO]: "create table m09();\n" });
+  doMolde(raiz, opcoes, (pasta) => {
+    const origin = path.join(pasta, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", origin]);
+    const maestra = path.join(pasta, "maestra");
+    mkdirSync(maestra);
+    const g = gitEm(maestra);
+    g("init", "-q", "-b", "main");
+    configurar(g);
+    g("remote", "add", "origin", origin);
+    escreverEm(maestra, { "README.md": "fixture\n", [ANTIGA]: "create table antiga();\n", [TELA]: "export default 1;\n" });
     g("add", "-A");
-    g("commit", "-q", "-m", "recria a m09");
-  }
-  if (noMain) {
-    g("checkout", "-q", "main");
-    escreverEm(maestra, { [DO_CICLO]: "create table m09();\n" });
-    g("add", "-A");
-    g("commit", "-q", "-m", "hotfix leva a m09 ao main por squash");
+    g("commit", "-q", "-m", "base");
     g("push", "-q", "origin", "main");
-    g("checkout", "-q", "ciclo-teste");
-  }
-  if (t5Reaberta) g("commit", "-q", "--allow-empty", "-m", "Conducao: abrir T5 tentativa 2 nonce nonceT52");
-  if (depoisDoMarcador) {
-    // Marcador de uma tentativa anterior da T22 e a m10 criada depois dele, com subject fora da forma.
-    g("commit", "-q", "--allow-empty", "-m", "Conducao: abrir T22 tentativa 7 nonce nonceT227");
-    escreverEm(maestra, { [M10]: "create table m10();\n" });
+    g("checkout", "-q", "-b", "ciclo-teste");
+    const contrato = caminhoDoContrato();
+    escreverEm(maestra, { [CAMINHO]: canonico(), ...(contrato ? { [contrato]: CONTRATO } : {}) });
     g("add", "-A");
-    g("commit", "-q", "-m", "wip m10");
-  }
-  if (daPropria) {
-    escreverEm(maestra, { [M10]: "create table m10();\n" });
+    g("commit", "-q", "-m", "plano");
+    if (t5Fechada || t5Reaberta) {
+      g("commit", "-q", "--allow-empty", "-m", "Conducao: abrir T5 tentativa 1 nonce nonceT51");
+      g("commit", "-q", "--allow-empty", "-m", "Conducao: T5 conferida", "-m", "Conducao-Task: T5\nConducao-Verificacao: verde\nConducao-Publicacao: nao-se-aplica");
+    }
+    escreverEm(maestra, { [DO_CICLO]: "create table m09();\n" });
     g("add", "-A");
-    g("commit", "-q", "-m", `${CICLO}-F1/T22 — m10`);
-  }
-  // A T5 aberta: a referência local da tentativa, como o `abrir` deixa.
-  if (emVoo) g("update-ref", `refs/conducao-local/${CICLO}/T5/1`, "HEAD");
-  g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo niveis 2", "-m", "Conducao-Niveis: 2");
-  g("push", "-q", "origin", "ciclo-teste");
+    g("commit", "-q", "-m", `${CICLO}-F1/T1 — m09`);
+    const conferidaComPublicacao = () => g("commit", "-q", "--allow-empty", "-m", "Conducao: T1 conferida", "-m", "Conducao-Task: T1\nConducao-Verificacao: verde\nConducao-Publicacao: feita");
+    if (publicada || recriada) conferidaComPublicacao();
+    if (recriada) {
+      g("rm", "-q", DO_CICLO);
+      g("commit", "-q", "-m", "apaga a m09");
+      escreverEm(maestra, { [DO_CICLO]: "create table m09();\n" });
+      g("add", "-A");
+      g("commit", "-q", "-m", "recria a m09");
+    }
+    if (noMain) {
+      g("checkout", "-q", "main");
+      escreverEm(maestra, { [DO_CICLO]: "create table m09();\n" });
+      g("add", "-A");
+      g("commit", "-q", "-m", "hotfix leva a m09 ao main por squash");
+      g("push", "-q", "origin", "main");
+      g("checkout", "-q", "ciclo-teste");
+    }
+    if (t5Reaberta) g("commit", "-q", "--allow-empty", "-m", "Conducao: abrir T5 tentativa 2 nonce nonceT52");
+    if (depoisDoMarcador) {
+      // Marcador de uma tentativa anterior da T22 e a m10 criada depois dele, com subject fora da forma.
+      g("commit", "-q", "--allow-empty", "-m", "Conducao: abrir T22 tentativa 7 nonce nonceT227");
+      escreverEm(maestra, { [M10]: "create table m10();\n" });
+      g("add", "-A");
+      g("commit", "-q", "-m", "wip m10");
+    }
+    if (daPropria) {
+      escreverEm(maestra, { [M10]: "create table m10();\n" });
+      g("add", "-A");
+      g("commit", "-q", "-m", `${CICLO}-F1/T22 — m10`);
+    }
+    // A T5 aberta: a referência local da tentativa, como o `abrir` deixa.
+    if (emVoo) g("update-ref", `refs/conducao-local/${CICLO}/T5/1`, "HEAD");
+    g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo niveis 2", "-m", "Conducao-Niveis: 2");
+    g("push", "-q", "origin", "ciclo-teste");
+    const filha = path.join(pasta, "filha");
+    execFileSync("git", ["clone", "-q", origin, filha]);
+    const f = gitEm(filha);
+    configurar(f);
+  });
+  const maestra = path.join(raiz, "maestra");
   const filha = path.join(raiz, "filha");
-  execFileSync("git", ["clone", "-q", origin, filha]);
   const f = gitEm(filha);
-  configurar(f);
 
   const cli = (...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", maestra, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    const r = rodar([...args, "--repo", maestra, "--ciclo", CICLO], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     const linhas = r.stdout.split("\n").filter(Boolean);
     return { status: r.status, stderr: r.stderr, saida: linhas.length === 1 ? JSON.parse(linhas[0]) : null, linhas };
   };

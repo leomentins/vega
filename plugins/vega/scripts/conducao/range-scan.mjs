@@ -15,8 +15,9 @@
  * texto. Exit 0 limpo · 2 achado · 3 não rodou (commit ilegível, fonte ausente ou erro). Só usa o Node
  * e as duas fontes de detecção: quem chama o copia de um commit antigo com elas, e roda a cópia.
  *
- * Uso: node range-scan.mjs --repo <dir> --tip <sha>... [--have <sha>...] [--only-have]
+ * Uso: node range-scan.mjs --repo <dir> --tip <sha>... [--have <sha>...] [--only-have] [--no-secrets]
  * Sem `--only-have`, o que o origin já tem em ramo (`refs/remotes/origin`) também fica de fora.
+ * `--no-secrets` julga só o dado de paciente (o item `dado-de-paciente` do portão do CI: segredo é de outro item).
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
@@ -54,6 +55,14 @@ function git(repo, args) {
   return execFileSync("git", ["-C", repo, "-c", "core.quotePath=false", ...args], { maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 }
 
+// O id de rodada do GitHub Actions tem 11 dígitos, e perto de 1% passa no dígito verificador de CPF. Medido em
+// 30/12/2026: 4 ids citados em mensagem desde 01/10 davam CPF válido, os 4 rodadas de verdade, e a saída seria
+// reescrever histórico já empurrado. Na mensagem do commit, e só nela, o número colado à marca de rodada não se
+// julga. As marcas são as que as mensagens usam. Risco aceito: um CPF escrito logo depois de uma
+// delas passa, inclusive depois de `CI` de cédula de identidade.
+const RUN_ID = /(?<=(?:^|[^\p{L}\p{N}_])(?:(?:runs?|rodadas?|ci)(?::|:?[ \n])|actions\/runs\/))\d{11}(?!\d)/giu;
+const withoutRunIds = (message) => message.replace(RUN_ID, "#".repeat(11));
+
 /** `path → { oid, mode, from }` dos arquivos do commit contra um pai (ou contra o vazio). */
 function changed(repo, parent, commit) {
   const args = ["diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--full-index", ...(parent ? [parent, commit] : ["--root", commit])];
@@ -81,22 +90,23 @@ function parentLines(repo, olds) {
   return seen;
 }
 
-function scanCommit(repo, commit, out) {
+function scanCommit(repo, commit, out, secrets) {
+  const secretHits = (text) => (secrets ? secretsIn(text) : []);
   const short = commit.slice(0, 8);
   const [parentList, ...rest] = git(repo, ["log", "-1", "--format=%P%x00%B", commit]).toString("utf8").split("\0");
   const message = rest.join("\0");
-  for (const h of [...scanContent(message), ...secretsIn(message)]) out.add(`${short}  mensagem: ${h.kind}`);
+  for (const h of [...scanContent(withoutRunIds(message)), ...secretHits(message)]) out.add(`${short}  mensagem: ${h.kind}`);
   const parents = parentList.split(" ").filter(Boolean);
   const diffs = (parents.length ? parents : [null]).map((p) => changed(repo, p, commit));
   // Só o que difere de todos os pais entrou neste commit.
   for (const [file, { oid, mode }] of diffs[0].files) {
     if (!diffs.every((d) => d.files.has(file))) continue;
-    const nameHits = [...scanContent(file), ...secretsIn(file)];
+    const nameHits = [...scanContent(file), ...secretHits(file)];
     for (const h of nameHits) out.add(`${short}  nome de arquivo: ${h.kind}`);
     // Submódulo não tem blob; renomeado sem mudar já estava no histórico.
     if (mode === "160000") continue;
     const movedFrom = diffs.map((d) => d.removed.get(oid)).find(Boolean);
-    const where = (line) => (nameHits.length ? `${short}  arquivo com nome recusado (blob ${oid.slice(0, 8)})${line ? `, linha ${line}` : ""}` : `${file}:${line}`);
+    const where = (line) => (nameHits.length ? `${short}  arquivo com nome recusado (blob ${oid.slice(0, 8)})${line ? `, linha ${line}` : ""}` : `${file.replace(/\p{Cc}/gu, "?")}:${line}`); // quebra de linha no nome não vira comando no log do CI
     let buf;
     const read = () => (buf ??= blob(repo, oid));
     let lines = null;
@@ -106,9 +116,9 @@ function scanCommit(repo, commit, out) {
       return !lines.old.has(lines.mine[line - 1]);
     };
     let hits = inPhiTerritory(file) ? judgeFile(file, read) : [];
-    read();
+    if (secrets) read();
     // Como o gate de commit, só o byte nulo faz o arquivo não ser texto: um byte latin-1 não esconde o segredo.
-    if (!buf.includes(0)) hits.push(...secretsIn(buf.toString("utf8")));
+    if (secrets && !buf.includes(0)) hits.push(...secretsIn(buf.toString("utf8")));
     // Movido sem mudar já foi varrido onde estava; só conta o que o lugar novo acrescenta (a recusa pelo
     // caminho, ou o conteúdo que entra no território vindo de fora dele).
     if (movedFrom && (!inPhiTerritory(file) || inPhiTerritory(movedFrom))) hits = hits.filter((h) => h.line === 0);
@@ -117,7 +127,7 @@ function scanCommit(repo, commit, out) {
 }
 
 /** Os achados dos commits de `tips` que `have` e o origin não têm, do mais antigo ao mais novo. */
-export function scanRange({ repo, tips, have = [], remotes = true }) {
+export function scanRange({ repo, tips, have = [], remotes = true, secrets = true }) {
   // Só commit: o `rev-list` de um blob ou árvore não lista nada, e nada varrido passaria por limpo.
   for (const tip of tips) if (git(repo, ["cat-file", "-t", tip]).toString("utf8").trim() !== "commit") throw new Error("ponta que não é commit");
   const exists = have.filter((h) => {
@@ -133,7 +143,7 @@ export function scanRange({ repo, tips, have = [], remotes = true }) {
     .split("\n")
     .filter(Boolean);
   const out = new Set();
-  for (const c of commits) scanCommit(repo, c, out);
+  for (const c of commits) scanCommit(repo, c, out, secrets);
   return [...out];
 }
 
@@ -152,7 +162,7 @@ if (isEntry) {
     const all = (name) => argv.flatMap((a, i) => (a === name && argv[i + 1] ? [argv[i + 1]] : []));
     const tips = all("--tip");
     if (!tips.length) throw new Error("sem --tip");
-    const hits = scanRange({ repo: all("--repo")[0] ?? process.cwd(), tips, have: all("--have"), remotes: !argv.includes("--only-have") });
+    const hits = scanRange({ repo: all("--repo")[0] ?? process.cwd(), tips, have: all("--have"), remotes: !argv.includes("--only-have"), secrets: !argv.includes("--no-secrets") });
     for (const h of hits) process.stdout.write(`${h}\n`);
     process.exit(hits.length ? 2 : 0);
   } catch (e) {

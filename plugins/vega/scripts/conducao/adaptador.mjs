@@ -998,6 +998,8 @@ function etapas(v, onde) {
 
 const requerer = createRequire(import.meta.url);
 const CODIGOS = new Map();
+/** Esquece os códigos de adaptador já carregados, como um processo novo. */
+export const esquecerCodigos = () => CODIGOS.clear();
 
 /** `{ <coordenada>: { <gênero>: [espécie, …] } }`; ausente vale `{}`; forma errada recusa. */
 function especiesDoModulo(bruto, onde) {

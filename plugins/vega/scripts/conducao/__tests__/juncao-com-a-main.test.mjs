@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 import { commitsDoCanonico } from "../conducao.mjs";
+import { rodar } from "./in-process.mjs";
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "conducao.mjs");
 const CICLO = "TESTE-1-conducao";
@@ -52,7 +53,7 @@ function ambiente(t) {
   configurar(g);
   g("checkout", "-q", "-b", "ciclo-teste");
   const cli = (...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, "juntar-main", ...args, "--repo", ramo, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    const r = rodar(["juntar-main", ...args, "--repo", ramo, "--ciclo", CICLO], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     const linhas = r.stdout.split("\n").filter(Boolean);
     return { status: r.status, stderr: r.stderr, saida: linhas.length ? JSON.parse(linhas[0]) : null };
   };
@@ -103,7 +104,8 @@ test("merge manual autorizado registra a trazida", (t) => {
   a.mainAnda({ "src/da-main.mjs": "export const m = 1;\n" });
   a.g("fetch", "-q", "origin");
   a.g("merge", "-q", "--no-ff", "-m", "merge à mão", "origin/main");
-  const semSim = a.cli("--manual");
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  const semSim = spawnSync(process.execPath, [SCRIPT, "juntar-main", "--manual", "--repo", a.ramo, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   assert.notEqual(semSim.status, 0);
   assert.match(semSim.stderr, /juntar-main-sem-autorizacao/);
   const r = a.cli("--manual", "--sim", "sim, Leo autorizou o merge à mão");
@@ -279,7 +281,7 @@ test("commit da juncao recusado desfaz a mescla e o diff falho pergunta", (t) =>
   mkdirSync(bin, { recursive: true });
   const gitReal = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *--diff-filter=U*) echo diff-quebrado >&2; exit 128;; esac\nexec ${gitReal} "$@"\n`, { mode: 0o755 });
-  const rb = spawnSync(process.execPath, [SCRIPT, "juntar-main", "--repo", b.ramo, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GIT_TERMINAL_PROMPT: "0" } });
+  const rb = rodar(["juntar-main", "--repo", b.ramo, "--ciclo", CICLO], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GIT_TERMINAL_PROMPT: "0" } });
   assert.notEqual(rb.status, 0, `${rb.stdout} ${rb.stderr}`);
   assert.match(rb.stderr, /juntar-main-pergunta/);
   assert.throws(() => b.g("rev-parse", "-q", "--verify", "MERGE_HEAD"), "a mescla foi desfeita");

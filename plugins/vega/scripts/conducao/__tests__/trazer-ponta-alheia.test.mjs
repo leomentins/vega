@@ -23,6 +23,7 @@ import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 import { lerMarcas, ultimaAutorizacao } from "../marcas.mjs";
 import { lerConsentimentos } from "../consentimento.mjs";
 import { passadaAnterior } from "../git-conducao.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -133,8 +134,7 @@ function ambiente(t, { steps }) {
   g("push", "-q", "origin", "ciclo-teste");
 
   const cli = (...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", condutora, "--ciclo", CICLO], {
-      encoding: "utf8",
+    const r = rodar([...args, "--repo", condutora, "--ciclo", CICLO], {
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     });
     const linhas = r.stdout.split("\n").filter(Boolean);
@@ -145,8 +145,8 @@ function ambiente(t, { steps }) {
     assert.equal(r.status, 0, `${args.join(" ")} → ${r.status}\n${r.stderr}\n${r.linhas.join("\n")}`);
     return r.saida;
   };
-  const pergunta = (motivo, ...args) => {
-    const r = cli(...args);
+  const perguntaCom = (rodador) => (motivo, ...args) => {
+    const r = rodador(...args);
     assert.equal(r.status, 1, `${args.join(" ")} deveria perguntar\n${r.stderr}\n${r.linhas.join("\n")}`);
     assert.equal(r.saida?.acao, "perguntar", r.linhas.join("\n"));
     assert.equal(r.saida.motivo, motivo, r.linhas.join("\n"));
@@ -166,7 +166,12 @@ function ambiente(t, { steps }) {
     f("push", "-q", "origin", `HEAD:refs/conducao/${CICLO}/T1/1`);
     return f("rev-parse", "HEAD");
   };
-  return { condutora, g, f, cli, ok, pergunta, alheia, novoRamo, filhaTrabalha };
+  const cliPorProcesso = (...args) => {
+    const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", condutora, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    return { status: r.status, stderr: r.stderr, linhas: r.stdout.split("\n").filter(Boolean), saida: JSON.parse(r.stdout) };
+  };
+  const pergunta = perguntaCom(cli);
+  return { condutora, g, f, cli, ok, pergunta, perguntaPorProcesso: perguntaCom(cliPorProcesso), alheia, novoRamo, filhaTrabalha };
 }
 
 const nomeia = (ponta) => `\`git merge ${ponta.slice(0, 8)}\` (a ponta liberada do outro ramo)`;
@@ -203,7 +208,8 @@ test("D48a: com a ponta nomeada no plano, trazida por fast-forward; as marcas da
 test("D48a contraprova: ponta não nomeada no plano segue recusada, mesmo com --aprovado", (t) => {
   const a = ambiente(t, { steps: () => "faz, sem ponta de outro ramo" });
   const ponta = a.filhaTrabalha(a.alheia);
-  a.pergunta("faixa-fora-do-marcador", "trazer", "T1", "--tentativa", "1", "--aprovado", ponta);
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  a.perguntaPorProcesso("faixa-fora-do-marcador", "trazer", "T1", "--tentativa", "1", "--aprovado", ponta);
 });
 
 test("D48a contraprova: commit de um terceiro ramo junto da ponta nomeada segue recusado", (t) => {

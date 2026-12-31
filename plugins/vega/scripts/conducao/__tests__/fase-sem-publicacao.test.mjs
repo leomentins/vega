@@ -18,6 +18,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -90,7 +91,7 @@ function novoRepo(t, texto) {
     g("commit", "-q", "-am", subject);
     return g("rev-parse", "HEAD");
   };
-  const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8" });
+  const cli = (...args) => rodar([...args, "--repo", dir, "--ciclo", CICLO]);
   // O push de fim de fase (`empurrar-ramo`) vem antes da fase nova.
   const proximo = () => {
     for (let i = 0; i < 3; i++) {
@@ -108,7 +109,8 @@ function novoRepo(t, texto) {
     assert.equal(h.acao, "herdar-autorizacao", JSON.stringify(h));
     assert.equal(h.fase, fase);
     assert.equal(h.origem, origem, JSON.stringify(h));
-    const v = cli("herdar-autorizacao", fase, "--nonce", h.nonce);
+    // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+    const v = spawnSync(process.execPath, [SCRIPT, "herdar-autorizacao", fase, "--nonce", h.nonce, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8" });
     assert.equal(v.status, 0, v.stderr);
     assert.equal(g("log", "-1", "--format=%s"), `Conducao: ${fase} autorizada`);
     return { h, v };

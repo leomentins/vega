@@ -8,18 +8,17 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { SEM_COFRE, embrulharSemProducao, estadoDasTasks, lerAviso, nonce } from "../conducao.mjs";
 import { MARCA_SEM_COFRE_PADRAO, PROJETO_DE_TESTE, validar } from "../adaptador.mjs";
 import { comandoDaVerificacao, globParaRegex, lerPlano } from "../ler-plano.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar as rodarAqui } from "./in-process.mjs";
+import { doMolde } from "./molde.mjs";
 
-const AQUI = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
 const CICLO = "TESTE-1-conducao";
 const CAMINHO = `.agents/ciclo/teste/${CICLO}/canonico.md`;
 
@@ -71,11 +70,14 @@ function canonico({ largura, fases }) {
 function novoRepo() {
   const dir = pastaTemporaria("conducao-proximo-");
   const g = (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  g("init", "-q", "-b", "ciclo-teste");
-  g("config", "core.hooksPath", "/dev/null");
-  g("config", "user.name", "teste");
-  g("config", "user.email", "teste@example.invalid");
-  g("config", "commit.gpgsign", "false");
+  doMolde(dir, "vazio", (pasta) => {
+    const git = (...a) => execFileSync("git", ["-C", pasta, ...a], { stdio: "ignore" });
+    git("init", "-q", "-b", "ciclo-teste");
+    git("config", "core.hooksPath", "/dev/null");
+    git("config", "user.name", "teste");
+    git("config", "user.email", "teste@example.invalid");
+    git("config", "commit.gpgsign", "false");
+  });
   const escrever = (texto, msg = "plano") => {
     mkdirSync(path.join(dir, path.dirname(CAMINHO)), { recursive: true });
     writeFileSync(path.join(dir, CAMINHO), texto);
@@ -101,7 +103,7 @@ function novoRepo() {
 }
 
 function rodar(dir, args, env = process.env) {
-  const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8", env });
+  const r = rodarAqui([...args, "--repo", dir, "--ciclo", CICLO], { env });
   return { ...r, linhas: r.stdout.split("\n").filter(Boolean) };
 }
 

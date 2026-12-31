@@ -21,6 +21,7 @@ import { paginaDoProjeto } from "../adaptador.mjs";
 import { anexarAoBrief, partidaDoBrief, vereditoAprova } from "../git-conducao.mjs";
 import { decidirNoTrazer } from "../verbos.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -129,13 +130,12 @@ function ajudantes(raiz) {
   const f = gitEm(filha);
 
   const cli = (...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", maestra, "--ciclo", CICLO], {
-      encoding: "utf8",
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    });
+    const r = rodar([...args, "--repo", maestra, "--ciclo", CICLO], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     const linhas = r.stdout.split("\n").filter(Boolean);
     return { status: r.status, stderr: r.stderr, saida: linhas.length === 1 ? JSON.parse(linhas[0]) : null, linhas };
   };
+  const cliPorProcesso = (...args) =>
+    spawnSync(process.execPath, [SCRIPT, ...args, "--repo", maestra, "--ciclo", CICLO], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   const ok = (...args) => {
     const r = cli(...args);
     assert.equal(r.status, 0, `${args.join(" ")} → ${r.status}\n${r.stderr}\n${r.linhas.join("\n")}`);
@@ -185,7 +185,7 @@ function ajudantes(raiz) {
     return r.saida;
   };
 
-  return { raiz, origin, maestra, filha, g, f, cli, ok, pergunta, noOrigin, refTentativa, filhaTrabalha, autorizar, abrir, proximo };
+  return { raiz, origin, maestra, filha, g, f, cli, cliPorProcesso, ok, pergunta, noOrigin, refTentativa, filhaTrabalha, autorizar, abrir, proximo };
 }
 
 /**
@@ -260,7 +260,8 @@ test("copia so avanca: recusa HEAD que nao descende do ultimo valor empurrado", 
 test("autorizar-ciclo sem o texto do sim de Rita nao grava nada", (t) => {
   const a = ambiente(t);
   const head = a.g("rev-parse", "HEAD");
-  const r = a.cli("autorizar-ciclo", "F1");
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  const r = a.cliPorProcesso("autorizar-ciclo", "F1");
   assert.equal(r.status, 1);
   assert.match(r.stderr, /sim-ausente/);
   assert.equal(a.g("rev-parse", "HEAD"), head);

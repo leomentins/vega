@@ -327,7 +327,7 @@ import { joinDelivery, openRefusals, rebuildLine, undoDelivery } from "./join.mj
 import { coberturaDasPublicacoes, coverageRefs, nextMaestraStep, publishCommand, readLoopState, remember, undoFromClosedLine } from "./maestra-loop.mjs";
 import { openRound } from "./ci-round.mjs";
 import { ACAO_FIM, janelaDoSinal, prazoDoEstado, sinalDeVida } from "./vigia.mjs";
-import { linePhase, lineRef, receiveJoined, setLinePhase } from "./phase-line.mjs";
+import { linePhase, lineRef, planCommitsThroughJunctions, receiveJoined, setLinePhase } from "./phase-line.mjs";
 import { MIGRATION_TRAILER, WAIT_REASON, readDatabaseState } from "./migration-order.mjs";
 import { conferirDecisaoDaMaestra, conferirSimDaTaskSensivel, definemAParadaDe, escreverCasosHerdados, exigirPerguntaCitadaDaMarca, leitorDoSim, liberacaoVigente, opcoesDaPublicacao, opcoesDaRetirada, PONTEIRO_DA_PUBLICACAO, lerConsentimentos, linhasDoCiclo, ORIGENS_HUMANAS, marcasQueCitamAPergunta, pecasDoConsentimento, perguntaRespondidaDoCiclo, prepararCasosHerdados } from "./consentimento.mjs";
 import * as logEventos from "./log-eventos.mjs";
@@ -335,7 +335,7 @@ import * as tomadaDaTask from "./tomada.mjs";
 import * as entregaDaTask from "./entrega.mjs";
 import * as pergunta from "./pergunta.mjs";
 import * as tropeco from "./tropeco.mjs";
-import { preVoo, projetoComVerboDeArvore } from "./pre-voo.mjs";
+import { executableNames, preVoo, projetoComVerboDeArvore } from "./pre-voo.mjs";
 import { pedidoDaEtapa } from "./etapa.mjs";
 import { criarRamo } from "./criar-ramo.mjs";
 import { existe as existeDeclaracao, posseDoProjeto, saidasGeradas } from "../vega/declaracao.mjs";
@@ -1637,7 +1637,7 @@ export function pedirHerdeira({ repo, ciclo, nonce: n, entrada }) {
 }
 
 /** O id local da sessão do host vem de uma variável de ambiente; o nome é achado por padrão para o núcleo não citar fornecedor. */
-const VAR_DA_SESSAO_LOCAL = Object.keys(process.env).find((k) => /^[A-Z]+_CODE_SESSION_ID$/.test(k)) ?? "";
+const varDaSessaoLocal = () => Object.keys(process.env).find((k) => /^[A-Z]+_CODE_SESSION_ID$/.test(k)) ?? "";
 
 /**
  * O par sessão local → ciclo da maestra (D-VEGA34-7), no cache do usuário, só com ciclo e instante e os
@@ -1879,14 +1879,17 @@ export function maestra({ repo, ciclo, sessao, linhagem, contexto, nonce: n = nu
   return comRamo(decidida);
 }
 
-/** O laço é assíncrono (os módulos do projeto se carregam da árvore): o exit de erro se grava no fim, fora do `main`. */
-function emitirLaco(args) {
-  maestraLaco(args).then(
-    (saida) => process.stdout.write(`${JSON.stringify(saida)}\n`),
+/** O laço é assíncrono (os módulos do projeto se carregam da árvore): o código de saída volta na promessa. */
+function emitirLaco(args, io) {
+  return maestraLaco(args).then(
+    (saida) => {
+      io.stdout.write(`${JSON.stringify(saida)}\n`);
+      return 0;
+    },
     (e) => {
       const falha = pergunta.perguntar({ acao: "perguntar", ciclo: args.ciclo, motivo: e.codigo ?? "laco-da-maestra-falhou", detalhe: e.message });
-      process.stdout.write(`${JSON.stringify(falha)}\n`);
-      process.exitCode = 1;
+      io.stdout.write(`${JSON.stringify(falha)}\n`);
+      return 1;
     },
   );
 }
@@ -3271,7 +3274,11 @@ export function proximo({ repo, ciclo, entrada = {}, entradaErro = null, reinici
   // T43 (D-VEGA19-53): junto do subject, o trailer `Replano-Motivo` de cada re-plano, e os
   // re-planos anteriores do ciclo que o levam — a regra do re-plano sozinho recusa o motivo repetido.
   const replanos =
-    diffPlano && noHead.caminho === congelado.caminho ? commitsDoCanonico(repo, `${ultima.sha}..HEAD`, noHead.caminho) : null;
+    diffPlano && noHead.caminho === congelado.caminho
+      ? newMode
+        ? replanosPelasJuncoes(repo, ciclo, ultima.sha, noHead.caminho)
+        : commitsDoCanonico(repo, `${ultima.sha}..HEAD`, noHead.caminho)
+      : null;
   const doReplano = new Set((replanos ?? []).map((c) => c.sha));
   // Os anteriores pela história inteira, não só a linha do ciclo: re-plano que entrou por merge conta.
   const anteriores = replanos?.length
@@ -3911,11 +3918,11 @@ export function aposentar({ repo, ciclo, nonce: n, entrada = {}, historico = und
 /**
  * Os commits da linha do ciclo (`--first-parent`) que mexeram em `caminho` no intervalo `faixa`,
  * com o subject e os trailers `Replano-Motivo` (T43) e `Replano-Pergunta`: `{ sha, subject, motivo,
- * pergunta }`, null no que faltar. Registro por `%x1e`: o trailer vem depois do subject e pode faltar.
+ * pergunta }`, null no que faltar. `caminho` null lê só o commit `faixa`. Registro por `%x1e`: o trailer vem depois do subject e pode faltar.
  */
 export function commitsDoCanonico(repo, faixa, caminho, { linhaDoCiclo = true } = {}) {
   const fmt = `--format=%H%x1f%s%x1f%(trailers:key=${TRAILER_REPLANO_MOTIVO},valueonly=true,separator=%x2c)%x1f%(trailers:key=${TRAILER_REPLANO_PERGUNTA},valueonly=true,separator=%x2c)%x1f%(trailers:key=Conducao-Junta-Main,valueonly=true,separator=%x2c)%x1f%P%x1e`;
-  return git(repo, ["log", ...(linhaDoCiclo ? ["--first-parent"] : []), fmt, faixa, "--", caminho])
+  return git(repo, ["log", ...(caminho === null ? ["-1"] : linhaDoCiclo ? ["--first-parent"] : []), fmt, faixa, ...(caminho === null ? [] : ["--", caminho])])
     .split("\x1e")
     .map((r) => r.replace(/^\n+/, ""))
     .filter(Boolean)
@@ -3924,6 +3931,24 @@ export function commitsDoCanonico(repo, faixa, caminho, { linhaDoCiclo = true } 
       // `merge`: o commit tem mais de um pai — o canonico chegou de fora do ciclo (merge de main).
       return { sha: sha.trim(), subject, motivo: motivo.trim() || null, pergunta: pergunta.trim() || null, merge: pais.trim().split(/\s+/).filter(Boolean).length > 1, juntaMain: /^[0-9a-f]{40}$/.test(junta.trim()) };
     });
+}
+
+/**
+ * Os re-planos desde `base` no modo novo, na forma de `commitsDoCanonico`: o que a junção trouxe da linha
+ * de outra fase conta como re-plano do ciclo (`planCommitsThroughJunctions`). O trazido vai sem `motivo`
+ * nem `pergunta`, e `junction` tira o ruling dele: valem na fase em que nasceram, e aqui mudança de alcance
+ * ou de classe só passa pela pré-autorização do ciclo.
+ * O `git log --first-parent` com caminho omite o merge cujo primeiro pai já está em `base`: se ele não é
+ * junção de re-plano, a lista sai null e a fase pergunta, em vez de seguir sem dizer que ele existe.
+ */
+function replanosPelasJuncoes(repo, ciclo, base, caminho) {
+  const found = planCommitsThroughJunctions({ repo, ciclo, base, file: caminho });
+  const listed = new Set(commitsDoCanonico(repo, `${base}..HEAD`, caminho).map((c) => c.sha));
+  if (found.some((c) => c.merge && !listed.has(c.sha))) return null;
+  return found.map(({ sha, junction }) => {
+    const [c] = commitsDoCanonico(repo, sha, null);
+    return junction ? { ...c, junction, motivo: null, pergunta: null } : c;
+  });
 }
 
 /**
@@ -4109,10 +4134,10 @@ export function embrulharSemProducao(comando, { marcaSemCofre = adaptador.MARCA_
 export { executaveisDaVerificacao } from "./verbos.mjs";
 import { executaveisDaVerificacao } from "./verbos.mjs";
 
-export function noPath(nome, repo, PATH = process.env.PATH ?? "", home = process.env.HOME || homedir()) {
-  const executavel = (f) => {
-    try { accessSync(f, fsConstants.X_OK); return true; } catch { return false; }
-  };
+export function noPath(nome, repo, PATH = process.env.PATH ?? "", home = process.env.HOME || homedir(), plataforma = process.platform) {
+  const executavel = (f) => executableNames(f, plataforma).some((c) => {
+    try { accessSync(c, fsConstants.X_OK); return true; } catch { return false; }
+  });
   // `~/…` na Verificação é o home de quem roda (o shell expande; aqui também, senão sai binario-ausente).
   if (nome === "~" || nome.startsWith("~/")) return executavel(path.join(home, nome.slice(1)));
   if (nome.includes("/")) return executavel(path.resolve(repo, nome));
@@ -4607,10 +4632,14 @@ export function auditar({ repo, nota = null, ciclo: cicloPedido = null, ref: ref
       // A adoção grava as conferências antes da autorização (é ela que fecha a adoção).
       if (!adotada && pos(c) < autorizadaEm.get(f.id))
         violacoes.push({ task: id, regra: "conferencia-antes-da-autorizacao", fase: f.id, sha: c.sha });
+      // Task desfeita e refeita vale pela conferência da entrega refeita; só reconferir (publicação,
+      // conserto) não muda a ordem (D-VEGA47-32).
+      const desfeita = marcas.findLast((m) => m.tipo === "desfeita" && m.task === id);
+      const entregue = (desfeita && conferidas.find((m) => m.task === id && pos(m) > pos(desfeita))) ?? c;
       for (const d of t.deps) {
         if (!tasksConduzidas.has(d)) continue;
         const cd = conferidaDe.get(d);
-        if (cd && pos(cd) > pos(c)) violacoes.push({ task: id, regra: "conferida-antes-da-dependencia", dependencia: d, sha: c.sha });
+        if (cd && pos(cd) > pos(entregue)) violacoes.push({ task: id, regra: "conferida-antes-da-dependencia", dependencia: d, sha: entregue.sha });
       }
     }
 
@@ -5842,7 +5871,7 @@ function registrarServido(resto, ciclo, decl, repo) {
  * que sobra é o que a próxima chamada encontraria. JSON no stdout (o `main`
  * sai 1); vai ao log quando há ciclo e o adaptador se lê.
  */
-function gitPrazoEstourado(e, { verbo, repo, ciclo }) {
+function gitPrazoEstourado(e, { verbo, repo, ciclo }, io) {
   const saida = pergunta.perguntar({
     acao: "perguntar",
     motivo: e.codigo,
@@ -5854,7 +5883,7 @@ function gitPrazoEstourado(e, { verbo, repo, ciclo }) {
     detalhe: `${e.message} — nada além do que o git já tinha feito foi gravado; ver o lock antes de repetir`,
   });
   comPonteiro(saida);
-  process.stderr.write(`conducao: ${e.codigo}: ${e.message}\n`);
+  io.stderr.write(`conducao: ${e.codigo}: ${e.message}\n`);
   if (ciclo) {
     try {
       logar(saida, "intencao", undefined, adaptador.lerAdaptador(repo));
@@ -5862,7 +5891,7 @@ function gitPrazoEstourado(e, { verbo, repo, ciclo }) {
       // O adaptador ilegível não esconde o desfecho: o JSON sai igual.
     }
   }
-  process.stdout.write(`${JSON.stringify(saida)}\n`);
+  io.stdout.write(`${JSON.stringify(saida)}\n`);
 }
 
 /**
@@ -5872,8 +5901,8 @@ function gitPrazoEstourado(e, { verbo, repo, ciclo }) {
  * canal. A linha do stderr segue a de antes. Não vai ao log: o adaptador que
  * diz onde ele mora é o que não se leu, ou o log é o recusado. O `main` sai 1.
  */
-function recusaComoPergunta(e, { verbo, ciclo }) {
-  process.stderr.write(`conducao: ${e.codigo}: ${e.message}\n`);
+function recusaComoPergunta(e, { verbo, ciclo }, io) {
+  io.stderr.write(`conducao: ${e.codigo}: ${e.message}\n`);
   let saida;
   try {
     saida = pergunta.perguntar({
@@ -5885,19 +5914,24 @@ function recusaComoPergunta(e, { verbo, ciclo }) {
     });
   } catch (p) {
     // Código fora da forma de motivo: a recusa já está no stderr; o JSON não sai, e o exit segue 1.
-    process.stderr.write(`conducao: recusa sem pergunta (${p.message})\n`);
+    io.stderr.write(`conducao: recusa sem pergunta (${p.message})\n`);
     return;
   }
-  process.stdout.write(`${JSON.stringify(comPonteiro(saida))}\n`);
+  io.stdout.write(`${JSON.stringify(comPonteiro(saida))}\n`);
 }
 
-export function main(argv) {
+/**
+ * O verbo da linha de comando. `io` é a saída, o ambiente e a pasta de quem chama (padrão: os do
+ * processo). Devolve o código de saída; o `maestra-laco` devolve a promessa dele.
+ */
+export function main(argv, deQuemChama) {
+  const io = { stdout: process.stdout, stderr: process.stderr, env: process.env, cwd: process.cwd(), ...deQuemChama };
   const [verbo, ...resto] = argv;
   const repoFlag = flag(resto, "--repo");
-  let repo = path.resolve(repoFlag ?? process.cwd());
+  let repo = path.resolve(io.cwd, repoFlag ?? ".");
   const ciclo = flag(resto, "--ciclo");
   const sair = (codigo, msg) => {
-    process.stderr.write(`conducao: ${msg}\n`);
+    io.stderr.write(`conducao: ${msg}\n`);
     return codigo;
   };
   try {
@@ -5912,12 +5946,12 @@ export function main(argv) {
         exigirFases: lista("--exigir-fases"),
         exigirEncerramentos: lista("--exigir-encerramentos"),
       });
-      process.stdout.write(`${JSON.stringify(saida)}\n`);
+      io.stdout.write(`${JSON.stringify(saida)}\n`);
       return saida.violacoes.length ? 1 : 0;
     }
     if (verbo === "conferir-workflows") {
       const saida = conferirWorkflows({ repo });
-      process.stdout.write(`${JSON.stringify(saida)}\n`);
+      io.stdout.write(`${JSON.stringify(saida)}\n`);
       return saida.ok ? 0 : 1;
     }
     if (verbo === "ci") {
@@ -5929,7 +5963,7 @@ export function main(argv) {
       const problemas = [runs.erro, prLido.erro].filter(Boolean);
       if (problemas.length) {
         const p = pergunta.perguntar({ acao: "perguntar", motivo: "entrada-invalida", ...(ciclo ? { ciclo } : {}), problemas, detalhe: `o ci não lê a entrada: ${problemas.join("; ")}` });
-        process.stdout.write(`${JSON.stringify(comPonteiro(p))}\n`);
+        io.stdout.write(`${JSON.stringify(comPonteiro(p))}\n`);
         return 1;
       }
       const saida = decidirCi({
@@ -5941,7 +5975,7 @@ export function main(argv) {
         ...(prazo !== undefined ? { prazoMin: prazo } : {}),
         veredito: vereditoDoCi(repo),
       });
-      process.stdout.write(`${JSON.stringify(saida)}\n`);
+      io.stdout.write(`${JSON.stringify(saida)}\n`);
       return 0;
     }
     if (verbo === "reinicio-valido") {
@@ -5949,7 +5983,7 @@ export function main(argv) {
       if (!arquivo) return sair(2, "reinicio-valido exige --arquivo <ponte-reinicio.json>");
       const { confirmacao } = carregarReinicio(arquivo, flag(resto, "--ponte-ativa-desde"), repo);
       const saida = confirmacao ?? { valido: false, motivo: "sem-registro" };
-      process.stdout.write(`${JSON.stringify(saida)}\n`);
+      io.stdout.write(`${JSON.stringify(saida)}\n`);
       return saida.valido ? 0 : 1;
     }
     if (verbo === "maestra-laco") {
@@ -5958,9 +5992,9 @@ export function main(argv) {
       if (!sessao) return sair(2, "maestra-laco exige --sessao <id desta sessão>");
       const entrada = lerEntrada(flag(resto, "--entrada") ?? "{}", "--entrada");
       if (entrada.erro) return sair(2, `maestra-laco: ${entrada.erro}`);
-      const tree = repoFlag ?? process.cwd();
-      emitirLaco({ repo: tree, ciclo, sessao, entry: entrada.valor });
-      return 0;
+      const tree = repoFlag ?? io.cwd;
+      const codigo = emitirLaco({ repo: tree, ciclo, sessao, entry: entrada.valor }, io);
+      return codigo;
     }
     if (verbo === "pre-voo") {
       const herdeira = resto.includes("--herdeira");
@@ -5970,12 +6004,12 @@ export function main(argv) {
       const saida = preVoo({ repo, ciclo: ciclo ?? null, herdeira, entrada: entrada.valor ?? {} });
       comPonteiro(saida);
       if (ciclo && saida.acao === "perguntar") logar(saida, "intencao", undefined, adaptador.lerAdaptador(repo));
-      process.stdout.write(`${JSON.stringify(saida)}\n`);
+      io.stdout.write(`${JSON.stringify(saida)}\n`);
       return saida.acao === "perguntar" ? 1 : 0;
     }
     if (!ciclo) return sair(2, "--ciclo é obrigatório");
     if (verbo === "criar-ramo") {
-      process.stdout.write(`${JSON.stringify(criarRamo({ repo, ciclo, tipo: flag(resto, "--tipo"), modo: flag(resto, "--modo") ?? null }))}\n`);
+      io.stdout.write(`${JSON.stringify(criarRamo({ repo, ciclo, tipo: flag(resto, "--tipo"), modo: flag(resto, "--modo") ?? null }))}\n`);
       return 0;
     }
     if (verbo === "etapa") {
@@ -6000,22 +6034,22 @@ export function main(argv) {
         }
       }
       const saida = pedidoDaEtapa({ repo, ciclo, etapa: resto[0]?.startsWith("--") ? undefined : resto[0], rodada, arvore, ramo, contexto });
-      process.stdout.write(`${JSON.stringify(saida)}\n`);
+      io.stdout.write(`${JSON.stringify(saida)}\n`);
       return 0;
     }
     if (verbo === "conferir" && !resto.some((a) => /^T\d{1,3}$/.test(a))) return sair(2, "conferir exige T<k>");
-    if (repoFlag === undefined && (VERBOS_DA_ARVORE.has(verbo) || VERBOS_GIT.has(verbo))) repo = arvoreDoCiclo(ciclo);
+    if (repoFlag === undefined && (VERBOS_DA_ARVORE.has(verbo) || VERBOS_GIT.has(verbo))) repo = arvoreDoCiclo(ciclo, io.cwd);
     const decl = adaptador.lerAdaptador(repo);
     if (verbo === "registrar-evento") {
-      process.stdout.write(`${JSON.stringify(registrarEvento(resto, ciclo, decl))}\n`);
+      io.stdout.write(`${JSON.stringify(registrarEvento(resto, ciclo, decl))}\n`);
       return 0;
     }
     if (verbo === "servido") {
-      process.stdout.write(`${JSON.stringify(registrarServido(resto, ciclo, decl, repo))}\n`);
+      io.stdout.write(`${JSON.stringify(registrarServido(resto, ciclo, decl, repo))}\n`);
       return 0;
     }
     if (verbo === "voltar-a-perguntar") {
-      process.stdout.write(`${JSON.stringify(voltarAPerguntar({ ciclo, motivo: flag(resto, "--motivo"), recibo: flag(resto, "--recibo"), decl }))}\n`);
+      io.stdout.write(`${JSON.stringify(voltarAPerguntar({ ciclo, motivo: flag(resto, "--motivo"), recibo: flag(resto, "--recibo"), decl }))}\n`);
       return 0;
     }
     if (VERBOS_GIT.has(verbo)) {
@@ -6023,7 +6057,7 @@ export function main(argv) {
       logar(saida, saida.acao === "perguntar" ? "intencao" : "registrado", undefined, decl);
       for (const e of eventosDeConserto(saida)) logar(e, "registrado", undefined, decl);
       logarEntrega(saida, { repo, ciclo, decl });
-      process.stdout.write(`${JSON.stringify(saida)}\n`);
+      io.stdout.write(`${JSON.stringify(saida)}\n`);
       // Escrita parcial (T17): a marca está no ramo, a cópia não — sai 1 com o JSON, para a maestra rodar o remédio.
       return saida.acao === "perguntar" || saida.acao === gitConducao.DESFECHO_SEM_COPIA ? 1 : 0;
     }
@@ -6053,7 +6087,7 @@ export function main(argv) {
       const regravar = despachoDoRepo(repo)?.regravarCalibracao;
       const registro = registroDoLog({ ciclo, decl });
       const saida = andarOsPassos({ proximo: chamarProximo, executar: executarPasso, registro, calibrar: calibrarComMarca(regravar), ...destinoDoAndar({ repo, ciclo, decl, registro, aprovacoes: entrada.valor?.aprovacoes }) });
-      process.stdout.write(`${JSON.stringify(saida)}\n`);
+      io.stdout.write(`${JSON.stringify(saida)}\n`);
       if (saida.parou === "passo-falhou" || saida.parou === "sem-avanco" || saida.parou === "calibracao-falhou") return 1;
       return 0;
     }
@@ -6061,7 +6095,7 @@ export function main(argv) {
     if (verbo === "proximo") {
       const { reinicio, confirmacao } = carregarReinicio(flag(resto, "--reinicio"), flag(resto, "--ponte-ativa-desde"), repo);
       if (confirmacao && !confirmacao.valido)
-        process.stderr.write(`conducao: registro de reinício ignorado (${confirmacao.motivo}) — a queda não fica coberta\n`);
+        io.stderr.write(`conducao: registro de reinício ignorado (${confirmacao.motivo}) — a queda não fica coberta\n`);
       if (resto.includes("--nivel")) return sair(2, MOTIVO_SEM_NIVEL);
       const entrada = lerEntrada(flag(resto, "--entrada"), "--entrada");
       saida = proximo({
@@ -6083,7 +6117,7 @@ export function main(argv) {
     else if (verbo === "maestra-atendeu") {
       saida = gitConducao.gravarAtendido({ repo, ciclo, nonce: flag(resto, "--nonce"), sessao: flag(resto, "--sessao-criada") });
       logar(saida, saida.acao === "perguntar" ? "intencao" : "registrado", undefined, decl);
-      process.stdout.write(`${JSON.stringify(saida)}\n`);
+      io.stdout.write(`${JSON.stringify(saida)}\n`);
       return saida.acao === "perguntar" ? 1 : 0;
     } else if (verbo === "maestra-retomar") saida = gitConducao.lerRegistroDaMaestra({ repo, ciclo });
     else if (verbo === "maestra") {
@@ -6105,15 +6139,16 @@ export function main(argv) {
       // D-VEGA34-7: o par sessão local → ciclo, para o gancho `pergunta-na-maestra` achar a maestra.
       // A falha do marcador não trava o verbo, mas sai na resposta: sem ele a maestra não recebe as perguntas.
       try {
-        if (!gravarMarcadorDaMaestra({ sessao: (VAR_DA_SESSAO_LOCAL && process.env[VAR_DA_SESSAO_LOCAL]) || null, ciclo })) {
-          saida.marcador = `nao-gravado: sem id de sessao valido em ${VAR_DA_SESSAO_LOCAL || "(variavel nao declarada)"}`;
+        const variavel = varDaSessaoLocal();
+        if (!gravarMarcadorDaMaestra({ sessao: (variavel && io.env[variavel]) || null, ciclo })) {
+          saida.marcador = `nao-gravado: sem id de sessao valido em ${variavel || "(variavel nao declarada)"}`;
         }
       } catch (e) {
         saida.marcador = `nao-gravado: ${e?.code ?? e?.name ?? "erro"}`;
       }
-      if (saida.marcador) process.stderr.write(`conducao maestra: marcador ${saida.marcador}; as perguntas das filhas nao chegam por gancho\n`);
+      if (saida.marcador) io.stderr.write(`conducao maestra: marcador ${saida.marcador}; as perguntas das filhas nao chegam por gancho\n`);
       logar(saida, "intencao", undefined, decl);
-      process.stdout.write(`${JSON.stringify(saida)}\n`);
+      io.stdout.write(`${JSON.stringify(saida)}\n`);
       return saida.acao === "perguntar" ? 1 : 0;
     }
     else if (verbo === "conferir") {
@@ -6121,21 +6156,21 @@ export function main(argv) {
       saida = conferir({ repo, ciclo, task });
       if (saida.acao === "perguntar") {
         logar(saida, "intencao", undefined, decl);
-        process.stdout.write(`${JSON.stringify(saida)}\n`);
+        io.stdout.write(`${JSON.stringify(saida)}\n`);
         return 1;
       }
     } else
       return sair(2, `verbo desconhecido: ${verbo ?? "(nenhum)"} — proximo | andar | conferir | retomar | auditar | pre-voo | etapa | criar-ramo | registrar-evento | ${[...VERBOS_GIT].join(" | ")} | voltar-a-perguntar`);
-    process.stdout.write(`${JSON.stringify(saida)}\n`);
+    io.stdout.write(`${JSON.stringify(saida)}\n`);
     return 0;
   } catch (e) {
     if (e instanceof ErroGitPrazo) {
-      gitPrazoEstourado(e, { verbo, repo, ciclo });
+      gitPrazoEstourado(e, { verbo, repo, ciclo }, io);
       return 1;
     }
     if (e instanceof ErroPlano) return sair(e.codigo === "teto-do-chamador" ? 2 : 1, `${e.codigo}: ${e.message}`);
     if (e instanceof adaptador.ErroAdaptador || e instanceof logEventos.ErroLogV0) {
-      recusaComoPergunta(e, { verbo, ciclo });
+      recusaComoPergunta(e, { verbo, ciclo }, io);
       return 1;
     }
     return sair(2, e.stack ?? String(e));
@@ -6143,7 +6178,11 @@ export function main(argv) {
 }
 
 const direto = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-if (direto) process.exitCode = main(process.argv.slice(2));
+if (direto) {
+  const codigo = main(process.argv.slice(2));
+  if (typeof codigo === "number") process.exitCode = codigo;
+  else codigo.then((c) => (process.exitCode = c));
+}
 
 export const SCRIPT = fileURLToPath(import.meta.url);
 /** O `proximo` do `andar`: ponteiro e intenção no log; fora de `main` para o extrator de códigos ler só `return` com literal. */

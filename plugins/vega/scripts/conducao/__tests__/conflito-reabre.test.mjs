@@ -11,7 +11,6 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "nod
 import path from "node:path";
 import test from "node:test";
 import { caminhoDoContrato, decidirConflitoDoTrazer, trazer } from "../git-conducao.mjs";
-import { ENV_GIT } from "../git-exec.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 
 const CICLO_REAL = "TESTE-32-conflito";
@@ -264,14 +263,14 @@ test("diff do conflito que falha pergunta em vez de reabrir a task", (t) => {
   f("commit", "-q", "-m", `${CICLO_REAL}-F1/T1 — clinico`);
   f("push", "-q", "origin", `HEAD:${ref}`);
   const head = g("rev-parse", "HEAD");
-  // `trazer` em processo: o `git` de mentira entra pelo PATH que o `git-exec` repassa (`ENV_GIT`), só nesta chamada.
-  const pathAntes = ENV_GIT.PATH;
-  ENV_GIT.PATH = `${bin}:${pathAntes}`;
+  // `trazer` em processo: o `git` de mentira entra pelo PATH que o `git-exec` repassa (`envGit`), só nesta chamada.
+  const pathAntes = process.env.PATH;
+  process.env.PATH = `${bin}:${pathAntes}`;
   let saida;
   try {
     saida = trazer({ repo: maestra, ciclo: CICLO_REAL, task: "T1", tentativa: 1 });
   } finally {
-    ENV_GIT.PATH = pathAntes;
+    process.env.PATH = pathAntes;
   }
   assert.ok(Number(readFileSync(contador, "utf8")) >= 3, "o diff de mentira chegou a falhar na 2ª volta");
   assert.equal(saida.acao, "perguntar", JSON.stringify(saida));

@@ -80,3 +80,54 @@ export function receiveJoined({ repo, ciclo, phase, fence = () => {} }) {
   if (!files.length) throw new ErroPlano("junta-falhou", `a linha não recebeu a ponta juntada: ${String(merge.erro).split("\n").slice(-2).join(" | ")}`);
   return { conflict: true, tip, files, tasks: tasksOfLine(repo, tip, files) };
 }
+
+/** Os dois merges que a condução faz sozinha entre linha e ramo: a linha que recebe a ponta juntada, e a junção da entrega. */
+const isJunctionSubject = (subject, ciclo) => {
+  const found = /^Linha de F\d{1,2} recebe a ponta juntada de (\S+)$/.exec(subject) ?? /^Junta a F\d{1,2} ao ciclo (\S+): (?:desfaz )?T\d{1,3}$/.exec(subject);
+  return found?.[1] === ciclo;
+};
+
+/**
+ * Os commits que mexeram em `file` de `base` até HEAD, do mais novo ao mais antigo, seguindo as junções
+ * de fase: `{ sha, merge, junction }`. No modo novo o re-plano nasce na linha de uma fase e chega às outras pelo
+ * segundo pai do merge da junção; o `--first-parent` sozinho não o vê. O merge da junção dá lugar aos
+ * commits que trouxe (`junction: true`) só quando tudo nele é re-plano do ciclo: assunto da condução, dois
+ * pais, `file` igual ao da mescla sem mão, e, do lado trazido, nenhum commit da `main`, nenhum outro merge
+ * que mude `file` e nenhum que descarte a mudança de um pai (a junção a tiraria daqui sem commit que o
+ * diga). Senão fica o próprio merge, que quem lê trata como merge de fora.
+ */
+export function planCommitsThroughJunctions({ repo, ciclo, base, file }) {
+  const lines = (args) => run(repo, args).split("\n").filter(Boolean);
+  // Saída 1 é o caminho (ou a árvore) que não existe; prazo estourado e falha do git lançam.
+  const blobAt = (tree) => {
+    const r = attempt(repo, ["rev-parse", "-q", "--verify", `${tree}:${file}`]);
+    if (r.status !== 0 && r.status !== 1) throw new ErroPlano("plano-ilegivel", `não li ${file} em ${tree.slice(0, 8)}: ${String(r.erro).split("\n")[0]}`);
+    return r.saida;
+  };
+  // Só o "não" do git (saída 1) prova que o commit não é da main; ref ausente ou erro não prova.
+  const outsideMain = (sha) => attempt(repo, ["merge-base", "--is-ancestor", sha, "refs/remotes/origin/main"]).status === 1;
+  const mergedClean = (sha, first, second) => {
+    // Conflito em algum arquivo ainda dá a árvore, e só importa se `file` está entre eles; falha não dá árvore.
+    const r = attempt(repo, ["merge-tree", "--write-tree", "--name-only", "--no-messages", first, second]);
+    const [tree, ...conflicted] = r.saida.split("\n");
+    return /^[0-9a-f]{40,64}$/.test(tree) && !conflicted.includes(file) && blobAt(tree) === blobAt(sha);
+  };
+  const walk = (tip, not, inside = false) => {
+    const range = [tip, ...not.map((n) => `^${n}`)];
+    const plain = new Set(lines(["rev-list", "--first-parent", "--no-merges", ...range, "--", file]));
+    return lines(["rev-list", "--first-parent", "--parents", ...range]).flatMap((line) => {
+      const [sha, first, ...others] = line.split(" ");
+      if (!others.length) return plain.has(sha) ? [{ sha, merge: false, junction: false }] : [];
+      const opaque = [{ sha, merge: true, junction: false }];
+      if (blobAt(sha) === blobAt(first)) return !inside || others.every((o) => mergedClean(sha, first, o)) ? [] : opaque;
+      if (others.length > 1 || !isJunctionSubject(run(repo, ["log", "-1", "--format=%s", sha]), ciclo) || !mergedClean(sha, first, others[0])) return opaque;
+      // Dentro de uma junção, a linha que só recebeu o que este lado já tem não traz nada de novo.
+      if (inside && !lines(["rev-list", "-1", others[0], ...not.map((n) => `^${n}`)]).length) return [];
+      const brought = walk(others[0], [...not, first], true);
+      if (!brought.length || !brought.every((c) => !c.merge && outsideMain(c.sha))) return opaque;
+      return brought.map((c) => ({ ...c, junction: true }));
+    });
+  };
+  const seen = new Set();
+  return walk("HEAD", [base]).filter((c) => !seen.has(c.sha) && seen.add(c.sha));
+}

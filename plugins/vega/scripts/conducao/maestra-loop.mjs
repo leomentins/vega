@@ -15,7 +15,7 @@
  * recebido da condutora de fechamento). Ação `publicar` feita sem resultado não é publicação.
  */
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -27,6 +27,7 @@ import { chaveDaPublicacao, exigirPerguntaDaPublicacao, lerSinsDaPublicacao, pec
 import { diagnoseRed, lastGreen, nextRound, provingReasons, readRunDetail, readRuns, roundBase, roundJunctions } from "./ci-round.mjs";
 import { git, tentarGit } from "./git-exec.mjs";
 import { DESFECHO_SEM_COPIA, ligarDependencias } from "./git-conducao.mjs";
+import { linkEntry, removeLinkedTree } from "./linked-tree.mjs";
 import { joinDelivery, openRefusals, undoDelivery, resendJoinedCopy } from "./join.mjs";
 import { LEGACY_YES_MARKS } from "./legacy-yes-marks.mjs";
 import { ErroPlano, lerPlanoCongelado, lerPlanoNoCommit, publicaNaConducao, withMarkedDependencies } from "./ler-plano.mjs";
@@ -591,7 +592,7 @@ function wakes(state) {
 /** A publicação que ainda segura quem depende: a do ramo (a `feita` na linha não basta) e a sem `ok`. */
 const unreleased = (state) => new Set([...(state.unreleased ?? state.unpublished ?? []), ...(state.unrecorded ?? [])]);
 
-/** As fases sem condutora viva com task pronta: dependências de fora já no ramo, e o banco livre. */
+/** As fases sem condutora viva com task pronta: as dependências da própria fase feitas, as de fora já no ramo, e o banco livre. */
 export function readyPhases(state) {
   return state.plan.fases.filter((f) => {
     if (liveConductor(state, f.id)) return false;
@@ -599,7 +600,7 @@ export function readyPhases(state) {
       if (state.done.has(id)) return false;
       const t = state.plan.porId.get(id);
       // Dependente de publicação pendente não abre, nem a fase dele.
-      return t.deps.every((d) => !unreleased(state).has(d) && (phaseOf(state, d) === f.id ? true : state.joined.has(d))) && !(t.migracao && state.databaseHeld?.(id));
+      return t.deps.every((d) => !unreleased(state).has(d) && (phaseOf(state, d) === f.id ? state.done : state.joined).has(d)) && !(t.migracao && state.databaseHeld?.(id));
     });
   });
 }
@@ -697,7 +698,10 @@ export function nextMaestraStep(state) {
 
 const privateCache = () => path.join(process.env.XDG_CACHE_HOME || path.join(homedir(), ".cache"), "conducao-publica");
 
-/** A árvore no commit da rodada verde: a publicação sai dela, nunca da árvore que anda. */
+/**
+ * A árvore no commit da rodada verde: a publicação sai dela, nunca da árvore que anda. Ela fica em disco:
+ * no Windows, apagar só com `removeLinkedTree` (o git atravessa a junction e leva as dependências).
+ */
 export function publishTree({ repo, ciclo, sha, root = privateCache() }) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const dir = path.join(root, `conducao-publica-${ciclo}-${short(sha)}`);
@@ -707,9 +711,7 @@ export function publishTree({ repo, ciclo, sha, root = privateCache() }) {
     const at = tentarGit(dir, ["rev-parse", "HEAD"]);
     const dirty = tentarGit(dir, ["status", "--porcelain"]);
     if (at.status === 0 && at.saida.trim() === full && dirty.status === 0 && !dirty.saida.trim()) return dir;
-    tentarGit(repo, ["worktree", "remove", "--force", dir]);
-    rmSync(dir, { recursive: true, force: true });
-    tentarGit(repo, ["worktree", "prune"]);
+    removeLinkedTree(repo, dir);
   }
   git(repo, ["-c", "core.hooksPath=/dev/null", "worktree", "add", "--quiet", "--detach", dir, full]);
   const linked = ligarDependencias(repo, dir);
@@ -758,9 +760,7 @@ export function undoFromClosedLine({ repo, ciclo, phase, task, motivo }) {
     const done = joined.acao === "juntada" || joined.acao === "ja-juntada";
     return { acao: done ? "desfeita" : "desfazimento-falhou", ciclo, task, tasks: undone.tasks, juncao: joined.acao, ...(joined.motivo ? { motivo: joined.motivo } : {}) };
   } finally {
-    tentarGit(repo, ["worktree", "remove", "--force", dir]);
-    rmSync(folder, { recursive: true, force: true });
-    tentarGit(repo, ["worktree", "prune"]);
+    removeLinkedTree(repo, dir, { folder });
   }
 }
 
@@ -852,7 +852,7 @@ function judgesTree(repo, pieces) {
   if (spawnSync("tar", ["-xf", tar, "-C", dir]).status !== 0) return null;
   rmSync(tar);
   const modules = path.join(path.dirname(path.resolve(repo, git(repo, ["rev-parse", "--git-common-dir"]))), "node_modules");
-  if (existsSync(modules)) symlinkSync(modules, path.join(dir, "node_modules"), "dir");
+  if (existsSync(modules)) linkEntry(modules, path.join(dir, "node_modules"));
   return dir;
 }
 

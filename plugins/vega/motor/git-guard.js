@@ -651,6 +651,51 @@ function consumeAllow(allow) {
   });
 }
 
+// APAGAR RAMO REMOTO PASSA na sessao, entao a linha de liberacao gravada para ele nunca chegava ao
+// consumo la embaixo e ficava pendurada. Aqui ela se gasta quando o comando roda; recusa nenhuma
+// muda. So a linha que fala do proprio push: a de outro comando da mesma chamada fica.
+const isRemoteDelete = ({ sub, args }) =>
+  sub === "push" &&
+  (hasLong(args, "--delete") || hasShort(args, "d") || args.some((a) => /^\+?:./.test(a)));
+
+// Linha generica (`git push`) pode ser de um push forcado: so se gasta a que fala em apagar.
+const MENTIONS_REMOTE_DELETE = /(?:^|\s)(?:--delete\b|-[a-zA-Z]*d[a-zA-Z]*(?=\s|$)|["']?\+?:\S)/;
+
+function burnRemoteDeleteAllow(root, cmd) {
+  if (!root || !gitInvocations(cmd).some(isRemoteDelete)) return;
+  const p = path.join(root, ".claude", "state", "git-guard-allow");
+  let lines;
+  try {
+    if (!fs.existsSync(p)) return;
+    lines = fs.readFileSync(p, "utf8").split("\n").map((l) => l.trim());
+  } catch (e) {
+    logEvent(root, { ts: new Date().toISOString(), action: "allow-read-failed", err: String(e), cmd });
+    return;
+  }
+  const candidates = lines.filter(
+    (l) => l && !l.startsWith("#") && cmd.includes(l) && MENTIONS_REMOTE_DELETE.test(l),
+  );
+  for (const part of normalizeTokens(cmd).split(ABRE_COMANDO)) {
+    if (!gitInvocations(part).some(isRemoteDelete)) continue;
+    const segment = part.trim();
+    // `ciclo-A` tambem cabe em `ciclo-A-2`: vence a linha mais longa contida no push, e so na falta
+    // dela a que contem o push (a que autorizou a chamada inteira).
+    const longest = (test) =>
+      candidates.filter((l) => test(normalizeTokens(l))).sort((a, b) => b.length - a.length)[0];
+    const line = longest((l) => segment.includes(l)) ?? longest((l) => l.includes(segment));
+    if (line === undefined) continue;
+    candidates.splice(candidates.indexOf(line), 1);
+    logEvent(root, {
+      ts: new Date().toISOString(),
+      action: consumeAllow({ p, line }) ? "allow-spent-remote-delete" : "allow-consume-failed",
+      op: "git push --delete",
+      tier: "global",
+      line,
+      cmd,
+    });
+  }
+}
+
 function logEvent(cwd, payload) {
   try {
     const dir = path.join(cwd, ".claude", "state");
@@ -1027,6 +1072,9 @@ function soNoRepositorioTemporario(cmd, cwd) {
   return operacoes > 0;
 }
 
+const sigDecodeTarget = (t) =>
+  t.replace(/[\uE000-\uE07F]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xe000));
+
 // ultimo redirecionador explicito vence (`git -C` > `cd`), senao cwd.
 function sigDirEfetivo(scan, cwd) {
   let dir = cwd;
@@ -1036,11 +1084,28 @@ function sigDirEfetivo(scan, cwd) {
     const alvo = m[1] || m[2];
     if (alvo && alvo !== "-") {
       try {
-        dir = path.resolve(cwd, sigCanonSpec(alvo.replace(/^["']|["']$/g, "")));
+        dir = path.resolve(cwd, sigCanonSpec(sigDecodeTarget(alvo.replace(/^["']|["']$/g, ""))));
       } catch {}
     }
   }
   return dir;
+}
+
+// Alvo citado de `cd`/`git -C` lido por inteiro: `sigSemAspas` apaga o literal com espaco, e
+// `git -C "<arvore com espaco>" add .` ficava no cwd. O espaco viaja numa faixa privada do Unicode
+// ate o `path.resolve`. Leitura A MAIS (par de `quotedTargetDir`, em `.claude/hooks/lib/shell-path.js`).
+// A janela de 4096 e o PATH_MAX do Linux: comando longo com muitas aspas nao vira custo quadratico.
+const SIG_REDIRECT_TARGET = /(?:^|[\s;|&])(?:cd|-C)\s+[^\s;|&"']*$/;
+function sigQuotedTargetDir(cmd, cwd) {
+  const repl = (_m, single, double, offset, whole) => {
+    const inner = single ?? double;
+    if (inner !== "" && SIG_REDIRECT_TARGET.test(whole.slice(Math.max(0, offset - 4096), offset)))
+      return inner.replace(/[ \t\r\n;|&]/g, (c) => String.fromCharCode(0xe000 + c.charCodeAt(0)));
+    return inner === "" || /\s/.test(inner) ? SIG_LITERAL : inner;
+  };
+  // Uma passada so: apostrofo dentro de aspas duplas (`"don't"`) nao abre literal.
+  const text = cmd.replace(/'([^']*)'|"((?:[^"\\]|\\.)*)"/g, repl);
+  return sigDirEfetivo(text, cwd);
 }
 
 const sigTokens = (resto) => (resto || "").trim().split(/\s+/).filter(Boolean);
@@ -1276,7 +1341,9 @@ function indiceCompartilhado(input, cmd, isSubagent) {
     const cwd = input.cwd || process.cwd();
     const scan = sigSemAspas(cmd);
     const { hit, owned } = sigAnalisar(scan);
-    const dir = sigDirEfetivo(scan, cwd);
+    // basta uma leitura cair na principal para a regra valer
+    const dirs = [sigDirEfetivo(scan, cwd), sigQuotedTargetDir(cmd, cwd)];
+    const dir = dirs.find((d) => sigArvore(d).isMain === true) ?? dirs[0];
     const arvore = sigArvore(dir);
     raizDoLog = arvore.root || cwd;
     const modo = isSubagent ? "hard" : sigModo(raizDoLog);
@@ -1516,7 +1583,10 @@ process.stdin.on("end", () => {
       const naPropria = descarteNaArvorePropria(cmd, cwdDoComando);
       hit = BLOCKED.find((regra) => !(naPropria && regra[2]) && match(regra));
     }
-    if (!hit) process.exit(0);
+    if (!hit) {
+      if (!isSubagent) burnRemoteDeleteAllow(raiz, cmd);
+      process.exit(0);
+    }
 
     // antes do one-shot, para nao queimar uma linha de allow num comando que passaria sozinho
     if (!isSubagent && hit[1].startsWith("git worktree remove")) {
@@ -1534,6 +1604,7 @@ process.stdin.on("end", () => {
           motivo,
           cmd,
         });
+        burnRemoteDeleteAllow(raiz, cmd);
         process.exit(0);
       }
     }
@@ -1556,6 +1627,8 @@ process.stdin.on("end", () => {
           tier,
           cmd,
         });
+        // a mesma chamada pode apagar ramo remoto com a linha dele, alem da que acabou de se gastar
+        if (!MENTIONS_REMOTE_DELETE.test(allow.line)) burnRemoteDeleteAllow(raiz, cmd);
         process.exit(0);
       }
     }

@@ -22,6 +22,7 @@ import { comandoDaVerificacao, lerPlanoNoCommit, withMarkedDependencies } from "
 import { heldByRepeatedRefusal, lerMarcas } from "../marcas.mjs";
 import { nextMaestraStep, readLoopState } from "../maestra-loop.mjs";
 import { setLinePhase } from "../phase-line.mjs";
+import { doMolde } from "./molde.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../../../../../..");
@@ -99,13 +100,8 @@ function write(dir, file, text) {
 
 const gitIn = (dir) => (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-/**
- * `files` entram no commit base (o `main`); `adapter` copia a declaração do projeto de teste para o
- * repositório, e `adapterExtra` acrescenta export ao código dela.
- */
-function world(t, { tasks = TWO, files = {}, adapter = false, adapterExtra = null } = {}) {
-  const base = pastaTemporaria("join-");
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+/** O `main`, o ramo do ciclo e o plano já no origin, montados uma vez por combinação de opções. */
+function mount(base, { tasks, files, adapter, adapterExtra }) {
   const origin = path.join(base, "origin.git");
   const repo = path.join(base, "repo");
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
@@ -131,6 +127,20 @@ function world(t, { tasks = TWO, files = {}, adapter = false, adapterExtra = nul
   g("commit", "-q", "-m", "plano");
   g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo ramo maestra", "-m", `Conducao-Ciclo-Id: ${CYCLE}`);
   g("push", "-q", "origin", `ciclo-${CYCLE}`);
+}
+
+/**
+ * `files` entram no commit base (o `main`); `adapter` copia a declaração do projeto de teste para o
+ * repositório, e `adapterExtra` acrescenta export ao código dela.
+ */
+function world(t, { tasks = TWO, files = {}, adapter = false, adapterExtra = null } = {}) {
+  const base = pastaTemporaria("join-");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const options = { tasks, files, adapter, adapterExtra };
+  doMolde(base, options, (dir) => mount(dir, options));
+  const origin = path.join(base, "origin.git");
+  const repo = path.join(base, "repo");
+  const g = gitIn(repo);
   const start = g("rev-parse", "HEAD");
 
   const lines = new Map();

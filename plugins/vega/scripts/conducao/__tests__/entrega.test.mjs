@@ -15,6 +15,7 @@ import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
 import { lerAviso } from "../conducao.mjs";
 import { TABELA_DE_PRECO, custoDoProjeto, entregar, entregasDaTask } from "../entrega.mjs";
 import * as logEventos from "../log-eventos.mjs";
+import { rodar as conduzir } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -120,7 +121,7 @@ test("no CLI o verbo entregar grava uma entrega só e a segunda volta como já e
   logEventos.registrar({ ciclo: CICLO, ...tomada(NONCE_A, 1) }, { procedencia: "registrado", quando: new Date(Date.now() - 60000).toISOString(), pasta: log });
   const limpo = { ...process.env, ALTAIR_CONDUCAO_LOG_DIR: log, SISTOLI_AGENTE: "orca" };
   delete limpo.CLAUDECODE;
-  const rodar = (...args) => spawnSync(process.execPath, [SCRIPT, "entregar", "T12", ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8", env: limpo });
+  const rodar = (...args) => conduzir(["entregar", "T12", ...args, "--repo", dir, "--ciclo", CICLO], { env: limpo });
   const args = ["--desfecho", "OK", "--sha", SHA, "--nonce", NONCE_A, "--host", "orca", "--modelo", "opus-5", "--tokens-in", "10", "--tokens-out", "5"];
   const um = rodar(...args);
   assert.equal(um.status, 0, um.stderr);
@@ -138,7 +139,7 @@ test("a entrega grava custo e host no log e sai com erro quando o log não grava
   logEventos.registrar({ ciclo: CICLO, ...tomada(NONCE_A, 1) }, { procedencia: "registrado", quando: new Date(Date.now() - 60000).toISOString(), pasta: log });
   const env = { ...process.env, ALTAIR_CONDUCAO_LOG_DIR: log, SISTOLI_AGENTE: "orca" };
   delete env.CLAUDECODE;
-  const rodar = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8", env });
+  const rodar = (...args) => conduzir([...args, "--repo", dir, "--ciclo", CICLO], { env });
   const entrega = rodar("entregar", "T12", "--desfecho", "OK", "--sha", SHA, "--nonce", NONCE_A, "--host", "orca", "--modelo", "opus-5", "--tokens-in", "10");
   assert.equal(entrega.status, 0, entrega.stderr);
   const gravada = linhas().find((l) => l.linha === "evento" && l.acao === "entrega");
@@ -154,7 +155,8 @@ test("a entrega grava custo e host no log e sai com erro quando o log não grava
   for (const args of [["tomar", "T13", "--nonce", NONCE_B], ["entregar", "T13", "--desfecho", "OK", "--sha", SHA, "--nonce", NONCE_B]]) {
     mkdirSync(path.join(dir, ".agents", "ciclo", "vega", CICLO, "notes"), { recursive: true });
     writeFileSync(path.join(dir, ".agents", "ciclo", "vega", CICLO, "notes", "prazos-medidos-T2.md"), "operaria-p99-min: 493\n");
-    const r = rodar(...args);
+    // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+    const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8", env });
     assert.notEqual(r.status, 0, `${args[0]} não pode reportar sucesso sem gravar`);
     assert.match(r.stderr, /log-nao-gravado/);
     assert.doesNotMatch(r.stdout, /"acao":"(tomada|entrega)"/);

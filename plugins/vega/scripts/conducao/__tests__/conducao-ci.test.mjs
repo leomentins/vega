@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { BOTOES } from "../botoes.mjs";
 import { comPassosDoRamo, decidirCi, gatilhoDePush } from "../conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -31,7 +32,7 @@ const PR_OK = { number: 502, state: "OPEN", mergeable: "MERGEABLE", mergeStateSt
 const run = (extra) => ({ databaseId: 9001, headSha: SHA, status: "completed", conclusion: "success", createdAt: depois(1), workflowName: "CI", ...extra });
 
 function cli(args) {
-  const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
+  const r = rodar([...args]);
   return { status: r.status, saida: r.stdout.trim() ? JSON.parse(r.stdout.trim()) : null, erro: r.stderr };
 }
 
@@ -92,7 +93,8 @@ test("proposta que nao aponta para o sha empurrado avisa desalinhada", () => {
 });
 
 test("ci sem --pr sai 2 e push-em invalido sai 1", () => {
-  assert.equal(cli(["ci", "--push-em", PUSH]).status, 2);
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  assert.equal(spawnSync(process.execPath, [SCRIPT, "ci", "--push-em", PUSH], { encoding: "utf8" }).status, 2);
   assert.equal(cli(["ci", "--push-em", "ontem", "--pr", JSON.stringify(PR_OK)]).status, 1);
 });
 

@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { maestra } from "../conducao.mjs";
 import { registrarNiveis, trocarLeitorDaPosse } from "../git-conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -111,7 +112,7 @@ function ambiente(t, { comCiclo = true } = {}) {
       );
   }
   /** O CLI rodado de `cwd`, sem `--repo` salvo se vier nos args. */
-  const cli = (cwd, ...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--ciclo", CICLO], { encoding: "utf8", cwd });
+  const cli = (cwd, ...args) => rodar([...args, "--ciclo", CICLO], { cwd });
   const json = (r) => {
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout.trim());
@@ -163,7 +164,8 @@ test("duas árvores com o ramo do ciclo (só com --force, ou ramo com e sem slug
   const a = ambiente(t);
   const dupla = path.join(a.raiz, "dupla");
   a.gp("worktree", "add", "-q", "--force", dupla, RAMO);
-  const r = a.cli(a.principal, "retomar");
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  const r = spawnSync(process.execPath, [SCRIPT, "retomar", "--ciclo", CICLO], { encoding: "utf8", cwd: a.principal });
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /arvore-do-ciclo-ambigua: 2 árvores com ramo do ciclo/);
   assert.ok(r.stderr.includes(a.arvore) && r.stderr.includes(dupla), r.stderr);

@@ -21,6 +21,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SECOES_DA_NOTA } from "../git-conducao.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar } from "./in-process.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
@@ -117,7 +118,8 @@ function ambiente(t, canonico = CANONICO) {
     );
   autorizar("F1");
   for (const id of ["T1", "T2"]) conferida(id);
-  const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8" });
+  const cli = (...args) => rodar([...args, "--repo", dir, "--ciclo", CICLO]);
+  const cliPorProcesso = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8" });
   // Os passos do ramo no fechamento (VEGA-37 T9) já dados: o ramo no origin no HEAD e a
   // condutora inscrita na proposta — o que estes testes provam é o estado do CI depois deles.
   const proximo = (entrada) => {
@@ -142,7 +144,7 @@ function ambiente(t, canonico = CANONICO) {
     writeFileSync(path.join(dir, CAMINHO), texto.replace(de, para));
     g("commit", "-q", "-am", "re-plano");
   };
-  return { dir, g, cli, proximo, head, vazio, autorizar, conferida, abrirF2, replanejar };
+  return { dir, g, cli, cliPorProcesso, proximo, head, vazio, autorizar, conferida, abrirF2, replanejar };
 }
 
 test("fase fechada com CI verde no HEAD e sem marca de encerramento emite encerrar-sessao com o texto da proxima", (t) => {
@@ -612,7 +614,8 @@ test("passar com a fase trocada da emitida pelo proximo recusa e nada grava", (t
   assert.equal(p.fase, "F1");
   assert.equal(p.faseSeguinte, "F2");
   const antes = a.head();
-  const r = a.cli("passar", "F2", "--nota", nota);
+  // O caso que abre o processo de verdade: confere o código de saída que o shell vê.
+  const r = a.cliPorProcesso("passar", "F2", "--nota", nota);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /passar-fase-trocada/);
   assert.match(r.stderr, /rode passar F1/);

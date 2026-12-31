@@ -39,7 +39,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
-export const ENV_GIT = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+/** O ambiente do git, lido na chamada: quem chama em processo troca o `process.env` entre uma e outra. */
+export const envGit = () => ({ ...process.env, GIT_TERMINAL_PROMPT: "0" });
 
 /** O ambiente do filho: sem nenhuma variável da lista, com a marca em `=1`. Não muta a entrada. */
 export function ambienteSemCofre(env, { marcaSemCofre, variaveisDeProducao }, plataforma = process.platform) {
@@ -104,7 +105,7 @@ function verificacaoDaArvore(raiz) {
 function verificacaoDoPrincipal(raiz) {
   for (const ref of ["origin/HEAD", "origin/main"])
     for (const [arquivo, achar] of DECLARACOES) {
-      const r = spawnSync("git", ["-C", raiz, "show", `${ref}:${arquivo}`], { encoding: "utf8", env: ENV_GIT, timeout: prazo(false), killSignal: "SIGKILL" });
+      const r = spawnSync("git", ["-C", raiz, "show", `${ref}:${arquivo}`], { encoding: "utf8", env: envGit(), timeout: prazo(false), killSignal: "SIGKILL" });
       if (r.status !== 0) continue;
       const v = verificacaoDoTexto(r.stdout, achar);
       return v === "ilegivel" ? null : v;
@@ -134,12 +135,13 @@ export function verificacaoDoRamo(repo) {
   return v;
 }
 
-/** O ambiente de um comando que roda código do ramo de `repo`, montado sobre o `ENV_GIT` de agora. */
+/** O ambiente de um comando que roda código do ramo de `repo`, montado sobre o `envGit()`. */
 export function ambienteDoRamo(repo) {
   const v = verificacaoDoRamo(repo);
-  if (v === null) return ENV_GIT;
-  if (v === "ilegivel") return Object.fromEntries(Object.entries(ENV_GIT).filter(([k]) => DO_GIT.test(k) || !CARA_DE_SEGREDO.test(k)));
-  return ambienteSemCofre(ENV_GIT, v);
+  const env = envGit();
+  if (v === null) return env;
+  if (v === "ilegivel") return Object.fromEntries(Object.entries(env).filter(([k]) => DO_GIT.test(k) || !CARA_DE_SEGREDO.test(k)));
+  return ambienteSemCofre(env, v);
 }
 /** Rede (push/fetch/ls-remote) com prazo: origin pendurado vira erro, nunca espera infinita. */
 export const PRAZO_REDE_MS = 120_000;
@@ -149,7 +151,7 @@ export const PRAZO_REDE_MS = 120_000;
  * encurta por `ALTAIR_CONDUCAO_GIT_PRAZO_MS` (vale para rede e local).
  */
 export const PRAZO_GIT_MS = 600_000;
-const PRAZO_FORCADO = Number(process.env.ALTAIR_CONDUCAO_GIT_PRAZO_MS) > 0 ? Number(process.env.ALTAIR_CONDUCAO_GIT_PRAZO_MS) : null;
+const prazoForcado = () => (Number(process.env.ALTAIR_CONDUCAO_GIT_PRAZO_MS) > 0 ? Number(process.env.ALTAIR_CONDUCAO_GIT_PRAZO_MS) : null);
 
 export const DESFECHO_PRAZO = "git-prazo-estourado";
 
@@ -165,7 +167,7 @@ export class ErroGitPrazo extends Error {
 }
 
 function prazo(rede) {
-  return PRAZO_FORCADO ?? (rede ? PRAZO_REDE_MS : PRAZO_GIT_MS);
+  return prazoForcado() ?? (rede ? PRAZO_REDE_MS : PRAZO_GIT_MS);
 }
 
 function estourou(e) {

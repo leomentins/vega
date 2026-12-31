@@ -13,11 +13,10 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { decidir, estadoDasTasks, nonce, reinicioConfirmado } from "../conducao.mjs";
 import * as adaptador from "../adaptador.mjs";
 import { lerPlano } from "../ler-plano.mjs";
@@ -27,9 +26,9 @@ import * as logEventos from "../log-eventos.mjs";
 import * as vigia from "../vigia.mjs";
 import { checarTodos, cicloEncerrado, montarAviso, montarAvisoDePergunta } from "../vigia-de-fora.mjs";
 import { pastaTemporaria } from "../../testes/pasta-temporaria.mjs";
+import { rodar as rodarAqui } from "./in-process.mjs";
+import { doMolde } from "./molde.mjs";
 
-const AQUI = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT = path.resolve(AQUI, "..", "conducao.mjs");
 const CICLO = "TESTE-1-vigia";
 const CAMINHO = `.agents/ciclo/teste/${CICLO}/canonico.md`;
 const ABERTA = 1_800_000_000; // epoch s do marcador de fixture
@@ -78,19 +77,25 @@ function canonico(tasks, largura = 2) {
 
 function novoRepo(tasks = [task("T1"), task("T2")], largura = 2) {
   const dir = pastaTemporaria("conducao-vigia-");
-  const g = (args, env = {}) =>
-    execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] }).trim();
-  g(["init", "-q", "-b", "ciclo-teste"]);
-  g(["config", "core.hooksPath", "/dev/null"]);
-  g(["config", "user.name", "teste"]);
-  g(["config", "user.email", "teste@example.invalid"]);
-  g(["config", "commit.gpgsign", "false"]);
-  mkdirSync(path.join(dir, path.dirname(CAMINHO)), { recursive: true });
-  writeFileSync(path.join(dir, CAMINHO), canonico(tasks, largura));
-  g(["add", CAMINHO]);
-  g(["commit", "-q", "-m", "plano"]);
-  const vazio = (...linhas) => g(["commit", "-q", "--allow-empty", ...linhas.flatMap((l) => ["-m", l])]);
-  vazio("Conducao: F1 autorizada", "sim do Rita", `Conducao-Plano: ${g(["rev-parse", `HEAD:${CAMINHO}`])}`);
+  const gitEm = (pasta) => (args, env = {}) =>
+    execFileSync("git", ["-C", pasta, ...args], { encoding: "utf8", env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const vazioEm = (g) => (...linhas) => g(["commit", "-q", "--allow-empty", ...linhas.flatMap((l) => ["-m", l])]);
+  doMolde(dir, canonico(tasks, largura), (pasta) => {
+    const g = gitEm(pasta);
+    const vazio = vazioEm(g);
+    g(["init", "-q", "-b", "ciclo-teste"]);
+    g(["config", "core.hooksPath", "/dev/null"]);
+    g(["config", "user.name", "teste"]);
+    g(["config", "user.email", "teste@example.invalid"]);
+    g(["config", "commit.gpgsign", "false"]);
+    mkdirSync(path.join(pasta, path.dirname(CAMINHO)), { recursive: true });
+    writeFileSync(path.join(pasta, CAMINHO), canonico(tasks, largura));
+    g(["add", CAMINHO]);
+    g(["commit", "-q", "-m", "plano"]);
+    vazio("Conducao: F1 autorizada", "sim do Rita", `Conducao-Plano: ${g(["rev-parse", `HEAD:${CAMINHO}`])}`);
+  });
+  const g = gitEm(dir);
+  const vazio = vazioEm(g);
   /** Tentativa em voo como o `abrir` grava: marcador fora do ramo, datado, + referência local. */
   const emVoo = (t, n, x, quando = ABERTA) => {
     const d = `@${quando} +0000`;
@@ -111,7 +116,7 @@ function novoRepo(tasks = [task("T1"), task("T2")], largura = 2) {
 }
 
 function cli(dir, args) {
-  const r = spawnSync(process.execPath, [SCRIPT, ...args, "--repo", dir, "--ciclo", CICLO], { encoding: "utf8" });
+  const r = rodarAqui([...args, "--repo", dir, "--ciclo", CICLO]);
   return { ...r, linhas: r.stdout.split("\n").filter(Boolean) };
 }
 
@@ -422,7 +427,7 @@ test("reinicio-valido confirma pela hora de subida da ponte", (t) => {
   t.after(r.limpar);
   const arq = path.join(r.dir, ".git", "reinicio.json");
   writeFileSync(arq, JSON.stringify({ quando: ISO(ABERTA) }));
-  const rodar = (...extra) => spawnSync(process.execPath, [SCRIPT, "reinicio-valido", "--arquivo", arq, ...extra], { encoding: "utf8" });
+  const rodar = (...extra) => rodarAqui(["reinicio-valido", "--arquivo", arq, ...extra]);
   const ok = rodar("--ponte-ativa-desde", ISO(ABERTA + 5));
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(JSON.parse(ok.stdout).valido, true);
@@ -431,7 +436,7 @@ test("reinicio-valido confirma pela hora de subida da ponte", (t) => {
   assert.equal(JSON.parse(nao.stdout).motivo, "ponte-nao-subiu-depois-do-registro");
   writeFileSync(arq, "{ilegivel");
   assert.equal(JSON.parse(rodar("--ponte-ativa-desde", ISO(ABERTA + 5)).stdout).motivo, "registro-ilegivel");
-  assert.equal(spawnSync(process.execPath, [SCRIPT, "reinicio-valido"], { encoding: "utf8" }).status, 2);
+  assert.equal(rodarAqui(["reinicio-valido"]).status, 2);
 });
 
 test("retomar em sessao nova preserva a contagem de falhas; a segunda falha abre a tentativa 3, a terceira pergunta e a gravada para no teto", (t) => {
@@ -1228,4 +1233,145 @@ test("abrir --falhou --coberta sim sem aviso de espera não grava Conducao-Falha
   assert.equal(ab.status, 0, ab.stderr);
   const base = JSON.parse(ab.linhas[0]).base;
   assert.equal(r.g(["log", "-1", "--format=%(trailers:key=Conducao-Falha-Espera,valueonly=true)", base]), "");
+});
+
+// ── a passada mais barata (VEGA-47 T15) ─────────────────────────────────────
+
+const PERGUNTA_ABERTA = "p-aaaaaaaaaaaaaaaa";
+const perguntar = (pasta, ciclo, min) => {
+  const g = (saida, m, procedencia = "intencao") => logEventos.registrar({ ciclo, ...saida }, { procedencia, quando: em(m), pasta });
+  g(vigia.sinalDeVida({ ciclo, estado: "livre", intervaloMin: 26, agora: em(min) }), min, "observado");
+  g({ acao: "pergunta", motivo: "task-sensivel", decisao: DEC_A, destinatario: "operador", textoSha256: "f".repeat(64) }, min + 1);
+};
+const sinalCi = (pasta, ciclo, min) => logEventos.registrar(vigia.sinalDeVida({ ciclo, estado: "ci", intervaloMin: 33, agora: em(min) }), { procedencia: "observado", quando: em(min), pasta });
+const DIA = 24 * 60;
+
+/** Raiz git com o plano de cada ciclo de `arquivados` arquivado no principal do origin. */
+function raizComArquivados(t, arquivados) {
+  const raiz = pastaTmp(t);
+  const g = (...a) => execFileSync("git", ["-C", raiz, ...a], { encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main");
+  g("config", "user.name", "t");
+  g("config", "user.email", "t@t");
+  g("config", "core.hooksPath", "/dev/null");
+  const publicar = (rel) => {
+    mkdirSync(path.join(raiz, path.dirname(rel)), { recursive: true });
+    writeFileSync(path.join(raiz, rel), "---\n---\n");
+    g("add", "-A");
+    g("commit", "-q", "-m", `plano ${rel}`);
+    g("update-ref", "refs/remotes/origin/main", "HEAD");
+  };
+  for (const c of arquivados) publicar(`.agents/ciclo/teste/closed/${c}/canonico.md`);
+  return { raiz, g, publicar };
+}
+
+const passada = (pasta, raiz, min, extra = {}) =>
+  checarTodos({ pastaDoLog: pasta, agora: em(min), arquivoModo: null, arquivoTopico: null, repo: raiz, abertasDe: async () => [], respondidasDe: async () => new Set(), ...extra }, SEM_CARENCIA);
+
+test("ciclo encerrado não é relido, e o reaberto volta", async (t) => {
+  const pasta = pastaTmp(t);
+  const [PELO_LOG, PELO_RAMO, PELO_PRINCIPAL, AVISADO] = ["TESTE-11-log", "TESTE-12-ramo", "TESTE-13-principal", "TESTE-14-avisado"];
+  const todos = [PELO_LOG, PELO_RAMO, PELO_PRINCIPAL, AVISADO].sort();
+  for (const c of todos) sinalCi(pasta, c, 0);
+  logEventos.registrar({ acao: "aviso-da-vigia", ciclo: AVISADO, estado: "ci", ref: "x", vezes: 1 }, { procedencia: "observado", quando: em(1), pasta });
+  const { raiz, g, publicar } = raizComArquivados(t, todos);
+  const r1 = await passada(pasta, raiz, 200);
+  assert.deepEqual(r1.encerrados, todos);
+  assert.deepEqual(r1.guardados, []);
+  const r2 = await passada(pasta, raiz, 205);
+  assert.deepEqual(r2.encerrados, todos, "o guardado segue fora da checagem");
+  assert.deepEqual(r2.guardados, [PELO_LOG, PELO_RAMO, PELO_PRINCIPAL], "log com aviso nas últimas 24 h é sempre relido");
+  assert.deepEqual((await passada(pasta, raiz, DIA + 2)).guardados, todos, "passadas as 24 h do aviso, guarda");
+  // cada parte da chave, sozinha, faz reler
+  sinalCi(pasta, PELO_LOG, DIA + 3);
+  g("branch", `ciclo-${PELO_RAMO}`);
+  const r3 = await passada(pasta, raiz, DIA + 5);
+  assert.deepEqual(r3.guardados, [PELO_PRINCIPAL, AVISADO]);
+  // o plano volta a viver no principal: o ciclo reaberto volta a ser checado
+  publicar(`.agents/ciclo/teste/${PELO_PRINCIPAL}/canonico.md`);
+  const r4 = await passada(pasta, raiz, DIA + 10);
+  assert.deepEqual(r4.guardados, []);
+  assert.ok(!r4.encerrados.includes(PELO_PRINCIPAL));
+  assert.deepEqual(r4.ciclos.map((c) => c.ciclo), [PELO_PRINCIPAL]);
+});
+
+test("encerramento por marca herdada não fica guardado", async (t) => {
+  const pasta = pastaTmp(t);
+  const HERDADO = "TESTE-15-herdado";
+  sinalCi(pasta, HERDADO, 0);
+  const { raiz, g } = raizComArquivados(t, ["TESTE-16-outro"]);
+  g("checkout", "-q", "-b", `ciclo-${HERDADO}`);
+  g("commit", "-q", "--allow-empty", "-m", "Conducao: ciclo sessao encerrada", "-m", "Conducao-Encerrada: ciclo\nConducao-Nonce: abc");
+  for (const min of [200, 205]) {
+    const r = await passada(pasta, raiz, min);
+    assert.deepEqual(r.encerrados, [HERDADO]);
+    assert.deepEqual(r.guardados, [], "marca só em ramo se prova de novo a cada passada");
+  }
+});
+
+test("limpeza que falhou é tentada de novo em ciclo encerrado", async (t) => {
+  const pasta = pastaTmp(t);
+  const c = canal(t);
+  perguntar(pasta, CV, 0);
+  await checarTodos({ pastaDoLog: pasta, agora: em(5), ...c, repo: null }, SEM_CARENCIA);
+  assert.equal(c.enviados.length, 1);
+  const { raiz } = raizComArquivados(t, [CV]);
+  const tentativas = [];
+  const limpar = (ok) => async (a) => (tentativas.push(a.sequencia), { ok, motivo: ok ? null : "envio-falhou" });
+  await passada(pasta, raiz, 10, { ...c, limpar: limpar(false) });
+  const r = await passada(pasta, raiz, 15, { ...c, limpar: limpar(true) });
+  assert.equal(tentativas.length, 2);
+  assert.deepEqual(r.limpos, [CV]);
+});
+
+test("o registro é lido uma vez por ciclo na passada", async (t) => {
+  const pasta = pastaTmp(t);
+  const c = canal(t);
+  perguntar(pasta, CV, 0);
+  await checarTodos({ pastaDoLog: pasta, agora: em(5), ...c, repo: null }, SEM_CARENCIA);
+  const lidos = [];
+  const respondidasDe = async (_repo, ciclo) => (lidos.push(ciclo), new Set());
+  await passada(pasta, "/repo", 10, { ...c, respondidasDe });
+  assert.deepEqual(lidos, [CV]);
+});
+
+test("aviso de pergunta respondida some", async (t) => {
+  const pasta = pastaTmp(t);
+  const c = canal(t);
+  perguntar(pasta, CV, 0);
+  await checarTodos({ pastaDoLog: pasta, agora: em(5), ...c, repo: null }, SEM_CARENCIA);
+  assert.equal(c.enviados.length, 1);
+  // a condução seguiu, e o mesmo ciclo tem outra pergunta ainda aberta no registro
+  sinalCi(pasta, CV, 7);
+  const limpas = [];
+  const extra = {
+    ...c,
+    limpar: async (a) => (limpas.push(a.sequencia), { ok: true, motivo: null }),
+    abertasDe: async () => [{ pergunta_id: PERGUNTA_ABERTA, ciclo: CV, aberta_em: em(6) }],
+  };
+  await passada(pasta, "/repo", 8, extra);
+  assert.deepEqual(limpas, [], "sem resposta gravada, o aviso fica");
+  const r = await passada(pasta, "/repo", 10, { ...extra, respondidasDe: async () => new Set([DEC_A]) });
+  assert.equal(limpas.length, 1);
+  assert.deepEqual(r.limpos, [CV]);
+});
+
+test("erro de programa não sai como registro fora do ar", async (t) => {
+  const pasta = pastaTmp(t);
+  const c = canal(t);
+  perguntar(pasta, CV, 0);
+  const quebra = async () => {
+    throw new TypeError("x is not a function");
+  };
+  const checagens = () => logEventos.lerLog(logEventos.arquivoDoLog("vigia-de-fora", vigia.pastaDaVigia(pasta))).filter((l) => l.linha === "evento");
+  const r = await passada(pasta, "/repo", 5, { ...c, abertasDe: quebra });
+  assert.equal(r.motivoRegistro, "erro-de-programa");
+  assert.equal(r.erroDePrograma, true);
+  assert.equal(c.enviados.length, 1, "a passada segue com os logs");
+  assert.deepEqual(checagens().map((l) => l.atributos.motivo), ["erro-TypeError"]);
+  const s = await passada(pasta, "/repo", 10, { ...c, respondidasDe: quebra });
+  assert.equal(s.motivoRegistro, undefined);
+  assert.equal(s.erroDePrograma, true, "o das respondidas também reprova o serviço");
+  const doCiclo = logEventos.lerLog(logEventos.arquivoDoLog(CV, vigia.pastaDaVigia(pasta))).filter((l) => l.atributos?.estado === "erro-de-programa");
+  assert.equal(doCiclo.length, 1);
 });

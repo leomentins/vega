@@ -15,7 +15,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "mcp__claude-code-remote__(archive_session|send_message)|^Bash$",
+        "matcher": "mcp__claude-code-remote__(archive_session|send_message)|^(Bash|PowerShell)$",
         "hooks": [
           {
             "type": "command",
